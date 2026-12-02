@@ -832,22 +832,6 @@ fn a_packet_size_out_of_range_is_refused_first() {
     }
 }
 
-// Full mode is not written yet on Linux: it says so.
-#[test]
-fn full_mode_routes_are_not_implemented_yet() {
-    let unsupported = Some(Error::Unsupported);
-    assert_eq!(LinuxRoutes.add_full_tunnel("uvt-none0").err(), unsupported);
-    assert_eq!(LinuxRoutes.full_tunnel_ipv6("uvt-none0").err(), unsupported);
-    assert_eq!(
-        LinuxRoutes.remove_full_tunnel("uvt-none0").err(),
-        unsupported
-    );
-    assert_eq!(
-        LinuxRoutes.foreign_full_tunnel("uvt-none0").err(),
-        unsupported
-    );
-}
-
 fn route(dst: [u8; 4], len: u8, oif: Option<u32>, gateway: Option<[u8; 4]>) -> Route {
     Route {
         family: AF_INET,
@@ -874,6 +858,7 @@ fn link(index: u32, flags: u32) -> Link {
         flags,
         kind: None,
         mtu: None,
+        ipv6: true,
     }
 }
 
