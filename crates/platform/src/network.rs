@@ -282,7 +282,9 @@ pub trait Routes: Send + Sync {
     ///   named domains, such as another VPN's, only about those domains, so
     ///   neither is where the machine's names go.
     /// - **Linux** lists those of `/etc/resolv.conf`, and, when that names
-    ///   systemd-resolved, those it lists as the ones it asks by default.
+    ///   systemd-resolved, those it lists as the ones it asks by default,
+    ///   except those that only the product's own tunnel has. Where resolved
+    ///   cannot say which those are, it is `None`.
     fn dns_servers(&self) -> Option<Vec<Ipv4Addr>>;
 
     /// Gives the tunnel device named `tunnel` its address and its largest
@@ -626,7 +628,11 @@ pub trait Dns: Send + Sync {
     ///   `~.` in systemd-resolved, such as another VPN's, which takes every
     ///   name not routed more specifically. A link that merely has the
     ///   default-route flag, as the physical network's usually does, takes
-    ///   names only when no link claims them, so it does not count.
+    ///   names only when no link claims them, so it does not count. The
+    ///   domain `~.` for the system as a whole, in `resolved.conf`, counts:
+    ///   names would go to its DNS servers too. Where
+    ///   [`Dns::set_catch_all_dns`] fails with [`Error::Unsupported`], so
+    ///   does this.
     /// - **macOS**: a supplemental resolver entry that is not the product's
     ///   and matches every name, as the catch-all does (see
     ///   [`Dns::set_catch_all_dns`]).

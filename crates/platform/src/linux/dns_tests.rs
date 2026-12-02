@@ -1,4 +1,5 @@
-//! Tests of split DNS on Linux, in systemd-resolved.
+//! Tests of DNS on Linux, in systemd-resolved: split DNS, and full mode's
+//! catch-all.
 //!
 //! Most need root, a tunnel device and resolved, so they run on GitHub's
 //! runners in CI and never on a developer's machine by accident, as the
@@ -380,6 +381,134 @@ fn passes_the_shared_dns_suite_in_resolved() {
     });
 }
 
+/// Runs `resolvectl`, as somebody other than the product.
+fn resolvectl(args: &[&str]) {
+    let done = Command::new("resolvectl").args(args).output();
+    let done = done.expect("run resolvectl");
+    let stderr = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "resolvectl {args:?}: {stderr}");
+}
+
+// The shared rules of full mode's catch-all, in the real resolved, beside
+// the runner's own network, whose link has the default route: every other
+// name goes to the tunnel's resolvers and to no other, until it is cleared;
+// and another link's catch-all is seen and not fought.
+#[test]
+fn passes_the_shared_catch_all_check_in_resolved() {
+    let test = "passes_the_shared_catch_all_check_in_resolved";
+    as_root("dns catch-all", test, || {
+        let _stub = stub_mode();
+        let tun = tunnel("uvt-all0", 20);
+        let other = Tun::open(FOREIGN);
+        let lookups = Lookups::new(&tun);
+        let dns = Resolved::new(PREFIX);
+        let theirs = |there: bool| match there {
+            true => resolvectl(&["domain", &other.name, "~."]),
+            false => resolvectl(&["revert", &other.name]),
+        };
+        let resolvers_for = |name: &str| lookups.resolvers_for(name);
+        suite::check_catch_all_dns(&dns, &tun.name, &resolvers_for, &theirs);
+    });
+}
+
+// A connection with no DNS domains has no split DNS: the catch-all alone
+// goes on the one tunnel there is, and clearing it leaves nothing. With
+// split DNS set it must name the same resolvers. Refusals change nothing.
+#[test]
+fn the_catch_all_alone_goes_on_the_one_tunnel() {
+    let test = "the_catch_all_alone_goes_on_the_one_tunnel";
+    as_root("dns catch-all alone", test, || {
+        let _stub = stub_mode();
+        let dns = Resolved::new(PREFIX);
+        let (ours, theirs) = (
+            [Ipv4Addr::new(192, 0, 2, 53)],
+            [Ipv4Addr::new(192, 0, 2, 54)],
+        );
+        assert_eq!(dns.set_catch_all_dns(&ours), Err(Error::NotFound));
+        assert_eq!(dns.catch_all_dns_matches(&ours), Verified::No);
+        assert_eq!(dns.clear_catch_all_dns(), Ok(()));
+        let tun = tunnel("uvt-all1", 21);
+        let lookups = Lookups::new(&tun);
+        let before = lookups.resolvers_for("anything.example");
+        assert_eq!(before, Vec::<Ipv4Addr>::new(), "names to the tunnel before");
+
+        dns.set_catch_all_dns(&ours).expect("set alone");
+        assert_eq!(dns.catch_all_dns_matches(&ours), Verified::Yes);
+        assert_eq!(shown("domain", &tun.name), "~.");
+        assert_eq!(shown("dns", &tun.name), "192.0.2.53");
+        let asked = lookups.resolvers_for("anything.example");
+        assert_eq!(asked, ours, "a name did not go to the tunnel");
+        assert_eq!(dns.set_catch_all_dns(&theirs), Err(Error::InvalidInput));
+        assert_eq!(dns.catch_all_dns_matches(&ours), Verified::Yes);
+
+        dns.clear_catch_all_dns().expect("clear");
+        assert_eq!(dns.catch_all_dns_matches(&ours), Verified::No);
+        assert_eq!(shown("domain", &tun.name), "");
+        assert_eq!(shown("dns", &tun.name), "");
+
+        let setting = split([192, 0, 2, 53], &["suite.example"]);
+        dns.set_split_dns(&tun.name, &setting).expect("split");
+        assert_eq!(dns.set_catch_all_dns(&theirs), Err(Error::InvalidInput));
+        assert_eq!(shown("domain", &tun.name), "~suite.example");
+        assert_eq!(dns.split_dns_matches(&setting), Verified::Yes);
+
+        // A second device with no DNS is not the tunnel; two with none
+        // cannot be told apart.
+        let second = tunnel("uvt-all2", 22);
+        dns.set_catch_all_dns(&ours).expect("on the one with DNS");
+        assert_eq!(shown("domain", &second.name), "");
+        dns.clear_split_dns().expect("clear");
+        let refused = dns.set_catch_all_dns(&ours);
+        assert!(matches!(refused, Err(Error::Failed(_))), "{refused:?}");
+    });
+}
+
+/// Where the test below sets the system's own domain.
+const SYSTEM_CONF: &str = "/run/systemd/resolved.conf.d/uvt-test.conf";
+
+/// Takes away [`SYSTEM_CONF`], and has resolved read its settings again.
+fn clear_system_domain() {
+    if std::fs::remove_file(SYSTEM_CONF).is_ok() {
+        systemctl(&["reset-failed", RESOLVED]);
+        systemctl(&["restart", RESOLVED]);
+    }
+}
+
+// Security rule: `~.` for the system as a whole (`resolved.conf`) is another
+// catch-all, whose servers would be asked beside the tunnel's: it is seen,
+// and ours is not set over it nor counted as in effect.
+#[test]
+fn the_systems_own_catch_all_is_seen() {
+    let _restore = Finally(clear_system_domain);
+    as_root(
+        "dns catch-all system",
+        "the_systems_own_catch_all_is_seen",
+        || {
+            let _stub = stub_mode();
+            let _restore = Finally(clear_system_domain);
+            let tun = tunnel("uvt-all3", 23);
+            let dns = Resolved::new(PREFIX);
+            let resolver = [Ipv4Addr::new(192, 0, 2, 53)];
+            assert_eq!(dns.foreign_catch_all(), Ok(false));
+            dns.set_catch_all_dns(&resolver).expect("set");
+            assert_eq!(dns.catch_all_dns_matches(&resolver), Verified::Yes);
+
+            std::fs::create_dir_all("/run/systemd/resolved.conf.d").expect("the folder");
+            std::fs::write(SYSTEM_CONF, "[Resolve]\nDomains=~.\n").expect("write");
+            systemctl(&["reset-failed", RESOLVED]);
+            assert!(systemctl(&["restart", RESOLVED]).0, "restart resolved");
+            assert_eq!(dns.foreign_catch_all(), Ok(true));
+            assert_eq!(dns.catch_all_dns_matches(&resolver), Verified::No);
+            dns.clear_catch_all_dns().expect("clear");
+            let refused = dns.set_catch_all_dns(&resolver);
+            assert_eq!(refused, Err(Error::AlreadyExists));
+            assert_eq!(shown("domain", &tun.name), "", "a refusal set domains");
+            clear_system_domain();
+            assert_eq!(dns.foreign_catch_all(), Ok(false));
+        },
+    );
+}
+
 /// Puts resolved back as it was, running and not masked, if it is not.
 fn restore_resolved() {
     if !rustix::process::getuid().is_root() {
@@ -419,6 +548,10 @@ fn split_dns_is_unsupported_where_resolved_is_masked() {
         say(&format!("MASKED while running: {enabled}"));
         let refused = dns.set_split_dns(&tun.name, &setting);
         assert_eq!(refused, Err(Error::Unsupported), "masked and running");
+        let resolver = [Ipv4Addr::new(192, 0, 2, 53)];
+        let refused = dns.set_catch_all_dns(&resolver);
+        assert_eq!(refused, Err(Error::Unsupported), "the catch-all");
+        assert_eq!(dns.foreign_catch_all(), Err(Error::Unsupported));
         assert_eq!(shown("domain", &tun.name), "", "a refusal set domains");
         assert_eq!(shown("dns", &tun.name), "", "a refusal set servers");
         assert_eq!(dns.split_dns_matches(&setting), Verified::No);
@@ -426,6 +559,9 @@ fn split_dns_is_unsupported_where_resolved_is_masked() {
         assert!(systemctl(&["stop", RESOLVED]).0, "stop resolved");
         let refused = dns.set_split_dns(&tun.name, &setting);
         assert_eq!(refused, Err(Error::Unsupported), "masked and stopped");
+        let matches = dns.catch_all_dns_matches(&resolver);
+        assert_eq!(matches, Verified::No, "stopped");
+        assert_eq!(dns.clear_catch_all_dns(), Ok(()), "stopped");
         assert_eq!(dns.split_dns_matches(&setting), Verified::No);
         dns.clear_split_dns()
             .expect("clear while resolved is stopped");
@@ -604,6 +740,10 @@ fn a_setting_or_a_link_that_is_not_ours_is_refused_first() {
     for setting in &refused {
         let result = dns.set_split_dns("uvt-none0", setting);
         assert_eq!(result, Err(Error::InvalidInput), "{setting:?}");
+    }
+    for resolvers in [&[][..], &[Ipv4Addr::UNSPECIFIED]] {
+        let result = dns.set_catch_all_dns(resolvers);
+        assert_eq!(result, Err(Error::InvalidInput), "{resolvers:?}");
     }
     for tunnel in ["tun0", "eth0", "ubcvpn0", "uvf-other0"] {
         let result = dns.set_split_dns(tunnel, &good);

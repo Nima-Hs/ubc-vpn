@@ -28,9 +28,11 @@ use super::netlink::{
     self, AF_INET, AF_INET6, AF_UNSPEC, Address, IFF_RUNNING, IFF_UP, Link, RT_SCOPE_LINK,
     RT_TABLE_MAIN, RTN_UNICAST, Route,
 };
-use super::routes::{LinuxRoutes, Present, is_ours, local_network_holding, present, verdict};
+use super::routes::{
+    LinuxRoutes, Present, dns_servers_beside, is_ours, local_network_holding, present, verdict,
+};
 use crate::suite::{self, Foreign};
-use crate::{Error, LINUX_ROUTE_PROTOCOL, Routes, Verified};
+use crate::{Dns, Error, LINUX_ROUTE_PROTOCOL, Routes, Verified};
 
 /// Names the one test a process started by [`as_root`] runs.
 const CHILD: &str = "UBC_VPN_ROUTES_TEST";
@@ -462,6 +464,62 @@ fn passes_the_shared_live_route_change_check() {
         let dns = super::dns::Resolved::new(super::dns_tests::PREFIX);
         let resolvers_for = |name: &str| lookups.resolvers_for(name);
         suite::check_live_route_change(&routes, &dns, &tun.name, &resolvers_for);
+    });
+}
+
+// Full mode's catch-all puts the tunnel's server in resolved's own list. It is
+// left out as the tunnel's, by the link that has it and not by its address:
+// the same address given to another link too is that network's.
+#[test]
+fn the_tunnels_own_dns_servers_are_not_the_networks() {
+    let test = "the_tunnels_own_dns_servers_are_not_the_networks";
+    as_root("dns servers of the tunnel", test, || {
+        let _was = super::dns_tests::stub_mode();
+        let (tun, other) = (Tun::open("uvt-owndns0"), Tun::open("uvf-lan0"));
+        let configure = |name: &str, last| {
+            let address = Ipv4Addr::new(198, 18, 0, last);
+            LinuxRoutes.configure_tunnel(name, address, 1300).unwrap();
+        };
+        configure(&tun.name, 12);
+        configure(&other.name, 13);
+        let servers = || dns_servers_beside(super::dns_tests::PREFIX);
+        let listed = |last| {
+            let all = dns_servers_beside("uvt-none").unwrap_or_default();
+            all.contains(&Ipv4Addr::new(192, 0, 2, last))
+        };
+        let given = |args: &[&str]| {
+            let done = Command::new("resolvectl").args(args).status();
+            assert!(done.expect("resolvectl").success(), "{args:?}");
+        };
+        let before = servers();
+        assert!(before.is_some(), "the runner's servers are not known");
+
+        let dns = super::dns::Resolved::new(super::dns_tests::PREFIX);
+        let resolver = [Ipv4Addr::new(192, 0, 2, 53)];
+        dns.set_catch_all_dns(&resolver).expect("the catch-all");
+        assert!(
+            wait_for(|| listed(53)),
+            "resolved does not list the tunnel's"
+        );
+        assert_eq!(servers(), before, "the tunnel's counts");
+
+        given(&["dns", &other.name, "192.0.2.53", "192.0.2.54"]);
+        assert!(
+            wait_for(|| listed(54)),
+            "resolved does not list the network's"
+        );
+        let network = servers().expect("known");
+        assert!(
+            network.contains(&resolver[0]),
+            "the network's own: {network:?}"
+        );
+        assert!(
+            network.contains(&Ipv4Addr::new(192, 0, 2, 54)),
+            "{network:?}"
+        );
+        given(&["revert", &other.name]);
+        assert!(wait_for(|| servers() == before), "{:?}", servers());
+        dns.clear_split_dns().expect("clear");
     });
 }
 

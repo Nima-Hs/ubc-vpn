@@ -46,6 +46,10 @@ const AF_INET: &str = "2";
 /// so resolved sends lookups there.
 const DNS_SCOPE: u64 = 1;
 
+/// The root domain, which for routing only (`~.`) takes every name no link
+/// takes more specifically.
+const ROOT: &str = ".";
+
 /// The most domains one setting takes, as on Windows.
 pub(super) const MOST_DOMAINS: usize = 300;
 
@@ -231,6 +235,26 @@ impl<'a> Reader<'a> {
         word.parse().ok()
     }
 
+    /// An address, `<family> <length> <bytes>...`.
+    fn address(&mut self) -> Option<IpAddr> {
+        let family: u32 = self.number()?;
+        let length: usize = self.number()?;
+        if length != 4 && length != 16 {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        for _ in 0..length {
+            bytes.push(self.number::<u8>()?);
+        }
+        match (family, <[u8; 4]>::try_from(bytes.as_slice())) {
+            (2, Ok(v4)) => Some(IpAddr::V4(Ipv4Addr::from(v4))),
+            (10, _) => Some(IpAddr::V6(Ipv6Addr::from(
+                <[u8; 16]>::try_from(bytes).ok()?,
+            ))),
+            _ => None,
+        }
+    }
+
     /// The value, if every word was read.
     fn end<T>(mut self, value: T) -> Option<T> {
         self.words.next().is_none().then_some(value)
@@ -257,23 +281,31 @@ fn servers(line: &str) -> Option<Vec<IpAddr>> {
     let count: usize = reader.number()?;
     let mut found = Vec::new();
     for _ in 0..count {
-        let family: u32 = reader.number()?;
-        let length: usize = reader.number()?;
-        if length != 4 && length != 16 {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        for _ in 0..length {
-            bytes.push(reader.number::<u8>()?);
-        }
-        let addr = match (family, <[u8; 4]>::try_from(bytes.as_slice())) {
-            (2, Ok(v4)) => IpAddr::V4(Ipv4Addr::from(v4)),
-            (10, _) => IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(bytes).ok()?)),
-            _ => return None,
-        };
-        found.push(addr);
+        found.push(reader.address()?);
     }
     reader.end(found)
+}
+
+/// Every DNS server resolved holds, for every link and the system as a whole,
+/// `a(iiay) <count> (<link, 0 for the system> <family> <length> <bytes>...)...`.
+fn all_servers(line: &str) -> Option<Vec<(u32, IpAddr)>> {
+    let mut reader = Reader::new(line, "a(iiay)")?;
+    let count: usize = reader.number()?;
+    let mut found = Vec::new();
+    for _ in 0..count {
+        let link = reader.number()?;
+        found.push((link, reader.address()?));
+    }
+    reader.end(found)
+}
+
+/// The servers of the links `ours` that nothing else has: not another link,
+/// and not the system as a whole.
+fn only_on(all: &[(u32, IpAddr)], ours: &[u32]) -> Vec<IpAddr> {
+    let (mine, others): (Vec<_>, Vec<_>) = all.iter().partition(|(link, _)| ours.contains(link));
+    let elsewhere = |addr: &IpAddr| others.iter().any(|(_, other)| other == addr);
+    let mine = mine.into_iter().map(|(_, addr)| addr);
+    mine.filter(|addr| !elsewhere(addr)).collect()
 }
 
 /// A link's domains, `a(sb) <count> ("<name>" <routing only>)...`.
@@ -284,6 +316,21 @@ fn domains(line: &str) -> Option<Vec<(String, bool)>> {
     for _ in 0..count {
         let name = reader.text()?.to_string();
         found.push((name, reader.bool()?));
+    }
+    reader.end(found)
+}
+
+/// Every domain resolved holds, for every link and the system as a whole,
+/// `a(isb) <count> (<link, 0 for the system> "<name>" <routing only>)...`.
+fn all_domains(line: &str) -> Option<Vec<(u32, String)>> {
+    let mut reader = Reader::new(line, "a(isb)")?;
+    let count: usize = reader.number()?;
+    let mut found = Vec::new();
+    for _ in 0..count {
+        let link = reader.number()?;
+        let name = reader.text()?.to_string();
+        reader.bool()?;
+        found.push((link, name));
     }
     reader.end(found)
 }
@@ -307,29 +354,45 @@ impl LinkState {
         !self.servers.is_empty() || !self.domains.is_empty()
     }
 
-    /// Whether the link takes exactly these domains, for routing only, to
-    /// exactly these resolvers, with nothing more: no default route, no
-    /// LLMNR and no multicast DNS, and resolved sending lookups there.
-    pub(super) fn is_exactly(&self, resolvers: &[Ipv4Addr], names: &[String]) -> bool {
+    /// Whether the link takes every name: full mode's catch-all.
+    pub(super) fn takes_all(&self) -> bool {
+        self.domains.iter().any(|(name, _)| name == ROOT)
+    }
+
+    /// The domains beside the catch-all's.
+    pub(super) fn names(&self) -> Vec<String> {
+        let names = self.domains.iter().map(|(name, _)| name);
+        names.filter(|name| *name != ROOT).cloned().collect()
+    }
+
+    /// Whether the link asks exactly these resolvers, for domains for
+    /// routing only, with no LLMNR and no multicast DNS, and resolved sends
+    /// lookups there. It is the default route only beside the catch-all.
+    pub(super) fn asks_exactly(&self, resolvers: &[Ipv4Addr]) -> bool {
         let mut servers = self.servers.clone();
         servers.sort_unstable();
         servers.dedup();
         let mut wanted: Vec<IpAddr> = resolvers.iter().copied().map(IpAddr::V4).collect();
         wanted.sort_unstable();
         wanted.dedup();
-        let mut domains = self.domains.clone();
-        domains.sort_unstable();
-        domains.dedup();
-        let mut wanted_domains: Vec<(String, bool)> =
-            names.iter().map(|name| (name.clone(), true)).collect();
-        wanted_domains.sort_unstable();
-        wanted_domains.dedup();
         self.dns_scope
             && servers == wanted
-            && domains == wanted_domains
-            && !self.default_route
+            && self.domains.iter().all(|(_, routing_only)| *routing_only)
+            && self.default_route == self.takes_all()
             && self.llmnr == "no"
             && self.multicast_dns == "no"
+    }
+
+    /// Whether the link takes exactly these domains to exactly these
+    /// resolvers ([`Self::asks_exactly`]), beside full mode's catch-all
+    /// where that is set.
+    pub(super) fn is_exactly(&self, resolvers: &[Ipv4Addr], names: &[String]) -> bool {
+        let sorted = |mut names: Vec<String>| {
+            names.sort_unstable();
+            names.dedup();
+            names
+        };
+        self.asks_exactly(resolvers) && sorted(self.names()) == sorted(names.to_vec())
     }
 }
 
@@ -467,6 +530,30 @@ pub(super) fn link_state(index: u32) -> Result<LinkState> {
     parse_link_state(&output).ok_or_else(|| unclear("a link's settings"))
 }
 
+/// Every domain resolved holds, and the link it is for: 0 for the system as
+/// a whole, as `resolved.conf` sets.
+fn every_domain() -> Result<Vec<(u32, String)>> {
+    let output = busctl(&["get-property", RESOLVE1, MANAGER_PATH, MANAGER, "Domains"])?;
+    all_domains(&output).ok_or_else(|| unclear("the domains"))
+}
+
+/// The DNS servers of the links numbered `ours` alone.
+///
+/// A server that is another link's too, or the system's, is not one of them.
+pub(crate) fn servers_only_on(ours: &[u32]) -> Result<Vec<IpAddr>> {
+    let output = busctl(&["get-property", RESOLVE1, MANAGER_PATH, MANAGER, "DNS"])?;
+    let all = all_servers(&output).ok_or_else(|| unclear("the DNS servers"))?;
+    Ok(only_on(&all, ours))
+}
+
+/// Whether anything but the links numbered `except` takes every name.
+pub(super) fn taken_by_others(except: &[u32]) -> Result<bool> {
+    let all = every_domain()?;
+    Ok(all
+        .iter()
+        .any(|(link, name)| name == ROOT && !except.contains(link)))
+}
+
 /// Calls a method of resolved's manager with `signature` and `args`.
 fn manage(method: &str, signature: &str, args: &[String]) -> Result<()> {
     let mut all = vec!["call", RESOLVE1, MANAGER_PATH, MANAGER, method, signature];
@@ -489,38 +576,60 @@ pub(super) fn dns_args(index: u32, resolvers: &[Ipv4Addr]) -> Option<Vec<String>
 }
 
 /// The arguments of `SetLinkDomains` for these domains, each for routing
-/// only, or `None` when one is not a valid domain.
-pub(super) fn domain_args(index: u32, names: &[String]) -> Option<Vec<String>> {
-    let mut args = vec![index.to_string(), names.len().to_string()];
+/// only, and for every name too with `all`, or `None` when one is not a
+/// valid domain. The catch-all is never one of the names given.
+pub(super) fn domain_args(index: u32, names: &[String], all: bool) -> Option<Vec<String>> {
+    let count = names.len() + usize::from(all);
+    let mut args = vec![index.to_string(), count.to_string()];
     for name in names {
         if !is_valid_domain(name) {
             return None;
         }
         args.extend([name.clone(), "true".to_string()]);
     }
+    if all {
+        args.extend([ROOT.to_string(), "true".to_string()]);
+    }
     Some(args)
 }
 
-/// Puts split DNS on the link numbered `index`: the default route, LLMNR and
-/// multicast DNS off first, so it never takes other names even for a moment,
-/// then the domains for routing only, then the resolvers.
+/// Puts DNS on the link numbered `index`: LLMNR and multicast DNS off, then
+/// the domains for routing only, then the resolvers. Without `all` the
+/// default route goes off first of all, so the link never takes other names
+/// even for a moment. With it, full mode's catch-all is one of the domains,
+/// and the default route comes on last, and is not off meanwhile.
 ///
 /// Security rule: every value is checked again here, just before it goes to
 /// busctl. [`Error::InvalidInput`] when one is not valid, before anything
 /// changes.
-pub(super) fn set_link(index: u32, resolvers: &[Ipv4Addr], names: &[String]) -> Result<()> {
+pub(super) fn set_link(
+    index: u32,
+    resolvers: &[Ipv4Addr],
+    names: &[String],
+    all: bool,
+) -> Result<()> {
     let dns = dns_args(index, resolvers).ok_or(Error::InvalidInput)?;
-    let domains = domain_args(index, names).ok_or(Error::InvalidInput)?;
+    let domains = domain_args(index, names, all).ok_or(Error::InvalidInput)?;
     let link = index.to_string();
-    manage(
-        "SetLinkDefaultRoute",
-        "ib",
-        &[link.clone(), "false".to_string()],
-    )?;
+    let default_route = |on: bool| {
+        let args = [link.clone(), on.to_string()];
+        manage("SetLinkDefaultRoute", "ib", &args)
+    };
+    if !all {
+        default_route(false)?;
+    }
     manage("SetLinkLLMNR", "is", &[link.clone(), "no".to_string()])?;
-    manage("SetLinkMulticastDNS", "is", &[link, "no".to_string()])?;
+    manage(
+        "SetLinkMulticastDNS",
+        "is",
+        &[link.clone(), "no".to_string()],
+    )?;
     manage("SetLinkDomains", "ia(sb)", &domains)?;
-    manage("SetLinkDNS", "ia(iay)", &dns)
+    manage("SetLinkDNS", "ia(iay)", &dns)?;
+    match all {
+        true => default_route(true),
+        false => Ok(()),
+    }
 }
 
 /// Takes back everything set on the link numbered `index` through resolved's
@@ -590,6 +699,35 @@ mod tests {
         assert!(!unused.dns_scope, "only LLMNR scopes");
         assert!(!unused.is_exactly(&resolver, &both[1..]), "no DNS scope");
 
+        // Beside the catch-all, with the default route, and only so.
+        let with_all = LinkState {
+            domains: [state.domains.clone(), vec![(".".to_string(), true)]].concat(),
+            default_route: true,
+            ..state.clone()
+        };
+        assert!(!state.takes_all() && with_all.takes_all());
+        assert_eq!(with_all.names(), state.names());
+        assert!(state.asks_exactly(&resolver));
+        assert!(with_all.asks_exactly(&resolver));
+        assert!(with_all.is_exactly(&resolver, &both));
+        assert!(!with_all.is_exactly(&resolver, &both[..1]));
+        let changes: [fn(&mut LinkState); 6] = [
+            |state| state.default_route = !state.default_route,
+            |state| state.dns_scope = false,
+            |state| state.llmnr = "yes".to_string(),
+            |state| state.multicast_dns = "resolve".to_string(),
+            |state| state.domains[0].1 = false,
+            |state| state.servers.push(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        ];
+        for (n, change) in changes.into_iter().enumerate() {
+            for good in [&state, &with_all] {
+                let mut changed = good.clone();
+                change(&mut changed);
+                assert!(!changed.asks_exactly(&resolver), "change {n}");
+                assert!(!changed.is_exactly(&resolver, &both), "change {n}");
+            }
+        }
+
         let empty = "t 6\na(iay) 0\na(sb) 0\nb true\ns \"yes\"\ns \"no\"\n";
         let state = parse_link_state(empty).expect("understood");
         assert!(!state.has_dns());
@@ -599,6 +737,51 @@ mod tests {
         let state = parse_link_state(v6).expect("understood");
         assert!(state.has_dns());
         assert_eq!(state.servers, ["2001:db8::1".parse::<IpAddr>().unwrap()]);
+    }
+
+    #[test]
+    fn every_domain_is_read_with_its_link() {
+        let line = "a(isb) 3 0 \".\" true 2 \"lan\" false 7 \"suite.example\" true";
+        let named = |link, name: &str| (link, name.to_string());
+        let expected = [named(0, "."), named(2, "lan"), named(7, "suite.example")];
+        assert_eq!(all_domains(line).as_deref(), Some(&expected[..]));
+        assert_eq!(all_domains("a(isb) 0"), Some(Vec::new()));
+        // Fail closed on anything not understood.
+        for unclear in [
+            "a(isb) 1",
+            "a(isb) 0 2 \".\" true",
+            "a(isb) 1 -2 \".\" true",
+            "a(isb) 1 2 . true",
+            "a(isb) 1 2 \".\" maybe",
+            "a(isb) 1 2 \".\"",
+            "a(sb) 1 \".\" true",
+        ] {
+            assert_eq!(all_domains(unclear), None, "{unclear}");
+        }
+    }
+
+    #[test]
+    fn only_a_server_of_ours_alone_is_ours() {
+        let line = "a(iiay) 5 0 2 4 192 0 2 1 2 2 4 192 0 2 2 7 2 4 192 0 2 1 \
+                    7 2 4 192 0 2 2 7 2 4 192 0 2 3";
+        let all = all_servers(line).expect("understood");
+        let v4 = |last| IpAddr::V4(Ipv4Addr::new(192, 0, 2, last));
+        let expected = [(0, v4(1)), (2, v4(2)), (7, v4(1)), (7, v4(2)), (7, v4(3))];
+        assert_eq!(all, expected);
+        assert_eq!(only_on(&all, &[7]), [v4(3)], "the system's, another link's");
+        assert_eq!(only_on(&all, &[2, 7]), [v4(2), v4(2), v4(3)]);
+        assert_eq!(only_on(&all, &[]), [] as [IpAddr; 0]);
+        // Fail closed on anything not understood.
+        for unclear in [
+            "a(iiay) 1",
+            "a(iiay) 0 7 2 4 192 0 2 3",
+            "a(iiay) 1 -7 2 4 192 0 2 3",
+            "a(iiay) 1 7 2 4 192 0 2",
+            "a(iiay) 1 7 2 16 192 0 2 3",
+            "a(iay) 1 2 4 192 0 2 3",
+        ] {
+            assert_eq!(all_servers(unclear), None, "{unclear}");
+        }
     }
 
     // Security rule: an answer not fully understood is never taken as a
@@ -689,11 +872,14 @@ mod tests {
         for domain in refused {
             assert!(!is_valid_domain(domain), "{domain:?}");
             let names = [domain.to_string()];
-            assert_eq!(domain_args(7, &names), None, "{domain:?}");
+            for all in [false, true] {
+                assert_eq!(domain_args(7, &names, all), None, "{domain:?}");
+            }
             let resolvers = [Ipv4Addr::new(192, 0, 2, 53)];
             // Link 0 is no link, which resolved refuses: were the check ever
             // lost, no real link's DNS could change here.
-            assert_eq!(set_link(0, &resolvers, &names), Err(Error::InvalidInput));
+            let refused = set_link(0, &resolvers, &names, false);
+            assert_eq!(refused, Err(Error::InvalidInput));
         }
         for domain in ["suite.example", "a-b.c1.example", "x.y.z.example"] {
             assert!(is_valid_domain(domain), "{domain}");
@@ -703,9 +889,13 @@ mod tests {
     #[test]
     fn the_arguments_are_numbers_and_checked_names() {
         let names = ["suite.example".to_string(), "other.example".to_string()];
-        let args = domain_args(7, &names).expect("valid");
+        let args = domain_args(7, &names, false).expect("valid");
         let expected = ["7", "2", "suite.example", "true", "other.example", "true"];
         assert_eq!(args, expected);
+        let args = domain_args(7, &names[..1], true).expect("valid");
+        assert_eq!(args, ["7", "2", "suite.example", "true", ".", "true"]);
+        let args = domain_args(7, &[], true).expect("valid");
+        assert_eq!(args, ["7", "1", ".", "true"]);
         let resolvers = [Ipv4Addr::new(192, 0, 2, 53), Ipv4Addr::new(198, 51, 100, 1)];
         let args = dns_args(7, &resolvers).expect("valid");
         let expected = [
@@ -719,7 +909,8 @@ mod tests {
         ] {
             assert_eq!(dns_args(7, &[bad]), None, "{bad}");
             let names = ["suite.example".to_string()];
-            assert_eq!(set_link(0, &[bad], &names), Err(Error::InvalidInput));
+            let refused = set_link(0, &[bad], &names, true);
+            assert_eq!(refused, Err(Error::InvalidInput));
         }
     }
 

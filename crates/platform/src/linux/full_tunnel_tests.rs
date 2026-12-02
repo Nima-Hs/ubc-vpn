@@ -1,5 +1,5 @@
-//! Tests of full mode on Linux: its routes, and that its catch-all DNS says
-//! it is not written yet.
+//! Tests of full mode's routes on Linux. Those of its DNS are in
+//! `dns_tests.rs`.
 //!
 //! Those that change routes need root and a network namespace of their own,
 //! made by [`namespace`], so that the runner keeps its own connections. They
@@ -21,28 +21,7 @@ use super::netlink::{
 use super::routes::{LinuxRoutes, is_ours};
 use super::routes_tests::{Outsider, Tun, as_root_in, ip_ok, say};
 use crate::suite::{self, Foreign};
-use crate::{Error, Ipv6Block, LINUX_ROUTE_PROTOCOL, Mode, Platform, Routes, Verified};
-
-// Until the catch-all is written it must say so, not pretend to succeed,
-// and its check must fail closed.
-#[test]
-fn full_mode_dns_is_not_implemented_yet() {
-    let unsupported = Some(Error::Unsupported);
-    let resolver = Ipv4Addr::new(192, 0, 2, 1);
-    let modes = [
-        Mode::Installed,
-        #[cfg(feature = "dev-mode")]
-        Mode::Dev,
-    ];
-    for mode in modes {
-        let dns = Platform::native(mode).expect("a platform").dns;
-        assert_eq!(dns.set_catch_all_dns(&[resolver]).err(), unsupported);
-        assert_eq!(dns.clear_catch_all_dns().err(), unsupported);
-        assert_eq!(dns.foreign_catch_all().err(), unsupported);
-        let matches = dns.catch_all_dns_matches(&[resolver]);
-        assert_eq!(matches, Verified::Unknown);
-    }
-}
+use crate::{Error, Ipv6Block, LINUX_ROUTE_PROTOCOL, Routes, Verified};
 
 // Reading the table needs no rights, and nothing here writes anything.
 #[test]

@@ -22,6 +22,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ubc_vpn_core::routes::Ipv4Net;
 
+use super::dns::TUN_PREFIX;
+use super::dns::resolved::servers_only_on;
 use super::full_tunnel;
 use super::netlink::{
     self, AF_INET, AF_INET6, AF_UNSPEC, Address, IFA_F_DADFAILED, IFA_F_DEPRECATED,
@@ -47,6 +49,30 @@ const TUN: &str = "tun";
 
 /// Linux routes.
 pub(super) struct LinuxRoutes;
+
+/// [`Routes::dns_servers`], leaving out what only a tunnel of the product's,
+/// told by `prefix`, has: full mode's catch-all has resolved ask it by
+/// default, so resolved lists its servers with the network's. One the network
+/// has too stays.
+pub(super) fn dns_servers_beside(prefix: &str) -> Option<Vec<Ipv4Addr>> {
+    let links = links().ok()?;
+    let index = |name: &str| Some(links.iter().find(|link| link.name == name)?.index);
+    let mut resolved = resolv_conf::servers(RESOLVED, &index);
+    let ours = links.iter().filter(|link| link.name.starts_with(prefix));
+    let ours: Vec<u32> = ours.map(|link| link.index).collect();
+    if let Ok(listed) = &mut resolved
+        && !ours.is_empty()
+        && !listed.is_empty()
+    {
+        let tunnels = servers_only_on(&ours).ok()?;
+        listed.retain(|(addr, _)| !tunnels.contains(addr));
+    }
+    known_servers(
+        resolv_conf::servers(SYSTEM, &index),
+        resolved,
+        own_addresses(),
+    )
+}
 
 /// An OS error as this crate's.
 pub(super) fn os(error: io::Error) -> Error {
@@ -391,13 +417,7 @@ impl Routes for LinuxRoutes {
     }
 
     fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
-        let links = links().ok()?;
-        let index = |name: &str| Some(links.iter().find(|link| link.name == name)?.index);
-        known_servers(
-            resolv_conf::servers(SYSTEM, &index),
-            resolv_conf::servers(RESOLVED, &index),
-            own_addresses(),
-        )
+        dns_servers_beside(TUN_PREFIX)
     }
 
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {

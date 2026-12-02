@@ -9,4 +9,5 @@ live route change
 marked ipv6
 watchdog namespace
 dns servers
+dns servers of the tunnel
 route inside a local network
