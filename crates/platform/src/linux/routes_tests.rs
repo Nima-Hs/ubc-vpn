@@ -430,6 +430,70 @@ fn passes_the_shared_live_route_change_check() {
     });
 }
 
+// The machine's DNS servers, behind systemd-resolved's stub: the server a link
+// is given is known. So is one NetworkManager lists, and one in
+// `/etc/resolv.conf` itself; a resolver on this machine with no server listed
+// behind it makes them unknown.
+#[test]
+fn the_dns_servers_behind_the_systems_resolver_are_known() {
+    let test = "the_dns_servers_behind_the_systems_resolver_are_known";
+    as_root("dns servers", test, || {
+        let was = super::dns_tests::stub_mode();
+        let tun = Tun::open("uvt-servers0");
+        let routes = LinuxRoutes;
+        let address = Ipv4Addr::new(198, 18, 0, 11);
+        routes.configure_tunnel(&tun.name, address, 1300).unwrap();
+        let has = |last| {
+            let known = routes.dns_servers()?;
+            Some(known.contains(&Ipv4Addr::new(198, 18, 0, last)))
+        };
+        assert_eq!(has(53), Some(false), "before");
+        let given = Command::new("resolvectl")
+            .args(["dns", &tun.name, "198.18.0.53"])
+            .status()
+            .expect("resolvectl");
+        assert!(given.success(), "resolvectl: {given}");
+        assert!(
+            wait_for(|| has(53) == Some(true)),
+            "{:?}",
+            routes.dns_servers()
+        );
+        let captured = routes
+            .capture_physical(Ipv4Addr::new(192, 0, 2, 1))
+            .unwrap();
+        let expected = routes.dns_servers();
+        assert_eq!(captured.dns_servers().map(<[_]>::to_vec), expected);
+
+        // NetworkManager's list, on a machine it does not run on.
+        let list = std::path::Path::new("/run/NetworkManager/no-stub-resolv.conf");
+        assert!(!list.exists(), "NetworkManager runs here");
+        let folder = list.parent().expect("a folder");
+        let made = !folder.exists();
+        std::fs::create_dir_all(folder).expect("its folder");
+        std::fs::write(list, "nameserver 198.18.0.54\n").expect("its list");
+        let listed = has(54);
+        std::fs::remove_file(list).expect("remove its list");
+        if made {
+            let _ = std::fs::remove_dir(folder);
+        }
+        assert_eq!(listed, Some(true));
+
+        // The system's own list, with resolved's list as it is.
+        let conf = std::path::Path::new("/etc/resolv.conf");
+        std::fs::remove_file(conf).expect("remove the link");
+        std::fs::write(conf, "nameserver 198.18.0.55\n").expect("the system's list");
+        let own = has(55);
+        // And no list at all: an unreadable one, for which a folder stands.
+        std::fs::remove_file(conf).expect("remove the list");
+        std::fs::create_dir(conf).expect("a folder");
+        let unread = routes.dns_servers();
+        std::fs::remove_dir(conf).expect("remove the folder");
+        drop(was);
+        assert_eq!(own, Some(true));
+        assert_eq!(unread, None);
+    });
+}
+
 // The mark is the whole rule, for IPv6 as for IPv4: start-up removes an
 // IPv6 route that carries it, as full mode's blocking halves will, and
 // leaves somebody else's.

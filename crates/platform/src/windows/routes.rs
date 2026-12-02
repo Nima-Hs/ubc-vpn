@@ -29,26 +29,31 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ubc_vpn_core::routes::Ipv4Net;
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND, ERROR_OBJECT_ALREADY_EXISTS,
+    ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_NOT_FOUND,
+    ERROR_OBJECT_ALREADY_EXISTS, ERROR_SUCCESS,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceAliasToLuid, ConvertInterfaceLuidToAlias, CreateIpForwardEntry2,
     CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteUnicastIpAddressEntry, FreeMibTable,
-    GetBestRoute2, GetIfEntry2, GetIfTable2, GetIpForwardTable2, GetIpInterfaceEntry,
-    GetIpInterfaceTable, GetUnicastIpAddressTable, IF_TYPE_PROP_VIRTUAL, InitializeIpForwardEntry,
+    GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST,
+    GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses, GetBestRoute2, GetIfEntry2, GetIfTable2,
+    GetIpForwardTable2, GetIpInterfaceEntry, GetIpInterfaceTable, GetUnicastIpAddressTable,
+    IF_TYPE_PROP_VIRTUAL, IP_ADAPTER_ADDRESSES_LH, InitializeIpForwardEntry,
     InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry, MIB_IF_ROW2, MIB_IF_TABLE2,
     MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW, MIB_IPINTERFACE_TABLE,
     MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE, SetIpInterfaceEntry,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinSock::{
-    AF_INET, AF_INET6, IpDadStateDeprecated, IpDadStateDuplicate, IpDadStatePreferred,
-    IpDadStateTentative, MIB_IPPROTO_NETMGMT, NL_DAD_STATE, RouterDiscoveryDisabled, SOCKADDR_INET,
+    AF_INET, AF_INET6, AF_UNSPEC, IpDadStateDeprecated, IpDadStateDuplicate, IpDadStatePreferred,
+    IpDadStateTentative, MIB_IPPROTO_NETMGMT, NL_DAD_STATE, RouterDiscoveryDisabled, SOCKADDR_IN,
+    SOCKADDR_IN6, SOCKADDR_INET,
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
 use super::security::{os_error, wide};
 use crate::journal::{Boot, Journal, Prefix, Row, Store};
+use crate::network::known_servers;
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::{
     Error, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, Mode, Paths, PhysicalNetwork, Result, Routes,
@@ -209,6 +214,83 @@ pub(super) fn up_interfaces() -> Result<HashSet<u64>> {
     };
     let up = rows.iter().filter(|row| row.OperStatus == IfOperStatusUp);
     Ok(up.map(|row| value(&row.InterfaceLuid)).collect())
+}
+
+/// The DNS servers of every adapter that is up.
+fn listed_servers() -> Result<Vec<IpAddr>> {
+    let flags = GAA_FLAG_SKIP_UNICAST
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_FRIENDLY_NAME;
+    let mut size: u32 = 16 * 1024;
+    // The list may grow between two calls; one that keeps growing is an
+    // error.
+    for _ in 0..4 {
+        // Eight-byte units, which align every structure in the list.
+        let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+        let first: *mut IP_ADAPTER_ADDRESSES_LH = buffer.as_mut_ptr().cast();
+        // SAFETY: `first` points at `size` writable, aligned bytes, and
+        // `size` is a live integer.
+        let code =
+            unsafe { GetAdaptersAddresses(u32::from(AF_UNSPEC), flags, null(), first, &mut size) };
+        match code {
+            ERROR_SUCCESS => {
+                // SAFETY: the call succeeded, so the list at `first` is
+                // initialised, and `buffer` holds all of it.
+                return Ok(unsafe { servers_in(first) });
+            }
+            ERROR_NO_DATA => return Ok(Vec::new()),
+            ERROR_BUFFER_OVERFLOW => {}
+            code => return Err(os_error(code)),
+        }
+    }
+    Err(Error::Failed(
+        "the list of adapters kept growing".to_string(),
+    ))
+}
+
+/// The DNS servers of the adapters that are up, in the list at `adapter`.
+///
+/// # Safety
+///
+/// `adapter` must be null or the first of a list `GetAdaptersAddresses`
+/// filled in, whose memory stays live for the call.
+unsafe fn servers_in(adapter: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<IpAddr> {
+    let mut servers = Vec::new();
+    let mut adapter = adapter;
+    // SAFETY: the caller promises null or a live adapter.
+    while let Some(this) = unsafe { adapter.as_ref() } {
+        adapter = this.Next;
+        if this.OperStatus != IfOperStatusUp {
+            continue;
+        }
+        let mut server = this.FirstDnsServerAddress;
+        // SAFETY: null or a live server of the list.
+        while let Some(that) = unsafe { server.as_ref() } {
+            server = that.Next;
+            let socket = that.Address.lpSockaddr;
+            if socket.is_null() {
+                continue;
+            }
+            // SAFETY: the list holds a whole socket address, whose type its
+            // family says.
+            let addr = unsafe {
+                match (*socket).sa_family {
+                    AF_INET => {
+                        let v4 = &*socket.cast::<SOCKADDR_IN>();
+                        IpAddr::from(v4.sin_addr.S_un.S_addr.to_ne_bytes())
+                    }
+                    AF_INET6 => {
+                        let v6 = &*socket.cast::<SOCKADDR_IN6>();
+                        IpAddr::from(v6.sin6_addr.u.Byte)
+                    }
+                    _ => continue,
+                }
+            };
+            servers.push(addr);
+        }
+    }
+    servers
 }
 
 /// The interfaces a route of `family` can be used on now, each with its
@@ -636,7 +718,12 @@ impl Routes for WinRoutes {
             next_hop,
             own_addresses,
             on_link,
+            dns_servers: self.dns_servers(),
         })
+    }
+
+    fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
+        known_servers(listed_servers(), Ok(Vec::new()))
     }
 
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {

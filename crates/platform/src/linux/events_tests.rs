@@ -304,6 +304,7 @@ fn a_change_since_capture_is_noticed() {
         next_hop: Some(Ipv4Addr::new(192, 168, 0, 1)),
         own_addresses: vec![Ipv4Addr::new(192, 168, 0, 10), Ipv4Addr::new(10, 9, 0, 2)],
         on_link: Vec::new(),
+        dns_servers: Some(Vec::new()),
     };
     let (addresses, routes) = usual();
     let now = |links: &[Link], addresses: &[Address], routes: &[Route]| -> Physical {
@@ -632,6 +633,10 @@ impl Routes for WithHalves {
         LinuxRoutes.capture_physical(gateway)
     }
 
+    fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
+        LinuxRoutes.dns_servers()
+    }
+
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {
         LinuxRoutes.configure_tunnel(tunnel, address, mtu)
     }
@@ -716,6 +721,7 @@ fn watching(wire: &Veth, own: Ipv4Addr) -> PhysicalNetwork {
         next_hop: None,
         own_addresses: vec![own],
         on_link: Vec::new(),
+        dns_servers: Some(Vec::new()),
     }
 }
 
@@ -828,6 +834,7 @@ fn a_change_that_does_not_matter_is_not_reported() {
             next_hop: Some(Ipv4Addr::new(198, 18, 8, 1)),
             own_addresses: vec![Ipv4Addr::new(198, 18, 8, 10)],
             on_link: Vec::new(),
+            dns_servers: Some(Vec::new()),
         };
         let events = TEST_EVENTS.subscribe(&physical).expect("subscribe");
 

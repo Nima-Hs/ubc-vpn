@@ -45,6 +45,7 @@ fn passes_the_shared_events_check() {
         // As captured: the address it was given above.
         own_addresses: vec![Ipv4Addr::new(198, 18, 0, 10)],
         on_link: Vec::new(),
+        dns_servers: Some(Vec::new()),
     };
     step("check_events");
     suite::check_events(&WinEvents, &routes, &Outsider, &physical, tunnel, other);
@@ -73,6 +74,7 @@ fn a_dropped_subscription_gets_no_more_callbacks() {
         next_hop: None,
         own_addresses: vec![Ipv4Addr::new(198, 18, 1, 10)],
         on_link: Vec::new(),
+        dns_servers: Some(Vec::new()),
     };
     let late_before = super::events::late_callbacks();
     drop(WinEvents.subscribe(&physical).unwrap());
@@ -108,6 +110,7 @@ fn a_change_since_capture_is_reported_at_once() {
         next_hop: None,
         own_addresses: Vec::new(),
         on_link: Vec::new(),
+        dns_servers: Some(Vec::new()),
     };
     let events = WinEvents.subscribe(&physical).unwrap();
     assert_eq!(

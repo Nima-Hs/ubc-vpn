@@ -438,6 +438,18 @@ fn an_unused_address_is_the_machines_own_but_no_network() {
     assert_eq!(fake.uses_interface(neighbour, TUNNEL), Verified::Yes);
 }
 
+// The DNS servers are part of the snapshot: a later change is read afresh.
+#[test]
+fn the_dns_servers_are_captured_and_can_be_read_again() {
+    let fake = Fake::new();
+    let before = [Ipv4Addr::new(192, 168, 0, 53)];
+    fake.set_dns_servers(Some(&before));
+    let physical = fake.capture_physical(GATEWAY).unwrap();
+    fake.set_dns_servers(None);
+    assert_eq!(physical.dns_servers(), Some(&before[..]));
+    assert_eq!(fake.dns_servers(), None);
+}
+
 // An OS that cannot honour split DNS refuses, and nothing is changed.
 #[test]
 fn split_dns_can_be_refused_as_unsupported() {
@@ -460,6 +472,9 @@ fn the_ownership_check_catches_a_route_taken_over() {
     impl Routes for Greedy {
         fn capture_physical(&self, gateway: Ipv4Addr) -> Result<PhysicalNetwork> {
             self.0.capture_physical(gateway)
+        }
+        fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
+            self.0.dns_servers()
         }
         fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {
             self.0.configure_tunnel(tunnel, address, mtu)

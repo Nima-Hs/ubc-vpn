@@ -49,6 +49,7 @@ pub mod interrupt;
 mod journal;
 mod network;
 mod on_link;
+mod resolv_conf;
 #[cfg(feature = "secrets")]
 pub mod secrets;
 mod state_dir;
@@ -242,6 +243,7 @@ mod tests {
             next_hop: None,
             own_addresses: Vec::new(),
             on_link: Vec::new(),
+            dns_servers: Some(Vec::new()),
         };
         let subnets = ["192.0.2.0/24".parse().unwrap()];
         let dns = SplitDns {
@@ -250,6 +252,7 @@ mod tests {
         };
 
         assert_eq!(Native.capture_physical(gateway).err(), unsupported);
+        assert_eq!(Native.dns_servers(), None);
         let results = [
             Native.configure_tunnel("tun0", gateway, 1300),
             Native.add_gateway_route(gateway, &physical),
@@ -291,6 +294,7 @@ mod tests {
             next_hop: None,
             own_addresses: Vec::new(),
             on_link: Vec::new(),
+            dns_servers: Some(Vec::new()),
         };
         let dns = SplitDns {
             resolvers: vec![gateway],

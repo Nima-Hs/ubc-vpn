@@ -185,7 +185,12 @@ impl Routes for Fake {
             next_hop: Some(state.router),
             own_addresses,
             on_link: usable_networks(used.chain(unused)),
+            dns_servers: state.dns_servers.clone(),
         })
+    }
+
+    fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
+        self.state().dns_servers.clone()
     }
 
     /// Sets the address and nothing more: no network comes with it, so a
