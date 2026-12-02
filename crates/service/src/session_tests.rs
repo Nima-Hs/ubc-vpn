@@ -1,8 +1,6 @@
 //! What the worker does by itself, with nobody asking. Every value is made
 //! up.
 
-use std::time::Instant;
-
 use ubc_vpn_core::policy::Pin;
 use ubc_vpn_core::redact::Secret;
 use ubc_vpn_core::routes::RouteSet;
@@ -10,6 +8,9 @@ use ubc_vpn_engine::fake::{FakeEngine, Script};
 use ubc_vpn_platform::fake::{Fake, Op};
 
 use super::*;
+
+/// No test here waits for a look at the DNS servers.
+const LOOK: Duration = Duration::from_secs(10);
 
 /// Waits, up to ten seconds, for something that should happen soon.
 fn until(what: &str, happened: impl Fn() -> bool) {
@@ -40,7 +41,14 @@ fn a_cookie_is_wiped_on_an_idle_service_when_its_time_is_up() {
     };
     let hub = Arc::new(Hub::new(None));
     let logs = Logs::lingering(Duration::from_millis(50));
-    let session = Session::start(&platform, engine, Ok(policy), hub.clone(), logs.clone());
+    let session = Session::start(
+        &platform,
+        engine,
+        Ok(policy),
+        hub.clone(),
+        logs.clone(),
+        LOOK,
+    );
     let session = session.unwrap();
 
     let subnets = ["10.255.0.0/24", "192.0.2.0/24"];
@@ -87,7 +95,14 @@ fn reconnecting_session() -> (Session, Arc<Hub>, Fake) {
         full_tunnel: Default::default(),
     };
     let hub = Arc::new(Hub::new(None));
-    let session = Session::start(&platform, engine, Ok(policy), hub.clone(), Logs::default());
+    let session = Session::start(
+        &platform,
+        engine,
+        Ok(policy),
+        hub.clone(),
+        Logs::default(),
+        LOOK,
+    );
     (session.unwrap(), hub, fake)
 }
 
@@ -181,7 +196,7 @@ fn full_mode_the_policy_or_system_rules_out_is_refused_first() {
             full_tunnel,
         };
         let hub = Arc::new(Hub::new(None));
-        let session = Session::start(&platform, engine, Ok(policy), hub, Logs::default());
+        let session = Session::start(&platform, engine, Ok(policy), hub, Logs::default(), LOOK);
         let session = session.unwrap();
         let message = match case {
             "policy" => full::FORBIDDEN,

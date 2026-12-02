@@ -1706,6 +1706,98 @@ fn the_primary_networks_dns_servers_are_known() {
     );
 }
 
+/// The interface the kernel itself sends to `dest` by, cloned routes and
+/// all.
+fn kernel_interface(dest: &str) -> String {
+    let asked = Command::new("/sbin/route")
+        .args(["-n", "get", dest])
+        .output()
+        .expect("route");
+    let text = String::from_utf8_lossy(&asked.stdout).into_owned();
+    let line = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("interface: "));
+    line.unwrap_or_else(|| panic!("no interface: {text}"))
+        .to_string()
+}
+
+/// A made-up pair of Ethernet interfaces, removed when this is dropped.
+struct Feth;
+
+impl Feth {
+    const NAME: &str = "feth70";
+    const PEER: &str = "feth71";
+
+    fn new() -> Self {
+        let feth = Self;
+        for name in [Self::NAME, Self::PEER] {
+            system("/sbin/ifconfig", &[name, "create"]);
+        }
+        system("/sbin/ifconfig", &[Self::NAME, "peer", Self::PEER]);
+        system("/sbin/ifconfig", &[Self::PEER, "up"]);
+        feth
+    }
+}
+
+impl Drop for Feth {
+    fn drop(&mut self) {
+        for name in [Self::NAME, Self::PEER] {
+            let _ = Command::new("/sbin/ifconfig")
+                .args([name, "destroy"])
+                .status();
+        }
+    }
+}
+
+// A subnet inside a wider network the machine is on (a made-up one) goes
+// through the tunnel and takes nothing else with it. The kernel keeps a
+// host route for a neighbour it was sent to, which is more specific than the
+// subnet's: adding the subnet must do away with it, or that neighbour would
+// still be reached on the link.
+#[test]
+fn a_route_inside_a_local_network_takes_only_its_own_addresses() {
+    alone_as_root(
+        "a_route_inside_a_local_network_takes_only_its_own_addresses",
+        "routes inside a local network",
+        || {
+            let device = utun();
+            let feth = Feth::new();
+            system(
+                "/sbin/ifconfig",
+                &[Feth::NAME, "inet", "198.18.1.2/16", "up"],
+            );
+            let dir = state_dir("inside");
+            let _cleanup = Cleanup(vec![dir.clone()]);
+            let routes = MacRoutes::unchecked(&dir);
+            routes
+                .configure_tunnel(&device.name, ip("203.0.113.7"), 1300)
+                .expect("configure");
+            let send = || {
+                let socket = UdpSocket::bind("0.0.0.0:0").expect("a socket");
+                let _ = socket.send_to(b"x", "198.18.7.9:9");
+            };
+            send();
+            assert_eq!(kernel_interface("198.18.7.9"), Feth::NAME, "before");
+            routes
+                .add_tunnel_routes(&device.name, &[net("198.18.7.0/24")])
+                .expect("the subnet");
+            send();
+            assert_eq!(kernel_interface("198.18.7.9"), device.name, "added");
+            assert_eq!(kernel_interface("198.18.8.9"), Feth::NAME, "beside");
+            routes.remove_all().expect("remove all");
+            send();
+            assert_eq!(kernel_interface("198.18.7.9"), Feth::NAME, "removed");
+            suite::check_route_inside_a_local_network(
+                &routes,
+                &device.name,
+                Feth::NAME,
+                net("198.18.0.0/16"),
+            );
+            drop(feth);
+        },
+    );
+}
+
 // A route scoped to an interface is used only by a program bound to it.
 // One on the tunnel decides nothing, is not in the way of an add, and is
 // not removed.
