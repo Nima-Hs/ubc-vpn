@@ -1,0 +1,62 @@
+name: Hand mutants (throwaway)
+on:
+  push:
+    branches: ["test/macos-mut-**"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  mutants:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [0, 1, 2, 3]
+    runs-on: ${{ matrix.shard == 0 && 'macos-latest' || 'macos-15' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: |
+          cat > run.py <<'PY'
+          import json, os, subprocess, sys
+          shard = int(sys.argv[1])
+          todo = [[None, None, None, None]] + json.load(open('.github/mutate.json'))[shard::4]
+          filters = {'r': ['full_tunnel', 'routes_tests'], 's': ['full_tunnel', 'routes_tests'],
+                     'e': ['events'], 'd': ['catch_all', 'dns_tests']}
+          bad = 0
+          for name, file, old, new in todo:
+              text = None
+              if name:
+                  text = open(file).read()
+                  assert text.count(old) == 1, name
+                  open(file, 'w').write(text.replace(old, new))
+              built = subprocess.run(['cargo', 'test', '--locked', '-p', 'ubc-vpn-platform', '--features', 'dev-mode',
+                                      '--no-run', '--message-format=json'], capture_output=True, text=True)
+              program = None
+              for line in built.stdout.splitlines():
+                  if line.startswith('{'):
+                      m = json.loads(line)
+                      if m.get('reason') == 'compiler-artifact' and m['profile']['test'] and m.get('executable'):
+                          program = m['executable']
+              if built.returncode != 0:
+                  print('MUTANT', name, 'DID NOT BUILD', built.stdout[-1500:], flush=True)
+                  bad += 1
+              else:
+                  want = filters[name[0]] if name else ['os::']
+                  ran = subprocess.run(['sudo', 'env', 'UBC_VPN_REQUIRE_ROOT=1', program, '--nocapture'] + want,
+                                       capture_output=True, text=True, errors='replace', timeout=900)
+                  out = ran.stdout + ran.stderr
+                  failed = sorted({l.strip() for l in out.splitlines() if l.startswith('    os::')})
+                  verdict = ('PASSED' if ran.returncode == 0 else 'FAILED') if not name else ('SURVIVED' if ran.returncode == 0 else 'caught')
+                  bad += verdict in ('SURVIVED', 'FAILED')
+                  print('MUTANT', name or 'none', verdict, failed, flush=True)
+              if text is not None:
+                  open(file, 'w').write(text)
+          sys.exit(1 if bad else 0)
+          PY
+          python3 run.py ${{ matrix.shard }}
