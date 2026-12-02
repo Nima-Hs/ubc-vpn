@@ -1,8 +1,9 @@
-//! The DNS servers macOS and Linux list in `resolv.conf` files, for
+//! The DNS servers Linux lists in `resolv.conf` files, for
 //! [`PhysicalNetwork::dns_servers`](crate::PhysicalNetwork::dns_servers).
 
-// Windows lists its servers by adapter. This is built there for its tests.
-#![cfg_attr(windows, allow(dead_code))]
+// Windows lists its servers by adapter, and macOS takes only how a server is
+// written. The rest is built there for its tests.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -38,24 +39,29 @@ pub(crate) fn servers(paths: &[&str], index: &dyn Fn(&str) -> Option<u32>) -> Re
 }
 
 /// The servers in the text of one file: the first word after each
-/// `nameserver`, its IPv6 zone, a name or a number, as a number, or 0 when
-/// there is none or it names no interface. `None` when one cannot be read,
-/// such as in an older spelling that the system's resolver takes: the rest
-/// would not be all of them.
+/// `nameserver`. `None` when one cannot be read, such as in an older
+/// spelling that the system's resolver takes: the rest would not be all of
+/// them.
 fn listed(text: &str, index: &dyn Fn(&str) -> Option<u32>) -> Option<Vec<Zoned>> {
     let mut servers = Vec::new();
     for line in text.lines() {
         let mut words = line.split_ascii_whitespace();
         if words.next() == Some("nameserver") {
-            let mut parts = words.next()?.splitn(2, '%');
-            let addr = parts.next()?.parse::<IpAddr>().ok()?;
-            let zone = parts
-                .next()
-                .and_then(|z| z.parse().ok().or_else(|| index(z)));
-            servers.push((addr, zone.unwrap_or(0)));
+            servers.push(server(words.next()?, index)?);
         }
     }
     Some(servers)
+}
+
+/// One server as it is written, its IPv6 zone, a name or a number, as a
+/// number, or 0 when there is none or it names no interface.
+pub(crate) fn server(text: &str, index: &dyn Fn(&str) -> Option<u32>) -> Option<Zoned> {
+    let mut parts = text.splitn(2, '%');
+    let addr = parts.next()?.parse::<IpAddr>().ok()?;
+    let zone = parts
+        .next()
+        .and_then(|z| z.parse().ok().or_else(|| index(z)));
+    Some((addr, zone.unwrap_or(0)))
 }
 
 #[cfg(test)]
