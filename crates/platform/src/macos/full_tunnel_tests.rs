@@ -1,4 +1,5 @@
-//! Tests of full mode's routes on macOS.
+//! Tests of full mode's routes on macOS. Those of its DNS are in
+//! `catch_all_tests.rs`.
 //!
 //! The first ones read made-up tables and need nothing. The rest run as the
 //! routing tests do (see `routes_tests.rs`): as root, each in a process of
