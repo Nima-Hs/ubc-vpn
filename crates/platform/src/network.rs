@@ -2,7 +2,7 @@
 //! it reports about the machine's network.
 
 use std::fmt;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::mpsc::Receiver;
 
 use ubc_vpn_core::routes::Ipv4Net;
@@ -29,6 +29,40 @@ pub struct PhysicalNetwork {
     pub(crate) next_hop: Option<Ipv4Addr>,
     pub(crate) own_addresses: Vec<Ipv4Addr>,
     pub(crate) on_link: Vec<Ipv4Net>,
+    pub(crate) dns_servers: Option<Vec<Ipv4Addr>>,
+}
+
+/// The IPv4 DNS servers a machine uses: those the system lists for programs
+/// (`system`), and those an OS lists for a resolver of its own to ask in turn
+/// (`behind`). `None` when that does not say where names go:
+///
+/// - either list could not be read; or
+/// - programs ask a resolver on this machine, such as systemd-resolved's
+///   `127.0.0.53` or one at `::1`, and no server behind it is listed. An
+///   empty list means a resolver on this machine too.
+pub(crate) fn known_servers(
+    system: Result<Vec<IpAddr>>,
+    behind: Result<Vec<IpAddr>>,
+) -> Option<Vec<Ipv4Addr>> {
+    let itself = |addr: &IpAddr| addr.is_loopback() || addr.is_unspecified();
+    let canonical = |list: Vec<IpAddr>| list.into_iter().map(|addr| addr.to_canonical());
+    let system: Vec<IpAddr> = canonical(system.ok()?).collect();
+    let behind: Vec<IpAddr> = canonical(behind.ok()?).filter(|a| !itself(a)).collect();
+    let asks_itself = system.is_empty() || system.iter().any(itself);
+    if asks_itself && behind.is_empty() {
+        return None;
+    }
+    let mut servers: Vec<Ipv4Addr> = system
+        .into_iter()
+        .chain(behind)
+        .filter_map(|addr| match addr {
+            IpAddr::V4(v4) if !itself(&addr) => Some(v4),
+            _ => None,
+        })
+        .collect();
+    servers.sort();
+    servers.dedup();
+    Some(servers)
 }
 
 impl PhysicalNetwork {
@@ -71,10 +105,16 @@ impl PhysicalNetwork {
     /// over full mode's halves. Interfaces that are
     /// not hardware count, such as a bridge made by a container or virtual
     /// machine program. The service refuses routes that would take one of
-    /// these into the tunnel; the rule is
+    /// these, or what the machine needs on it, into the tunnel; the rule is
     /// [`check_against_local`](ubc_vpn_core::routes::check_against_local).
     pub fn on_link(&self) -> &[Ipv4Net] {
         &self.on_link
+    }
+
+    /// The IPv4 DNS servers the machine used at capture, as
+    /// [`Routes::dns_servers`] gives them.
+    pub fn dns_servers(&self) -> Option<&[Ipv4Addr]> {
+        self.dns_servers.as_deref()
     }
 
     /// Whether the router stays reachable directly while every other address
@@ -187,10 +227,24 @@ pub const FULL_TUNNEL_V6: [&str; 2] = ["::/1", "8000::/1"];
 /// the name is the tunnel, checks that the device it finds is one.
 pub trait Routes: Send + Sync {
     /// Records how the OS reaches `gateway` right now, together with the
-    /// machine's own addresses and on-link networks. Call it once, before
+    /// machine's own addresses, on-link networks and DNS servers. Call it once, before
     /// the tunnel device exists: called later it could describe the tunnel,
     /// so an implementation may refuse when it can tell.
     fn capture_physical(&self, gateway: Ipv4Addr) -> Result<PhysicalNetwork>;
+
+    /// The IPv4 DNS servers the machine uses now, or `None` when the OS does
+    /// not say. It is never an empty guess: a list that cannot be read, or
+    /// that names only a resolver on this machine, is `None`.
+    ///
+    /// - **Windows** lists the servers of every adapter that is up.
+    /// - **macOS** lists those of `/etc/resolv.conf`, which configd keeps as
+    ///   the primary network's. A resolver for one interface is asked only
+    ///   by a program that bound itself to that interface, and one for
+    ///   named domains, such as another VPN's, only about those domains, so
+    ///   neither is where the machine's names go.
+    /// - **Linux** lists those of `/etc/resolv.conf`, and those that
+    ///   systemd-resolved and NetworkManager list behind their own.
+    fn dns_servers(&self) -> Option<Vec<Ipv4Addr>>;
 
     /// Gives the tunnel device named `tunnel` its address and its largest
     /// packet size, and brings it up. The VPN engine creates the device and

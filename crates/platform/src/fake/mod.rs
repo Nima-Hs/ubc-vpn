@@ -176,6 +176,8 @@ struct State {
     reports_ipv6: bool,
     /// The router the physical network hands traffic to.
     router: Ipv4Addr,
+    /// The DNS servers the machine uses, as the next capture reports them.
+    dns_servers: Option<Vec<Ipv4Addr>>,
     /// Destinations whose route check answers that it could not tell.
     untold_routes: HashSet<Ipv4Addr>,
     /// IPv6 routes somebody else added: the interface, the destination and
@@ -216,6 +218,7 @@ impl Default for State {
             lost: HashSet::new(),
             reports_ipv6: true,
             router: ROUTER,
+            dns_servers: Some(Vec::new()),
             untold_routes: HashSet::new(),
             foreign_v6: Vec::new(),
             addresses_v6: Vec::new(),
@@ -407,6 +410,12 @@ impl Fake {
     /// the resolver every name uses until DNS rules say otherwise.
     pub fn set_router(&self, router: Ipv4Addr) {
         self.state().router = router;
+    }
+
+    /// Sets the DNS servers the machine uses from now on, or `None` for "not
+    /// known". An empty list until a test says otherwise.
+    pub fn set_dns_servers(&self, servers: Option<&[Ipv4Addr]>) {
+        self.state().dns_servers = servers.map(<[_]>::to_vec);
     }
 
     /// Sets what the next [`Routes::capture_physical`] reports as the

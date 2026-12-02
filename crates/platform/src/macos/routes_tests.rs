@@ -1599,6 +1599,113 @@ fn a_host_route_onto_the_link_decides() {
     );
 }
 
+/// The name of the network service whose hardware is `wire`, as
+/// `networksetup` knows it.
+fn network_service(wire: &str) -> String {
+    let listed = Command::new("/usr/sbin/networksetup")
+        .arg("-listnetworkserviceorder")
+        .output()
+        .expect("networksetup");
+    let text = String::from_utf8_lossy(&listed.stdout).into_owned();
+    let mut name = None;
+    for line in text.lines() {
+        if line.contains(&format!("Device: {wire})")) {
+            return name.expect("a service's name above its device");
+        }
+        if line.starts_with('(') && !line.starts_with("(Hardware") {
+            name = line.split_once(") ").map(|(_, name)| name.to_string());
+        }
+    }
+    panic!("no service for {wire}: {text}");
+}
+
+/// Sets a network service's DNS servers, as System Settings would.
+fn set_service_dns(service: &str, servers: &[&str]) {
+    let servers = if servers.is_empty() {
+        &["empty"]
+    } else {
+        servers
+    };
+    let args = [&["-setdnsservers", service], servers].concat();
+    system("/usr/sbin/networksetup", &args);
+}
+
+/// Puts a network service's DNS servers back when dropped.
+struct ServiceDns(String, Vec<String>);
+
+impl ServiceDns {
+    fn now(service: &str) -> Self {
+        let shown = Command::new("/usr/sbin/networksetup")
+            .args(["-getdnsservers", service])
+            .output()
+            .expect("networksetup");
+        let text = String::from_utf8_lossy(&shown.stdout).into_owned();
+        let is_address = |line: &&str| line.parse::<IpAddr>().is_ok();
+        let servers = text.lines().filter(is_address).map(str::to_string);
+        Self(service.to_string(), servers.collect())
+    }
+}
+
+impl Drop for ServiceDns {
+    fn drop(&mut self) {
+        let servers: Vec<&str> = self.1.iter().map(String::as_str).collect();
+        set_service_dns(&self.0, &servers);
+    }
+}
+
+// The machine's DNS servers are those of `/etc/resolv.conf`, which configd
+// keeps as the primary network's: a server set there is known soon after, a
+// resolver on this machine makes them unknown, and one for named domains only
+// changes nothing.
+#[test]
+fn the_primary_networks_dns_servers_are_known() {
+    alone_as_root(
+        "the_primary_networks_dns_servers_are_known",
+        "routes dns servers",
+        || {
+            let dir = state_dir("dns-servers");
+            let _cleanup = Cleanup(vec![dir.clone()]);
+            let routes = MacRoutes::unchecked(&dir);
+            let physical = routes.capture_physical(ip("192.0.2.1")).expect("capture");
+            let service = network_service(physical.interface());
+            let was = ServiceDns::now(&service);
+            let before = routes.dns_servers();
+            say(&format!("DNS SERVERS of {service}: {before:?}"));
+            let soon = |wanted: Option<Vec<Ipv4Addr>>| {
+                let started = Instant::now();
+                while routes.dns_servers() != wanted && started.elapsed() < Duration::from_secs(20)
+                {
+                    thread::sleep(Duration::from_millis(200));
+                }
+                assert_eq!(routes.dns_servers(), wanted);
+            };
+            set_service_dns(&service, &["198.18.0.54", "198.18.0.53"]);
+            soon(Some(vec![ip("198.18.0.53"), ip("198.18.0.54")]));
+            let again = routes.capture_physical(ip("192.0.2.1")).expect("capture");
+            let known = routes.dns_servers();
+            assert_eq!(again.dns_servers().map(<[_]>::to_vec), known);
+
+            let supplemental = SessionDns::new(LIVE_SERVICE);
+            let _gone = dns_tests::Removed(supplemental.key());
+            let split = crate::SplitDns {
+                resolvers: vec![ip("198.18.0.55")],
+                domains: vec!["suite.example".to_string()],
+            };
+            crate::Dns::set_split_dns(&supplemental, "utun", &split).expect("set");
+            thread::sleep(Duration::from_secs(3));
+            assert_eq!(routes.dns_servers(), known, "one for named domains");
+            crate::Dns::clear_split_dns(&supplemental).expect("clear");
+
+            for stub in ["127.0.0.1", "::1"] {
+                set_service_dns(&service, &[stub]);
+                soon(None);
+            }
+            drop(was);
+            soon(before);
+        },
+    );
+}
+
 // A route scoped to an interface is used only by a program bound to it.
 // One on the tunnel decides nothing, is not in the way of an add, and is
 // not removed.

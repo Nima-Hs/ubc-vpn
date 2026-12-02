@@ -28,11 +28,23 @@ use super::netlink::{
     IFA_F_TENTATIVE, Link, RT_SCOPE_LINK, RT_SCOPE_UNIVERSE, RT_TABLE_MAIN, RTN_UNICAST,
     RTNH_F_DEAD, RTNH_F_LINKDOWN, Route,
 };
+use crate::network::known_servers;
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::unsupported::Native;
 use crate::{
     Error, Ipv6Block, LINUX_ROUTE_PROTOCOL, PhysicalNetwork, Result, Routes, TUNNEL_MTU, Verified,
+    resolv_conf,
 };
+
+/// Where the DNS servers programs ask are listed.
+const SYSTEM: &[&str] = &["/etc/resolv.conf"];
+/// Where systemd-resolved and NetworkManager list the servers they ask, when
+/// the first names only their own resolver. resolved lists those of every
+/// link.
+const BEHIND: &[&str] = &[
+    "/run/systemd/resolve/resolv.conf",
+    "/run/NetworkManager/no-stub-resolv.conf",
+];
 
 /// What the kernel makes a tunnel device as.
 const TUN: &str = "tun";
@@ -340,7 +352,12 @@ impl Routes for LinuxRoutes {
             next_hop,
             own_addresses,
             on_link,
+            dns_servers: self.dns_servers(),
         })
+    }
+
+    fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
+        known_servers(resolv_conf::servers(SYSTEM), resolv_conf::servers(BEHIND))
     }
 
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {
