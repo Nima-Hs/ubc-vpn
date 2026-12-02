@@ -475,6 +475,18 @@ pub fn check_catch_all_dns(
     assert_in_effect(dns.split_dns_matches(&chosen), "split DNS beside it");
     assert_eq!(dns.foreign_catch_all(), Ok(false), "ours counted as theirs");
 
+    // Other split domains leave the catch-all in place: a route change in
+    // full mode sets them again.
+    let mut more = chosen.clone();
+    more.domains.push("more.example".to_string());
+    dns.set_split_dns(tunnel, &more).expect("set more domains");
+    assert_in_effect(dns.catch_all_dns_matches(&vpn), "the catch-all kept");
+    assert_in_effect(dns.split_dns_matches(&more), "more domains beside it");
+    let other = settled(&vpn, || resolvers_for(other_name));
+    assert_eq!(other, vpn, "other names left the catch-all");
+    dns.set_split_dns(tunnel, &chosen).expect("set as before");
+    assert_in_effect(dns.split_dns_matches(&chosen), "split DNS as before");
+
     // Somebody else's catch-all is reported and not fought: ours is not in
     // effect while it is there, clearing ours leaves theirs alone, and ours
     // cannot be set again over it. It does not take the split names.

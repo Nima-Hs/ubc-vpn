@@ -2,3 +2,6 @@ full tunnel
 full tunnel ipv6
 full tunnel crash
 full tunnel rules
+dns catch-all
+dns catch-all alone
+dns catch-all system

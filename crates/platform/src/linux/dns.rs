@@ -1,9 +1,16 @@
 //! Split DNS on Linux, in systemd-resolved, on the tunnel's link: its DNS
 //! servers, the domains for routing only (`~domain`), and its default route,
-//! LLMNR and multicast DNS off. resolved is asked through busctl (see
-//! [`resolved`]). Full mode's catch-all is not written yet: those operations
-//! report [`Error::Unsupported`] and their check answers
-//! [`Verified::Unknown`].
+//! LLMNR and multicast DNS off. Full mode's catch-all is the root domain
+//! (`~.`) beside them, with the link's default route on. resolved is asked
+//! through busctl (see [`resolved`]).
+//!
+//! resolved sends a name to every link whose domains match it best, and to
+//! default-route links only when no domain does. So `~.` takes every name
+//! from the physical network's link, which has the default route, except
+//! those under a domain that link has of its own: a name under a domain the
+//! local network announced, and a name of one label when it announced any.
+//! resolved has no setting that would put `~.` before those, and changing
+//! another link's settings would be changing what is not ours.
 //!
 //! What is the product's is told by the link's name: the tunnel device's
 //! name starts with [`TUN_PREFIX`], and only such links are ever changed.
@@ -13,10 +20,9 @@
 #[path = "resolved.rs"]
 pub(super) mod resolved;
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use super::netlink::{self, Link};
-use crate::unsupported::Native;
 use crate::{Dns, Error, Result, SplitDns, Verified};
 
 /// How the name of every tunnel device of the product's starts.
@@ -49,6 +55,49 @@ impl Resolved {
             .filter(|link| link.name.starts_with(self.prefix));
         Ok(ours.collect())
     }
+}
+
+/// The link the one tunnel's DNS is on, and what it holds.
+type Target = (Link, resolved::LinkState);
+
+impl Resolved {
+    /// Every link of ours, and what resolved holds for it.
+    fn states(&self) -> Result<Vec<Target>> {
+        let state = |link: Link| Ok((resolved::link_state(link.index)?, link));
+        let states = self.ours()?.into_iter().map(state);
+        states
+            .map(|one| one.map(|(state, link)| (link, state)))
+            .collect()
+    }
+
+    /// The tunnel: the one link of ours with DNS set, or, when none has any
+    /// yet, the one tunnel device there is.
+    fn target(&self) -> Result<Target> {
+        let states = self.states()?.into_iter();
+        let (set, unset): (Vec<Target>, Vec<Target>) = states
+            .filter(|(link, _)| link.kind.as_deref() == Some(TUN))
+            .partition(|(_, state)| state.has_dns());
+        let mut candidates = if set.is_empty() { unset } else { set };
+        match (candidates.pop(), candidates.pop()) {
+            (Some(only), None) => Ok(only),
+            (None, _) => Err(Error::NotFound),
+            _ => Err(Error::Failed("there is more than one tunnel".to_string())),
+        }
+    }
+
+    /// Whether anything but our own links takes every name.
+    fn taken_by_others(&self) -> Result<bool> {
+        let ours: Vec<u32> = self.ours()?.iter().map(|link| link.index).collect();
+        resolved::taken_by_others(&ours)
+    }
+}
+
+/// `resolvers` as a link's DNS servers are compared: in any order.
+fn as_servers(resolvers: &[Ipv4Addr]) -> Vec<IpAddr> {
+    let mut servers: Vec<IpAddr> = resolvers.iter().copied().map(IpAddr::V4).collect();
+    servers.sort_unstable();
+    servers.dedup();
+    servers
 }
 
 /// The setting checked before anything is asked: resolvers and domains
@@ -96,9 +145,14 @@ impl Dns for Resolved {
         for other in ours.iter().filter(|link| link.index != device.index) {
             revert(other)?;
         }
-        resolved::set_link(device.index, &dns.resolvers, &dns.domains).inspect_err(|_| {
-            // Never left half set.
-            let _ = resolved::revert_link(device.index);
+        // Full mode's catch-all stays while its split domains change.
+        let all = resolved::link_state(device.index)?.takes_all();
+        resolved::set_link(device.index, &dns.resolvers, &dns.domains, all).inspect_err(|_| {
+            // Never left half set. With the catch-all the caller's teardown
+            // does that: reverting here would let every name go elsewhere.
+            if !all {
+                let _ = resolved::revert_link(device.index);
+            }
         })
     }
 
@@ -144,19 +198,84 @@ impl Dns for Resolved {
     }
 
     fn set_catch_all_dns(&self, resolvers: &[Ipv4Addr]) -> Result<()> {
-        Native.set_catch_all_dns(resolvers)
+        let valid = resolvers.iter().all(|r| resolved::is_valid_resolver(*r));
+        if resolvers.is_empty() || !valid {
+            return Err(Error::InvalidInput);
+        }
+        if !resolved::usable()? {
+            return Err(Error::Unsupported);
+        }
+        let (link, state) = self.target()?;
+        // A link has one list of servers, which the split DNS uses too.
+        let mut servers = state.servers.clone();
+        servers.sort_unstable();
+        servers.dedup();
+        if state.has_dns() && servers != as_servers(resolvers) {
+            return Err(Error::InvalidInput);
+        }
+        // Security rule: never beside another catch-all. resolved would ask
+        // both, so every name would also leave by the other.
+        if self.taken_by_others()? {
+            return Err(Error::AlreadyExists);
+        }
+        resolved::set_link(link.index, resolvers, &state.names(), true)
     }
 
     fn clear_catch_all_dns(&self) -> Result<()> {
-        Native.clear_catch_all_dns()
+        if self.ours()?.is_empty() || !resolved::running()? {
+            return Ok(());
+        }
+        for (link, state) in self.states()? {
+            if !state.takes_all() {
+                continue;
+            }
+            let names = state.names();
+            if names.is_empty() {
+                revert(&link)?;
+                continue;
+            }
+            let v4 = |server: &IpAddr| match server {
+                IpAddr::V4(v4) => Some(*v4),
+                IpAddr::V6(_) => None,
+            };
+            let resolvers: Vec<Ipv4Addr> = state.servers.iter().filter_map(v4).collect();
+            resolved::set_link(link.index, &resolvers, &names, false)?;
+        }
+        Ok(())
     }
 
     fn catch_all_dns_matches(&self, resolvers: &[Ipv4Addr]) -> Verified {
-        Native.catch_all_dns_matches(resolvers)
+        let Ok(ours) = self.ours() else {
+            return Verified::Unknown;
+        };
+        if ours.is_empty() {
+            return Verified::No;
+        }
+        match resolved::usable() {
+            Ok(true) => {}
+            Ok(false) => return Verified::No,
+            Err(_) => return Verified::Unknown,
+        }
+        let Ok(mut set) = self.states() else {
+            return Verified::Unknown;
+        };
+        set.retain(|(_, state)| state.has_dns());
+        match set.as_slice() {
+            [(_, only)] if only.takes_all() && only.asks_exactly(resolvers) => {}
+            _ => return Verified::No,
+        }
+        match self.taken_by_others() {
+            Ok(false) => Verified::Yes,
+            Ok(true) => Verified::No,
+            Err(_) => Verified::Unknown,
+        }
     }
 
     fn foreign_catch_all(&self) -> Result<bool> {
-        Native.foreign_catch_all()
+        if !resolved::usable()? {
+            return Err(Error::Unsupported);
+        }
+        self.taken_by_others()
     }
 }
 
