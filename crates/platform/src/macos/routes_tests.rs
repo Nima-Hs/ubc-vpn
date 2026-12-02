@@ -27,7 +27,7 @@ use super::dns::SessionDns;
 use super::dns_tests::{self, LIVE_SERVICE, Lookups};
 use super::route_socket::{self, Change, IOC_IN, IOC_INOUT, Interface, Route, V4Address, ioc};
 use super::routes::{
-    BEFORE_ADD, MacRoutes, OURS, Present, boot, counts, is_utun_name, present, servers_listed_in,
+    BEFORE_ADD, MacRoutes, OURS, Present, boot, counts, is_utun_name, present, servers_shown,
     through, tunnel, unzoned, winners,
 };
 use crate::journal::{Boot, Journal, Prefix, Row, Store};
@@ -1685,8 +1685,8 @@ impl Drop for ServiceDns {
     }
 }
 
-// The machine's DNS servers are those of `/etc/resolv.conf`, which configd
-// keeps as the primary network's: a server set there is known soon after, a
+// The machine's DNS servers are the primary network's, as `scutil --dns`
+// shows them: a server set there is known soon after, a
 // resolver on this machine makes them unknown, and one for named domains only
 // changes nothing.
 #[test]
@@ -1729,26 +1729,24 @@ fn the_primary_networks_dns_servers_are_known() {
             crate::Dns::clear_split_dns(&supplemental).expect("clear");
 
             // A router announced at `fe80::1` on the link is not lo0's own
-            // `fe80::1`; that one, on lo0, is this machine. Read from a file
-            // of the test's, with the machine's own interfaces.
+            // `fe80::1`; that one, on lo0, is this machine. Made-up servers,
+            // with the machine's own interfaces.
             let lo0 = find("lo0").expect("lo0").v6_addresses();
             let one: Ipv6Addr = "fe80::1".parse().unwrap();
             assert!(
                 lo0.into_iter().any(|addr| unzoned(addr) == one),
                 "lo0 has no fe80::1"
             );
-            let file = dir.join("resolv.conf");
             let listed = |server: &str| {
-                std::fs::create_dir_all(&dir).expect("the folder");
-                let text = format!("nameserver 198.18.0.53\nnameserver {server}\n");
-                std::fs::write(&file, text).expect("the list");
-                servers_listed_in(&[file.to_str().expect("a path")])
+                servers_shown(Ok(vec!["198.18.0.53".to_string(), server.to_string()]))
             };
             let on_wire = listed(&format!("fe80::1%{}", physical.interface()));
             assert_eq!(on_wire, Some(vec![ip("198.18.0.53")]));
             assert_eq!(listed("fe80::1%lo0"), None);
             assert_eq!(listed("fe80::1"), None);
-            let _ = std::fs::remove_file(&file);
+            assert_eq!(listed("not an address"), None);
+            assert_eq!(servers_shown(Ok(Vec::new())), None, "no servers");
+            assert_eq!(servers_shown(Err(Error::NotFound)), None, "not read");
             // A resolver on this machine, at each kind of address.
             let mut own = physical.own_addresses().iter();
             let own = own.find(|addr| !addr.is_loopback()).expect("an address");
