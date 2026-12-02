@@ -1,4 +1,4 @@
-//! The kernel's IPv4 routing table and network interfaces, by raw calls:
+//! The kernel's routing tables and network interfaces, by raw calls:
 //! route messages on a routing socket (`PF_ROUTE`) to add and delete routes,
 //! the `sysctl` that dumps the table, `getifaddrs` for the interfaces, and
 //! the interface ioctls that set an address, the packet size and the up
@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::io;
 use std::mem::{size_of, zeroed};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::ops::BitOr;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr;
@@ -26,6 +26,7 @@ use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::net::{AddressFamily, SocketType};
 use ubc_vpn_core::routes::Ipv4Net;
 
+use crate::journal::Prefix;
 use crate::{Error, Result};
 
 /// The size of a route message's header, which the socket addresses follow.
@@ -53,19 +54,58 @@ pub(super) const SIOCDIFADDR: c_ulong = ioc(IOC_IN, b'i', 25, IFREQ);
 pub(super) const SIOCAIFADDR: c_ulong = ioc(IOC_IN, b'i', 26, size_of::<libc::ifaliasreq>());
 pub(super) const SIOCSIFMTU: c_ulong = ioc(IOC_IN, b'i', 52, IFREQ);
 pub(super) const SIOCDIFADDR_IN6: c_ulong = ioc(IOC_IN, b'i', 25, IN6_IFREQ);
+pub(super) const SIOCGIFINFO_IN6: c_ulong = ioc(IOC_INOUT, b'i', 76, size_of::<In6Info>());
 
-/// One route of the table, as the kernel lists it.
+/// `in6_ondireq` in `<netinet6/nd6.h>`: what the kernel's IPv6 neighbour
+/// discovery holds about one interface. Only the flags are read.
+#[repr(C)]
+struct In6Info {
+    name: [libc::c_char; libc::IFNAMSIZ],
+    _mtu_and_timers: [u32; 5],
+    flags: u32,
+    _recalculate: c_int,
+    _counts: [u8; 3],
+}
+
+pub(super) const SIOCAIFADDR_IN6: c_ulong = ioc(IOC_IN, b'i', 26, size_of::<In6Alias>());
+
+/// `in6_aliasreq` in `<netinet6/in6_var.h>`: an IPv6 address to add.
+#[repr(C)]
+struct In6Alias {
+    name: [libc::c_char; libc::IFNAMSIZ],
+    addr: libc::sockaddr_in6,
+    peer: libc::sockaddr_in6,
+    mask: libc::sockaddr_in6,
+    flags: c_int,
+    expires: [u64; 2],
+    lifetimes: [u32; 2],
+}
+
+/// `IN6_IFF_ANYCAST`: an address nothing is ever sent from.
+const ANYCAST: c_int = 0x1;
+/// `ND6_INFINITE_LIFETIME`.
+const FOR_EVER: u32 = u32::MAX;
+
+/// `ND6_IFF_IFDISABLED`: IPv6 is turned off for the interface.
+const IPV6_OFF: u32 = 0x8;
+
+/// One route of a table, as the kernel lists it: an IPv4 one, or a
+/// [`Route6`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Route {
-    pub(super) dest: Ipv4Net,
+pub(super) struct Route<D = Ipv4Net, A = Ipv4Addr> {
+    pub(super) dest: D,
     /// The index of the interface it goes out of.
     pub(super) index: u16,
     /// The router it hands traffic to, for a route through one
     /// (`RTF_GATEWAY`), or `None` for a route straight onto the link.
-    pub(super) router: Option<Ipv4Addr>,
+    pub(super) router: Option<A>,
     /// Its `RTF_*` flags.
     pub(super) flags: c_int,
 }
+
+/// One IPv6 route. A link-local address in one holds the number of its
+/// interface in its second 16 bits, as the kernel keeps it.
+pub(super) type Route6 = Route<Prefix, Ipv6Addr>;
 
 /// One network interface, as `getifaddrs` lists it.
 #[derive(Debug, Clone, Default)]
@@ -99,8 +139,7 @@ impl Interface {
         self.flags & libc::IFF_UP != 0
     }
 
-    #[cfg(test)]
-    pub(super) fn v6_addresses(&self) -> Vec<std::net::Ipv6Addr> {
+    pub(super) fn v6_addresses(&self) -> Vec<Ipv6Addr> {
         let addresses = self.v6.iter();
         addresses.map(|a| a.sin6_addr.s6_addr.into()).collect()
     }
@@ -132,11 +171,21 @@ pub(super) fn os_error(call: &str, error: io::Error) -> Error {
 
 /// Every IPv4 route in the kernel's table, scoped and cloned ones included.
 pub(super) fn table() -> Result<Vec<Route>> {
+    parse_table(&dump(libc::AF_INET)?)
+}
+
+/// Every IPv6 route in the kernel's table, scoped and cloned ones included.
+pub(super) fn table6() -> Result<Vec<Route6>> {
+    parse_table6(&dump(libc::AF_INET6)?)
+}
+
+/// A dump of the kernel's routes of one address family.
+fn dump(family: c_int) -> Result<Vec<u8>> {
     let mut name = [
         libc::CTL_NET,
         libc::PF_ROUTE,
         0,
-        libc::AF_INET,
+        family,
         libc::NET_RT_DUMP,
         0,
     ];
@@ -176,7 +225,7 @@ pub(super) fn table() -> Result<Vec<Route>> {
         return Err(os_error("sysctl", io::Error::last_os_error()));
     }
     bytes.truncate(size);
-    parse_table(&bytes)
+    Ok(bytes)
 }
 
 /// A plain value copied out of the front of `bytes`, or `None` when they are
@@ -191,18 +240,37 @@ fn read<T: Copy>(bytes: &[u8]) -> Option<T> {
 /// The routes in a dump of the table. Any message that cannot be read makes
 /// the whole table unreadable: a route left out could be the one that
 /// decides.
-pub(super) fn parse_table(mut bytes: &[u8]) -> Result<Vec<Route>> {
+pub(super) fn parse_table(bytes: &[u8]) -> Result<Vec<Route>> {
+    parse(bytes, inet, dest4)
+}
+
+/// [`parse_table`] for a dump of the IPv6 table.
+pub(super) fn parse_table6(bytes: &[u8]) -> Result<Vec<Route6>> {
+    parse(bytes, inet6, dest6)
+}
+
+/// The routes in a dump, whose addresses `address` reads and whose
+/// destinations `dest` makes of an address and a netmask.
+fn parse<D, A>(
+    mut bytes: &[u8],
+    address: fn(&[u8]) -> Option<A>,
+    dest: fn(A, Option<&[u8]>) -> Option<D>,
+) -> Result<Vec<Route<D, A>>> {
     let mut routes = Vec::new();
     while !bytes.is_empty() {
         let length = usize::from(read::<u16>(bytes).ok_or_else(unreadable)?);
         let message = bytes.get(..length).ok_or_else(unreadable)?;
-        routes.push(parse_route(message)?);
+        routes.push(parse_route(message, address, dest)?);
         bytes = &bytes[length..];
     }
     Ok(routes)
 }
 
-fn parse_route(message: &[u8]) -> Result<Route> {
+fn parse_route<D, A>(
+    message: &[u8],
+    address: fn(&[u8]) -> Option<A>,
+    dest: fn(A, Option<&[u8]>) -> Option<D>,
+) -> Result<Route<D, A>> {
     let header: libc::rt_msghdr = read(message).ok_or_else(unreadable)?;
     if c_int::from(header.rtm_version) != libc::RTM_VERSION {
         return Err(unreadable());
@@ -210,22 +278,18 @@ fn parse_route(message: &[u8]) -> Result<Route> {
     let after = message.get(HEADER..).ok_or_else(unreadable)?;
     let addresses = socket_addresses(after, header.rtm_addrs)?;
     let flags = header.rtm_flags;
-    let dest = addresses[RTAX_DST].and_then(inet).ok_or_else(unreadable)?;
-    let mask = match addresses[RTAX_NETMASK] {
-        None => u32::MAX,
-        Some(mask) => mask_of(mask),
-    };
-    let prefix_len = prefix_len(mask).ok_or_else(unreadable)?;
-    let dest = Ipv4Net::new(Ipv4Addr::from(u32::from(dest) & mask), prefix_len)
-        .map_err(|_| unreadable())?;
+    let to = addresses[RTAX_DST]
+        .and_then(address)
+        .ok_or_else(unreadable)?;
+    let dest = dest(to, addresses[RTAX_NETMASK]).ok_or_else(unreadable)?;
     let router = if flags & libc::RTF_GATEWAY == 0 {
         None
     } else {
-        // A route through a router that is not an IPv4 address is not one
-        // this code understands. It is still an IPv4 route, and leaving it
-        // out could hide the one that decides a destination, so the whole
-        // table is unreadable instead and every check fails closed.
-        let gateway = addresses[RTAX_GATEWAY].and_then(inet);
+        // A route through a router whose address is of another family is
+        // not one this code understands. It is still a route, and leaving
+        // it out could hide the one that decides a destination, so the
+        // whole table is unreadable instead and every check fails closed.
+        let gateway = addresses[RTAX_GATEWAY].and_then(address);
         Some(gateway.ok_or_else(unreadable)?)
     };
     Ok(Route {
@@ -274,6 +338,38 @@ fn inet(address: &[u8]) -> Option<Ipv4Addr> {
     }
 }
 
+/// The IPv6 address in a whole `sockaddr_in6`.
+fn inet6(address: &[u8]) -> Option<Ipv6Addr> {
+    let octets: [u8; 16] = address.get(8..24)?.try_into().ok()?;
+    (c_int::from(address[1]) == libc::AF_INET6).then(|| octets.into())
+}
+
+/// The IPv4 network at `addr` with this netmask, or the one address when
+/// there is none.
+fn dest4(addr: Ipv4Addr, netmask: Option<&[u8]>) -> Option<Ipv4Net> {
+    let mask = netmask.map_or(u32::MAX, mask_of);
+    let addr = Ipv4Addr::from(u32::from(addr) & mask);
+    Ipv4Net::new(addr, prefix_len(mask)?).ok()
+}
+
+/// [`dest4`] for IPv6.
+fn dest6(addr: Ipv6Addr, netmask: Option<&[u8]>) -> Option<Prefix> {
+    let mask = netmask.map_or(u128::MAX, |netmask| {
+        // Cut short, as for IPv4: see `mask_of`.
+        let byte = |n| netmask.get(8 + n).copied().unwrap_or(0);
+        u128::from_be_bytes(std::array::from_fn(byte))
+    });
+    let ones = mask.leading_ones();
+    // At most 128, so it fits.
+    let len = (mask == mask6(ones)).then_some(ones as u8)?;
+    Prefix::v6((u128::from(addr) & mask).into(), len)
+}
+
+/// The IPv6 mask of a prefix length.
+fn mask6(ones: u32) -> u128 {
+    u128::MAX.checked_shl(128 - ones).unwrap_or(0)
+}
+
 /// The mask in a netmask's address bytes, which may be cut short; the
 /// bytes left out are zero. Its family byte means nothing.
 fn mask_of(address: &[u8]) -> u32 {
@@ -308,6 +404,19 @@ fn sockaddr_in(addr: Ipv4Addr) -> libc::sockaddr_in {
             s_addr: u32::from(addr).to_be(),
         },
         sin_zero: [0; 8],
+    }
+}
+
+fn sockaddr_in6(addr: Ipv6Addr) -> libc::sockaddr_in6 {
+    libc::sockaddr_in6 {
+        sin6_len: size_of::<libc::sockaddr_in6>() as u8,
+        sin6_family: libc::AF_INET6 as u8,
+        sin6_port: 0,
+        sin6_flowinfo: 0,
+        sin6_addr: libc::in6_addr {
+            s6_addr: addr.octets(),
+        },
+        sin6_scope_id: 0,
     }
 }
 
@@ -389,6 +498,27 @@ pub(super) fn message(
     if router.is_some() && change == Change::Add {
         addresses.push((libc::RTA_IFP, bytes_of(&sockaddr_dl(index)).to_vec()));
     }
+    encode(change, index, flags, addresses)
+}
+
+/// The route message that adds or deletes the IPv6 route to `dest`, an
+/// address and a prefix length, straight onto the interface with this
+/// index: full mode's halves, so always to a network.
+pub(super) fn message6(change: Change, dest: (Ipv6Addr, u8), index: u16, flags: c_int) -> Vec<u8> {
+    let (addr, prefix_len) = dest;
+    let netmask = Ipv6Addr::from(mask6(u32::from(prefix_len)));
+    let addresses = vec![
+        (libc::RTA_DST, bytes_of(&sockaddr_in6(addr)).to_vec()),
+        (libc::RTA_GATEWAY, bytes_of(&sockaddr_dl(index)).to_vec()),
+        (libc::RTA_NETMASK, bytes_of(&sockaddr_in6(netmask)).to_vec()),
+    ];
+    let flags = all(&[flags, libc::RTF_UP, libc::RTF_STATIC]);
+    encode(change, index, flags, addresses)
+}
+
+/// The route message holding `addresses`, each with its `RTA_*` bit, in the
+/// order of the bits.
+fn encode(change: Change, index: u16, flags: c_int, addresses: Vec<(c_int, Vec<u8>)>) -> Vec<u8> {
     let addrs = all(&addresses.iter().map(|(bit, _)| *bit).collect::<Vec<_>>());
     let body: Vec<u8> = addresses.into_iter().flat_map(|(_, bytes)| bytes).collect();
     // SAFETY: plain data, for which all zeroes is valid.
@@ -419,13 +549,32 @@ pub(super) fn change(
     router: Option<Ipv4Addr>,
     flags: c_int,
 ) -> Result<()> {
-    let message = message(change, dest, index, router, flags);
+    send(&message(change, dest, index, router, flags))
+}
+
+/// [`change`] for the IPv6 route of [`message6`].
+pub(super) fn change6(
+    change: Change,
+    dest: (Ipv6Addr, u8),
+    index: u16,
+    flags: c_int,
+) -> Result<()> {
+    send(&message6(change, dest, index, flags))
+}
+
+fn send(message: &[u8]) -> Result<()> {
     let socket = new_socket(AddressFamily::ROUTE, SocketType::RAW)?;
     // The kernel takes a route message whole or refuses it.
-    match rustix::io::write(&socket, &message) {
+    match rustix::io::write(&socket, message) {
         Ok(_) => Ok(()),
         Err(error) => Err(os_error("route", error.into())),
     }
+}
+
+/// A routing socket that hears every notice the kernel sends, of every
+/// address family.
+pub(super) fn listen() -> Result<OwnedFd> {
+    new_socket(AddressFamily::ROUTE, SocketType::RAW)
 }
 
 /// The flags or bits in `each`, together.
@@ -545,6 +694,11 @@ fn request<T>(name: &str) -> Result<T> {
 /// A socket to send interface requests on, for IPv4 or IPv6.
 /// Sends the interface request `request` with the ioctl `number`.
 fn ioctl<T>(family: AddressFamily, call: &str, number: c_ulong, request: &mut T) -> Result<()> {
+    raw_ioctl(family, number, request)?.map_err(|error| os_error(call, error))
+}
+
+/// The same, with the kernel's own refusal inside.
+fn raw_ioctl<T>(family: AddressFamily, number: c_ulong, request: &mut T) -> Result<io::Result<()>> {
     let socket = new_socket(family, SocketType::DGRAM)?;
     // SAFETY: `request` is a live value of the type the ioctl's number
     // encodes the size of, for the call to read and write.
@@ -555,10 +709,10 @@ fn ioctl<T>(family: AddressFamily, call: &str, number: c_ulong, request: &mut T)
             (request as *mut T).cast::<libc::c_void>(),
         )
     };
-    match status {
+    Ok(match status {
         0 => Ok(()),
-        _ => Err(os_error(call, io::Error::last_os_error())),
-    }
+        _ => Err(io::Error::last_os_error()),
+    })
 }
 
 /// Brings the interface up, or takes it down.
@@ -630,6 +784,22 @@ pub(super) fn remove_address(name: &str, addr: Ipv4Addr) -> Result<()> {
     )
 }
 
+/// Gives the interface the IPv6 address `addr` with this prefix length, as
+/// one nothing is ever sent from.
+pub(super) fn add_ipv6_anycast(name: &str, addr: Ipv6Addr, prefix_len: u8) -> Result<()> {
+    let mut request: In6Alias = request(name)?;
+    request.addr = sockaddr_in6(addr);
+    request.mask = sockaddr_in6(mask6(u32::from(prefix_len)).into());
+    request.flags = ANYCAST;
+    request.lifetimes = [FOR_EVER; 2];
+    ioctl(
+        AddressFamily::INET6,
+        "SIOCAIFADDR_IN6",
+        SIOCAIFADDR_IN6,
+        &mut request,
+    )
+}
+
 /// Takes the IPv6 address `address`, as the kernel listed it, off the
 /// interface.
 pub(super) fn remove_ipv6(name: &str, address: &libc::sockaddr_in6) -> Result<()> {
@@ -641,4 +811,18 @@ pub(super) fn remove_ipv6(name: &str, address: &libc::sockaddr_in6) -> Result<()
         SIOCDIFADDR_IN6,
         &mut request,
     )
+}
+
+/// Whether IPv6 is turned off for the interface, as an administrator can
+/// (`ifconfig <interface> inet6 ifdisabled`): the kernel then sends and takes
+/// no IPv6 on it.
+pub(super) fn ipv6_off(name: &str) -> Result<bool> {
+    let mut info: In6Info = request(name)?;
+    match raw_ioctl(AddressFamily::INET6, SIOCGIFINFO_IN6, &mut info)? {
+        Ok(()) => Ok(info.flags & IPV6_OFF != 0),
+        // Nothing was ever set for IPv6 on it, so it was not turned off:
+        // how a new tunnel device is.
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => Ok(false),
+        Err(error) => Err(os_error("SIOCGIFINFO_IN6", error)),
+    }
 }

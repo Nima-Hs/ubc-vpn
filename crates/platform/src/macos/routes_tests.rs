@@ -47,7 +47,11 @@ pub(super) fn ip(text: &str) -> Ipv4Addr {
 
 /// One message of a dump of the table, as the kernel writes it: a header,
 /// then each socket address padded to four bytes.
-fn dumped(flags: libc::c_int, index: u16, addresses: &[(libc::c_int, Vec<u8>)]) -> Vec<u8> {
+pub(super) fn dumped(
+    flags: libc::c_int,
+    index: u16,
+    addresses: &[(libc::c_int, Vec<u8>)],
+) -> Vec<u8> {
     let mut body = Vec::new();
     let mut addrs = 0;
     for (bit, address) in addresses {
@@ -94,7 +98,7 @@ fn short_mask(mask: &str, length: usize) -> Vec<u8> {
 }
 
 /// A link-level address naming interface `index`.
-fn link(index: u16) -> Vec<u8> {
+pub(super) fn link(index: u16) -> Vec<u8> {
     let mut bytes = vec![20, libc::AF_LINK as u8];
     bytes.extend_from_slice(&index.to_ne_bytes());
     bytes.resize(20, 0);
@@ -306,6 +310,8 @@ fn the_ioctl_numbers_are_the_systems() {
     assert_eq!(route_socket::SIOCDIFADDR, 0x8020_6919);
     assert_eq!(route_socket::SIOCAIFADDR, 0x8040_691a);
     assert_eq!(route_socket::SIOCSIFMTU, 0x8020_6934);
+    assert_eq!(route_socket::SIOCGIFINFO_IN6, 0xc030_694c);
+    assert_eq!(route_socket::SIOCAIFADDR_IN6, 0x8080_691a);
     let in6 = std::mem::size_of::<libc::in6_ifreq>();
     assert_eq!(route_socket::SIOCDIFADDR_IN6, ioc(IOC_IN, b'i', 25, in6));
 }
@@ -319,7 +325,7 @@ fn the_route_mark_never_changes() {
     assert_ne!(OURS, libc::RTF_PROTO3);
 }
 
-fn interface(name: &str, index: u16, flags: libc::c_int) -> Interface {
+pub(super) fn interface(name: &str, index: u16, flags: libc::c_int) -> Interface {
     Interface {
         name: name.to_string(),
         index,
@@ -328,7 +334,7 @@ fn interface(name: &str, index: u16, flags: libc::c_int) -> Interface {
     }
 }
 
-const UP: libc::c_int = libc::IFF_UP | libc::IFF_RUNNING;
+pub(super) const UP: libc::c_int = libc::IFF_UP | libc::IFF_RUNNING;
 
 fn route(dest: &str, index: u16, router: Option<&str>, flags: libc::c_int) -> Route {
     Route {
@@ -425,9 +431,12 @@ fn only_routes_that_count_decide_and_the_longest_prefix_wins() {
 fn the_check_is_unknown_when_it_cannot_tell() {
     let dest = ip("198.51.100.9");
     let failed = Error::Failed("the routing table cannot be read".to_string());
-    assert_eq!(through(Err(failed), dest, "utun5"), Verified::Unknown);
     assert_eq!(
-        through(Err(Error::PermissionDenied), dest, "en0"),
+        through::<Ipv4Net, Ipv4Addr>(Err(failed), dest, "utun5"),
+        Verified::Unknown
+    );
+    assert_eq!(
+        through::<Ipv4Net, Ipv4Addr>(Err(Error::PermissionDenied), dest, "en0"),
         Verified::Unknown
     );
     let tunnelled = vec![route("198.51.100.0/24", 9, None, 0)];
@@ -447,7 +456,7 @@ fn the_check_is_unknown_when_it_cannot_tell() {
     let disagree = through(Ok((tie, interfaces())), dest, "utun5");
     assert_eq!(disagree, Verified::Unknown);
     assert_eq!(
-        through(Ok((vec![], interfaces())), dest, "utun5"),
+        through::<Ipv4Net, Ipv4Addr>(Ok((vec![], interfaces())), dest, "utun5"),
         Verified::No
     );
 }
@@ -498,7 +507,7 @@ fn tells_what_is_there_before_an_add() {
         libc::RTF_WASCLONED | libc::RTF_LLINFO,
     );
     let scoped = route("192.0.2.0/24", 4, None, libc::RTF_IFSCOPE);
-    assert_eq!(present(&[], &ours), Present::None);
+    assert_eq!(present::<Ipv4Net, Ipv4Addr>(&[], &ours), Present::None);
     assert_eq!(
         present(&[identical], &ours),
         Present::Identical { ours: true }
@@ -550,10 +559,6 @@ fn the_platform_uses_these_routes() {
     ];
     for mode in modes {
         let routes = Platform::native(mode).expect("a platform").routes;
-        assert_eq!(
-            routes.add_full_tunnel("utun9").err(),
-            Some(Error::Unsupported)
-        );
         // A device that does not exist is not configured.
         let configured = routes.configure_tunnel("utun999", ip("198.51.100.7"), 1300);
         assert!(
@@ -600,7 +605,7 @@ static TURN: Mutex<()> = Mutex::new(());
 /// Runs `body` as the test named `test` in a process of its own, as root,
 /// and says `RAN AS ROOT: <ran>` when it passed. In that process, which
 /// runs nothing else, it runs `body` itself.
-fn alone_as_root(test: &str, ran: &str, body: impl FnOnce()) {
+pub(super) fn alone_as_root(test: &str, ran: &str, body: impl FnOnce()) {
     alone_as_root_in(module_path!(), test, ran, body);
 }
 
@@ -702,7 +707,7 @@ pub(super) fn state_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn journal_rows(dir: &Path) -> Vec<Row> {
+pub(super) fn journal_rows(dir: &Path) -> Vec<Row> {
     let mut journal = Journal::new(Store::Unchecked(dir.to_path_buf()));
     journal
         .rows(boot().expect("the boot"))
@@ -774,12 +779,12 @@ pub(super) fn utun() -> Utun {
     Utun { control, name }
 }
 
-fn find(name: &str) -> Option<Interface> {
+pub(super) fn find(name: &str) -> Option<Interface> {
     let interfaces = route_socket::interfaces().expect("the interfaces");
     interfaces.into_iter().find(|i| i.name == name)
 }
 
-fn index_of(name: &str) -> u16 {
+pub(super) fn index_of(name: &str) -> u16 {
     find(name).expect("the interface").index
 }
 
@@ -833,7 +838,7 @@ impl Foreign for Outsider {
     }
 
     // The rest, for full mode's and events' checks, go through the
-    // system's own tools. Nothing here uses them until those parts exist.
+    // system's own tools.
 
     fn add_route_v6(&self, interface: &str, dest: Ipv6Addr, prefix_len: u8) {
         let net = format!("{dest}/{prefix_len}");
