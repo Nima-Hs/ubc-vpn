@@ -276,11 +276,13 @@ pub trait Routes: Send + Sync {
     /// - **Windows** lists the servers of every adapter that is up. An
     ///   adapter with an IPv4 default route and no server is `None`; any
     ///   other adapter with none, such as an idle host-only one, adds none.
-    /// - **macOS** lists those of `/etc/resolv.conf`, which configd keeps as
-    ///   the primary network's. A resolver for one interface is asked only
-    ///   by a program that bound itself to that interface, and one for
-    ///   named domains, such as another VPN's, only about those domains, so
-    ///   neither is where the machine's names go.
+    /// - **macOS** lists those of the resolvers for every name that
+    ///   `scutil --dns` shows: the primary network's, and another program's,
+    ///   but never full mode's own. `/etc/resolv.conf` would name full
+    ///   mode's. A resolver for one interface is asked only by a program
+    ///   that bound itself to that interface, and one for named domains,
+    ///   such as another VPN's, only about those domains, so neither is
+    ///   where the machine's names go.
     /// - **Linux** lists those of `/etc/resolv.conf`, and, when that names
     ///   systemd-resolved, those it lists as the ones it asks by default.
     fn dns_servers(&self) -> Option<Vec<Ipv4Addr>>;
