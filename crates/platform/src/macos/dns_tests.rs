@@ -61,7 +61,7 @@ fn as_root(test: &str, ran: &str, body: impl FnOnce()) {
     alone_as_root_in(module_path!(), test, ran, body);
 }
 
-fn split(resolver: [u8; 4], domains: &[&str]) -> SplitDns {
+pub(super) fn split(resolver: [u8; 4], domains: &[&str]) -> SplitDns {
     SplitDns {
         resolvers: vec![Ipv4Addr::from(resolver)],
         domains: domains.iter().map(ToString::to_string).collect(),
@@ -80,7 +80,7 @@ impl Drop for Removed {
 }
 
 /// The answer of `ask` once it is `wanted`, or after [`SETTLE`].
-fn settled<T: PartialEq>(wanted: &T, ask: impl Fn() -> T) -> T {
+pub(super) fn settled<T: PartialEq>(wanted: &T, ask: impl Fn() -> T) -> T {
     let started = Instant::now();
     loop {
         let answer = ask();
@@ -92,12 +92,12 @@ fn settled<T: PartialEq>(wanted: &T, ask: impl Fn() -> T) -> T {
 }
 
 /// The resolver configuration in effect, which must be readable.
-fn effective() -> Effective {
+pub(super) fn effective() -> Effective {
     Effective::now().expect("read the resolver configuration")
 }
 
 /// What `scutil --dns` shows, to log.
-fn log_scutil(when: &str) {
+pub(super) fn log_scutil(when: &str) {
     let shown = Command::new("/usr/sbin/scutil").arg("--dns").output();
     let text = shown.map(|done| String::from_utf8_lossy(&done.stdout).into_owned());
     say(&format!(
@@ -108,7 +108,7 @@ fn log_scutil(when: &str) {
 
 /// A `utun` device, configured and up, as the service would have it before
 /// setting DNS.
-fn tunnel(dir: &Path, last: u8) -> Utun {
+pub(super) fn tunnel(dir: &Path, last: u8) -> Utun {
     let device = utun();
     MacRoutes::unchecked(dir)
         .configure_tunnel(&device.name, Ipv4Addr::new(198, 18, 0, last), 1300)
@@ -301,13 +301,13 @@ impl<'a> Lookups<'a> {
 
 /// Somebody else's DNS entry, held by a session of its own, which removes
 /// it when dropped.
-struct Theirs {
+pub(super) struct Theirs {
     store: Store,
     key: String,
 }
 
 impl Theirs {
-    fn set(resolver: [u8; 4], domain: &str) -> Self {
+    pub(super) fn set(resolver: [u8; 4], domain: &str) -> Self {
         let store = Store::session("ubc-vpn tests: somebody else").expect("a session");
         let key = key_of(THEIR_SERVICE);
         let value = Value::Dict(vec![
@@ -369,6 +369,8 @@ fn crash_child() {
     let dns = SessionDns::new(CRASH_SERVICE);
     let setting = split([192, 0, 2, 53], &["crash.example"]);
     dns.set_split_dns("utun-unused", &setting).expect("set");
+    dns.set_catch_all_dns(&setting.resolvers)
+        .expect("set the catch-all");
     // Written whole, then moved into place, so it is never read half done.
     std::fs::write(dir.join("ready.new"), "").expect("write ready");
     std::fs::rename(dir.join("ready.new"), dir.join("ready")).expect("ready");
@@ -412,15 +414,25 @@ fn a_killed_process_leaves_no_entry() {
         let held = store.get(&key).expect("read the child's entry");
         let held = held.as_ref().map(Entry::of);
         let in_effect = settled(&true, || effective().sends(&setting));
+        let every_name = SessionDns::new(CRASH_SERVICE).catch_all_key();
+        let _gone_too = Removed(every_name.clone());
+        let held_every_name = store.get(&every_name).expect("read the catch-all");
+        let takes_every_name = settled(&true, || effective().sends_every_name(&setting.resolvers));
         child.kill().expect("kill the child");
         child.wait().expect("wait for the child");
 
         assert_eq!(held, Some(Entry::wanted(&setting)), "the child set nothing");
         assert!(in_effect, "the child's entry was not in effect");
+        assert!(held_every_name.is_some(), "the child set no catch-all");
+        assert!(takes_every_name, "the child's catch-all was not in effect");
         let left = settled(&None, || store.get(&key).expect("read the key"));
         assert_eq!(left, None, "the killed child's entry is still there");
         let still = settled(&0, || effective().for_domain("crash.example").count());
         assert_eq!(still, 0, "the killed child's resolver is still in effect");
+        let left = store.get(&every_name).expect("read the catch-all");
+        assert_eq!(left, None, "the killed child's catch-all is still there");
+        let still = settled(&0, || effective().catch_alls().count());
+        assert_eq!(still, 0, "every name still goes to the killed child's");
     });
 }
 
@@ -578,15 +590,10 @@ fn the_platform_uses_this_dns_under_the_tests_id() {
         assert_eq!(dns.set_split_dns("utun9", &bad), Err(Error::InvalidInput));
         // Nothing is set under the tests' id, so nothing is in effect.
         assert_eq!(dns.split_dns_matches(&good), Verified::No);
-        // The catch-all is not written yet.
-        assert_eq!(
-            dns.set_catch_all_dns(&good.resolvers),
-            Err(Error::Unsupported)
-        );
-        assert_eq!(
-            dns.catch_all_dns_matches(&good.resolvers),
-            Verified::Unknown
-        );
+        let refused = Err(Error::InvalidInput);
+        assert_eq!(dns.set_catch_all_dns(&[]), refused);
+        assert_eq!(dns.catch_all_dns_matches(&good.resolvers), Verified::No);
+        assert!(dns.foreign_catch_all().is_ok());
     }
 }
 
@@ -636,7 +643,7 @@ fn the_entry_is_written_and_read_back_exactly() {
 
 /// What `scutil --dns` shows, in the form macOS 15 writes it, with a
 /// supplemental entry for `suite.example` and `other.example`.
-const SCUTIL_TEXT: &str = "\
+pub(super) const SCUTIL_TEXT: &str = "\
 DNS configuration
 
 resolver #1
@@ -699,6 +706,8 @@ fn reads_the_resolver_configuration() {
             domain: Some("suite.example".to_string()),
             search: Vec::new(),
             nameservers: vec!["192.0.2.53".to_string(), "192.0.2.54".to_string()],
+            supplemental: true,
+            order: Some(102_400),
         }
     );
     let both = SplitDns {
@@ -772,6 +781,7 @@ fn refuses_text_it_cannot_read() {
         "DNS configuration\n\nresolver #1\n  nameserver[1] : 192.0.2.53\n",
         "DNS configuration\n\nresolver #1\n  search domain[1] : a.example\n",
         "DNS configuration\n\nresolver #1\n  domain : a.example\n  domain : b.example\n",
+        "DNS configuration\n\nresolver #1\n  order : first\n",
     ] {
         assert!(Effective::parse(text).is_err(), "{text:?}");
     }
