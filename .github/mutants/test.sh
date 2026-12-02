@@ -396,7 +396,7 @@ fi
 # The summary expects one report per shard on every OS in the matrix, and
 # each OS's jobs name it as the scripts know it.
 oses=$(sed -n 's/^        os: \[\(.*\)\]$/\1/p' "$workflow" | tr -d ' ' | tr ',' '\n')
-if [ "$oses" = "$(printf '%s\n' ubuntu-latest windows-latest macos-latest)" ] &&
+if [ "$oses" = "$(printf '%s\n' ubuntu-24.04 windows-latest macos-latest)" ] &&
   grep -qF 'bash tools/.github/mutants/summary.sh reports $((SHARDS * 3))' "$workflow" &&
   grep -qF "MUTANTS_OS: \${{ matrix.os == 'windows-latest' && 'windows' || matrix.os == 'macos-latest' && 'macos' || 'linux' }}" "$workflow"; then
   pass "Linux, Windows and macOS shards, each named for the scripts, and all counted by the summary"
