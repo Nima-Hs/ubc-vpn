@@ -54,6 +54,41 @@ pub(super) const SIOCDIFADDR: c_ulong = ioc(IOC_IN, b'i', 25, IFREQ);
 pub(super) const SIOCAIFADDR: c_ulong = ioc(IOC_IN, b'i', 26, size_of::<libc::ifaliasreq>());
 pub(super) const SIOCSIFMTU: c_ulong = ioc(IOC_IN, b'i', 52, IFREQ);
 pub(super) const SIOCDIFADDR_IN6: c_ulong = ioc(IOC_IN, b'i', 25, IN6_IFREQ);
+pub(super) const SIOCGIFINFO_IN6: c_ulong = ioc(IOC_INOUT, b'i', 76, size_of::<In6Info>());
+
+/// `in6_ondireq` in `<netinet6/nd6.h>`: what the kernel's IPv6 neighbour
+/// discovery holds about one interface. Only the flags are read.
+#[repr(C)]
+struct In6Info {
+    name: [libc::c_char; libc::IFNAMSIZ],
+    _mtu_and_timers: [u32; 5],
+    flags: u32,
+    _recalculate: c_int,
+    _counts: [u8; 3],
+}
+
+pub(super) const SIOCAIFADDR_IN6: c_ulong = ioc(IOC_IN, b'i', 26, size_of::<In6Alias>());
+
+/// `in6_aliasreq` in `<netinet6/in6_var.h>`: an IPv6 address to add.
+#[repr(C)]
+struct In6Alias {
+    name: [libc::c_char; libc::IFNAMSIZ],
+    addr: libc::sockaddr_in6,
+    peer: libc::sockaddr_in6,
+    mask: libc::sockaddr_in6,
+    flags: c_int,
+    expires: [u64; 2],
+    lifetimes: [u32; 2],
+}
+
+/// `IN6_IFF_ANYCAST`: an address nothing is ever sent from.
+const ANYCAST: c_int = 0x1;
+/// `ND6_INFINITE_LIFETIME`.
+const FOR_EVER: u32 = u32::MAX;
+
+/// `ND6_IFF_IFDISABLED`: IPv6 is turned off for the interface.
+const IPV6_OFF: u32 = 0x8;
+
 /// One route of a table, as the kernel lists it: an IPv4 one, or a
 /// [`Route6`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -372,6 +407,19 @@ fn sockaddr_in(addr: Ipv4Addr) -> libc::sockaddr_in {
     }
 }
 
+fn sockaddr_in6(addr: Ipv6Addr) -> libc::sockaddr_in6 {
+    libc::sockaddr_in6 {
+        sin6_len: size_of::<libc::sockaddr_in6>() as u8,
+        sin6_family: libc::AF_INET6 as u8,
+        sin6_port: 0,
+        sin6_flowinfo: 0,
+        sin6_addr: libc::in6_addr {
+            s6_addr: addr.octets(),
+        },
+        sin6_scope_id: 0,
+    }
+}
+
 /// The plain `sockaddr` that interface requests take, holding `addr`.
 fn sockaddr(addr: Ipv4Addr) -> libc::sockaddr {
     // SAFETY: the two are the same size, which `transmute` checks, and a
@@ -453,6 +501,21 @@ pub(super) fn message(
     encode(change, index, flags, addresses)
 }
 
+/// The route message that adds or deletes the IPv6 route to `dest`, an
+/// address and a prefix length, straight onto the interface with this
+/// index: full mode's halves, so always to a network.
+pub(super) fn message6(change: Change, dest: (Ipv6Addr, u8), index: u16, flags: c_int) -> Vec<u8> {
+    let (addr, prefix_len) = dest;
+    let netmask = Ipv6Addr::from(mask6(u32::from(prefix_len)));
+    let addresses = vec![
+        (libc::RTA_DST, bytes_of(&sockaddr_in6(addr)).to_vec()),
+        (libc::RTA_GATEWAY, bytes_of(&sockaddr_dl(index)).to_vec()),
+        (libc::RTA_NETMASK, bytes_of(&sockaddr_in6(netmask)).to_vec()),
+    ];
+    let flags = all(&[flags, libc::RTF_UP, libc::RTF_STATIC]);
+    encode(change, index, flags, addresses)
+}
+
 /// The route message holding `addresses`, each with its `RTA_*` bit, in the
 /// order of the bits.
 fn encode(change: Change, index: u16, flags: c_int, addresses: Vec<(c_int, Vec<u8>)>) -> Vec<u8> {
@@ -487,6 +550,16 @@ pub(super) fn change(
     flags: c_int,
 ) -> Result<()> {
     send(&message(change, dest, index, router, flags))
+}
+
+/// [`change`] for the IPv6 route of [`message6`].
+pub(super) fn change6(
+    change: Change,
+    dest: (Ipv6Addr, u8),
+    index: u16,
+    flags: c_int,
+) -> Result<()> {
+    send(&message6(change, dest, index, flags))
 }
 
 fn send(message: &[u8]) -> Result<()> {
@@ -615,6 +688,11 @@ fn request<T>(name: &str) -> Result<T> {
 /// A socket to send interface requests on, for IPv4 or IPv6.
 /// Sends the interface request `request` with the ioctl `number`.
 fn ioctl<T>(family: AddressFamily, call: &str, number: c_ulong, request: &mut T) -> Result<()> {
+    raw_ioctl(family, number, request)?.map_err(|error| os_error(call, error))
+}
+
+/// The same, with the kernel's own refusal inside.
+fn raw_ioctl<T>(family: AddressFamily, number: c_ulong, request: &mut T) -> Result<io::Result<()>> {
     let socket = new_socket(family, SocketType::DGRAM)?;
     // SAFETY: `request` is a live value of the type the ioctl's number
     // encodes the size of, for the call to read and write.
@@ -625,10 +703,10 @@ fn ioctl<T>(family: AddressFamily, call: &str, number: c_ulong, request: &mut T)
             (request as *mut T).cast::<libc::c_void>(),
         )
     };
-    match status {
+    Ok(match status {
         0 => Ok(()),
-        _ => Err(os_error(call, io::Error::last_os_error())),
-    }
+        _ => Err(io::Error::last_os_error()),
+    })
 }
 
 /// Brings the interface up, or takes it down.
@@ -700,6 +778,22 @@ pub(super) fn remove_address(name: &str, addr: Ipv4Addr) -> Result<()> {
     )
 }
 
+/// Gives the interface the IPv6 address `addr` with this prefix length, as
+/// one nothing is ever sent from.
+pub(super) fn add_ipv6_anycast(name: &str, addr: Ipv6Addr, prefix_len: u8) -> Result<()> {
+    let mut request: In6Alias = request(name)?;
+    request.addr = sockaddr_in6(addr);
+    request.mask = sockaddr_in6(mask6(u32::from(prefix_len)).into());
+    request.flags = ANYCAST;
+    request.lifetimes = [FOR_EVER; 2];
+    ioctl(
+        AddressFamily::INET6,
+        "SIOCAIFADDR_IN6",
+        SIOCAIFADDR_IN6,
+        &mut request,
+    )
+}
+
 /// Takes the IPv6 address `address`, as the kernel listed it, off the
 /// interface.
 pub(super) fn remove_ipv6(name: &str, address: &libc::sockaddr_in6) -> Result<()> {
@@ -711,4 +805,18 @@ pub(super) fn remove_ipv6(name: &str, address: &libc::sockaddr_in6) -> Result<()
         SIOCDIFADDR_IN6,
         &mut request,
     )
+}
+
+/// Whether IPv6 is turned off for the interface, as an administrator can
+/// (`ifconfig <interface> inet6 ifdisabled`): the kernel then sends and takes
+/// no IPv6 on it.
+pub(super) fn ipv6_off(name: &str) -> Result<bool> {
+    let mut info: In6Info = request(name)?;
+    match raw_ioctl(AddressFamily::INET6, SIOCGIFINFO_IN6, &mut info)? {
+        Ok(()) => Ok(info.flags & IPV6_OFF != 0),
+        // Nothing was ever set for IPv6 on it, so it was not turned off:
+        // how a new tunnel device is.
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => Ok(false),
+        Err(error) => Err(os_error("SIOCGIFINFO_IN6", error)),
+    }
 }
