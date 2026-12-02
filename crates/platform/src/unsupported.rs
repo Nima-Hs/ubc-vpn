@@ -11,9 +11,9 @@ use crate::{
     SplitDns, Subscription, Transport, Verified,
 };
 
-// Windows implements every part now; only this crate's own tests use the
-// stub there.
-#[cfg_attr(all(windows, not(test)), allow(dead_code))]
+// Windows and macOS implement every part now; only this crate's own tests
+// use the stub there.
+#[cfg_attr(all(any(windows, target_os = "macos"), not(test)), allow(dead_code))]
 pub(crate) struct Native;
 
 impl Routes for Native {

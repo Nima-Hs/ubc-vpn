@@ -1,18 +1,29 @@
-//! Split DNS on macOS: a supplemental resolver entry in the dynamic store
-//! (see [`dynamic_store`](super::dynamic_store)), as VPNs set them. Full
-//! mode's catch-all is not written yet: those operations report
-//! [`Error::Unsupported`] and their check answers [`Verified::Unknown`].
+//! Split DNS and full mode's catch-all on macOS: supplemental resolver
+//! entries in the dynamic store (see [`dynamic_store`](super::dynamic_store)),
+//! as VPNs set them.
 //!
-//! The entry is the key `State:/Network/Service/<id>/DNS`, where the id is
+//! The split DNS entry is the key `State:/Network/Service/<id>/DNS`, where the id is
 //! the product's own, holding the resolvers (`ServerAddresses`), the domains
 //! (`SupplementalMatchDomains`), and `SupplementalMatchDomainsNoSearch` set,
 //! so that the domains are never added to the search list. configd turns it
 //! into a resolver for those domains alone, and every other name resolves as
 //! before.
 //!
-//! It is a session key, so it goes when the process that set it ends, even
-//! killed: nothing outlives the service. Clearing removes that one key, and
-//! never anyone else's entry.
+//! The catch-all is an entry of the same form under a key of its own, whose
+//! one domain is the empty name. configd then makes it a resolver with no
+//! domain, beside the network's own default one, and the resolver with the
+//! lower order is asked. A supplemental resolver's is the lower one unless
+//! an entry names its own order, so the check compares them. More specific
+//! domains still win: the split DNS ones, and any another program set.
+//!
+//! Another way is to make the tunnel the primary network service, as
+//! `vpnc-script` does: macOS then also moves the default route, which full
+//! mode never touches. Changing the servers of every network, as `wg-quick`
+//! and Mullvad's client do, leaves dead servers behind after a crash.
+//!
+//! Both are session keys, so they go when the process that set them ends,
+//! even killed: nothing outlives the service. Clearing removes those keys
+//! alone, and never anyone else's entry.
 //!
 //! The check reads the key back, and then the resolver configuration in
 //! effect as `scutil --dns` shows it, which is what the system's resolver
@@ -26,7 +37,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::dynamic_store::{Store, Value};
-use crate::unsupported::Native;
 use crate::{Dns, Error, Result, SplitDns, Verified, lock};
 
 /// The product's own service id in the dynamic store. Never change it: a
@@ -48,6 +58,8 @@ const SERVICE: &str = TEST_SERVICE;
 
 /// The most domains one setting may hold, as on the other systems.
 pub(super) const MOST_DOMAINS: usize = 300;
+/// The order of a resolver that names none.
+const DEFAULT_ORDER: u32 = 200_000;
 /// How long a set or a clear waits for the resolver configuration to show
 /// it, at most.
 const SETTLE: Duration = Duration::from_secs(5);
@@ -68,12 +80,13 @@ pub(super) struct MacDns;
 /// as the process runs.
 static PRODUCT: SessionDns = SessionDns::new(SERVICE);
 
-/// Split DNS as one supplemental resolver entry under `service`, held by a
-/// dynamic store session of its own. Tests give their own ids.
+/// Split DNS and the catch-all as supplemental resolver entries under
+/// `service`, held by a dynamic store session of their own. Tests give their
+/// own ids.
 pub(super) struct SessionDns {
     service: &'static str,
     /// Opened at the first change, and kept: closing it would remove the
-    /// entry.
+    /// entries.
     store: Mutex<Option<Store>>,
 }
 
@@ -85,19 +98,25 @@ impl SessionDns {
         }
     }
 
-    /// The key of this service's DNS entry.
+    /// The key of this service's split DNS entry.
     pub(super) fn key(&self) -> String {
         key_of(self.service)
     }
 
+    /// The key of this service's catch-all. Never change it, like the id.
+    pub(super) fn catch_all_key(&self) -> String {
+        key_of(&format!("{}.every-name", self.service))
+    }
+
     /// Runs `act` with the session, opening it first if need be.
     ///
-    /// Closing the session removes the entry it set. So only a change, which
-    /// replaces or removes that entry anyway, passes [`Use::Change`]: when
-    /// its call fails, the session is closed and the call tried once more
-    /// with a new one, in case configd started again and the old one is
-    /// gone. A check passes [`Use::Check`] and never closes the session: a
-    /// failed check leaves the split DNS as it was, and fails.
+    /// Closing the session removes the entries it set. So only a change
+    /// passes [`Use::Change`]: when its call fails, the session is closed and
+    /// the call tried once more with a new one, in case configd started
+    /// again and the old one is gone. That loses the other entry too, which
+    /// the service's checks after the change then find missing. A check
+    /// passes [`Use::Check`] and never closes the session: a failed check
+    /// leaves DNS as it was, and fails.
     fn with_store<T>(&self, how: Use, act: impl Fn(&Store) -> Result<T>) -> Result<T> {
         let mut held = lock(&self.store);
         let open = || Store::session(&format!("ubc-vpn {}", self.service));
@@ -116,10 +135,39 @@ impl SessionDns {
         }
     }
 
-    /// The entry this service has now, read from the store.
-    fn entry(&self, how: Use) -> Result<Option<Entry>> {
-        let value = self.with_store(how, |store| store.get(&self.key()))?;
+    /// The entry under `key` now, read from the store.
+    fn entry(&self, how: Use, key: &str) -> Result<Option<Entry>> {
+        let value = self.with_store(how, |store| store.get(key))?;
         Ok(value.map(|value| Entry::of(&value)))
+    }
+
+    /// Removes the entry under `key`, and waits until `done` says, of the
+    /// entry that was there, that the resolver configuration shows it.
+    fn clear(&self, key: &str, done: impl Fn(&Effective, &Entry) -> bool) -> Result<()> {
+        let was = self.entry(Use::Change, key)?;
+        self.with_store(Use::Change, |store| store.remove(key))?;
+        if let Some(was) = was {
+            settle(|now| done(now, &was));
+        }
+        Ok(())
+    }
+
+    /// Whether somebody else's entry in effect `now` takes every name.
+    ///
+    /// Ours is told from theirs by what its key holds: one resolver with
+    /// those servers is ours. Two entries with the same servers become one
+    /// in the configuration, and then send every name to the same place.
+    fn foreign_in(&self, now: &Effective) -> Result<bool> {
+        let ours = self.entry(Use::Check, &self.catch_all_key())?;
+        let ours = ours.map(|entry| entry.servers);
+        let mut left = now.catch_alls().collect::<Vec<_>>();
+        if let Some(at) = left
+            .iter()
+            .position(|r| Some(&r.nameservers) == ours.as_ref())
+        {
+            left.remove(at);
+        }
+        Ok(!left.is_empty())
     }
 
     /// The key the session sets, for tests to check which one it is.
@@ -208,6 +256,15 @@ impl Entry {
         }
     }
 
+    /// The entry that sends every name to `resolvers`: every name is under
+    /// the empty one.
+    pub(super) fn every_name(resolvers: &[Ipv4Addr]) -> Self {
+        Self::wanted(&SplitDns {
+            resolvers: resolvers.to_vec(),
+            domains: vec![String::new()],
+        })
+    }
+
     pub(super) fn value(&self) -> Value {
         let strings =
             |items: &[String]| Value::Array(items.iter().cloned().map(Value::String).collect());
@@ -270,6 +327,20 @@ pub(super) struct Resolver {
     pub(super) domain: Option<String>,
     pub(super) search: Vec<String>,
     pub(super) nameservers: Vec<String>,
+    /// Whether an entry with match domains made it, and not the network's
+    /// own settings.
+    pub(super) supplemental: bool,
+    /// Its place among the resolvers for the same domain: the lowest is
+    /// asked. `None` when it shows none.
+    pub(super) order: Option<u32>,
+}
+
+impl Resolver {
+    /// Whether it answers for every name.
+    fn takes_every_name(&self) -> bool {
+        let domain = self.domain.as_deref().unwrap_or_default();
+        domain.trim_matches('.').is_empty()
+    }
 }
 
 /// The resolver configuration in effect.
@@ -337,9 +408,14 @@ impl Effective {
                     return Err(unreadable(line));
                 }
                 resolver.nameservers.push(value);
+            } else if name == "flags" {
+                resolver.supplemental = value.split(',').any(|f| f.trim() == "Supplemental");
+            } else if name == "order" {
+                let order = value.parse().map_err(|_| unreadable(line))?;
+                resolver.order = Some(order);
             }
-            // Anything else about a resolver (its interface, flags, order,
-            // timeout and so on) does not decide where a name goes.
+            // Anything else about a resolver (its interface, timeout and so
+            // on) does not decide where a name goes.
         }
         close(&mut current, section);
         match section {
@@ -381,6 +457,30 @@ impl Effective {
             let mut found = self.for_domain(domain).peekable();
             found.peek().is_some() && found.all(|r| r.nameservers == servers)
         })
+    }
+
+    /// The resolvers for every name that an entry made, such as a VPN's, and
+    /// not the network's own default one.
+    pub(super) fn catch_alls(&self) -> impl Iterator<Item = &Resolver> {
+        let every = |r: &&Resolver| r.supplemental && r.takes_every_name();
+        self.main.iter().filter(every)
+    }
+
+    /// Whether every name with no resolver of its own goes to exactly
+    /// `resolvers`: the one catch-all there is has those servers, and an
+    /// order lower than every other resolver's for every name, so that the
+    /// system asks it and not the network's own.
+    pub(super) fn sends_every_name(&self, resolvers: &[Ipv4Addr]) -> bool {
+        let servers: Vec<String> = resolvers.iter().map(ToString::to_string).collect();
+        let order = |r: &Resolver| r.order.unwrap_or(DEFAULT_ORDER);
+        let [ours] = self.catch_alls().collect::<Vec<_>>()[..] else {
+            return false;
+        };
+        let mut defaults = self
+            .main
+            .iter()
+            .filter(|r| !r.supplemental && r.takes_every_name());
+        ours.nameservers == servers && defaults.all(|r| order(ours) < order(r))
     }
 
     /// Whether any name under `domains` still goes to `servers` through an
@@ -482,16 +582,16 @@ impl Dns for SessionDns {
     }
 
     fn clear_split_dns(&self) -> Result<()> {
-        let was = self.entry(Use::Change)?;
-        self.with_store(Use::Change, |store| store.remove(&self.key()))?;
-        if let Some(was) = was {
-            settle(|now| !now.still_sends(&was.domains, &was.servers));
-        }
-        Ok(())
+        // Each whatever came of the other.
+        let every_name = self.clear_catch_all_dns();
+        let split = self.clear(&self.key(), |now, was| {
+            !now.still_sends(&was.domains, &was.servers)
+        });
+        every_name.and(split)
     }
 
     fn split_dns_matches(&self, dns: &SplitDns) -> Verified {
-        match self.entry(Use::Check) {
+        match self.entry(Use::Check, &self.key()) {
             Ok(Some(entry)) if entry == Entry::wanted(dns) => {}
             Ok(_) => return Verified::No,
             Err(_) => return Verified::Unknown,
@@ -504,19 +604,41 @@ impl Dns for SessionDns {
     }
 
     fn set_catch_all_dns(&self, resolvers: &[Ipv4Addr]) -> Result<()> {
-        Native.set_catch_all_dns(resolvers)
+        if resolvers.is_empty() || !resolvers.iter().all(|r| is_valid_resolver(*r)) {
+            return Err(Error::InvalidInput);
+        }
+        if self.foreign_catch_all()? {
+            return Err(Error::AlreadyExists);
+        }
+        let key = self.catch_all_key();
+        let value = Entry::every_name(resolvers).value();
+        self.with_store(Use::Change, |store| store.set(&key, &value))?;
+        settle(|now| now.sends_every_name(resolvers));
+        Ok(())
     }
 
     fn clear_catch_all_dns(&self) -> Result<()> {
-        Native.clear_catch_all_dns()
+        self.clear(&self.catch_all_key(), |now, was| {
+            !now.catch_alls().any(|r| r.nameservers == was.servers)
+        })
     }
 
     fn catch_all_dns_matches(&self, resolvers: &[Ipv4Addr]) -> Verified {
-        Native.catch_all_dns_matches(resolvers)
+        match self.entry(Use::Check, &self.catch_all_key()) {
+            Ok(Some(entry)) if entry == Entry::every_name(resolvers) => {}
+            Ok(_) => return Verified::No,
+            Err(_) => return Verified::Unknown,
+        }
+        // Only one catch-all may be there, so a foreign one is `No` too.
+        match Effective::now() {
+            Ok(now) if now.sends_every_name(resolvers) => Verified::Yes,
+            Ok(_) => Verified::No,
+            Err(_) => Verified::Unknown,
+        }
     }
 
     fn foreign_catch_all(&self) -> Result<bool> {
-        Native.foreign_catch_all()
+        self.foreign_in(&Effective::now()?)
     }
 }
 
