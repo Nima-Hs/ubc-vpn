@@ -5,6 +5,9 @@ stranger refused
 reinstall keeps state
 device under the unit
 stop tears down
+full tunnel
+back to split tunnel
+full tunnel crash
 uninstall keeps data when asked
 planted state emptied
 uninstall leaves nothing
