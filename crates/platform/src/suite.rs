@@ -751,6 +751,51 @@ pub fn check_live_route_change(
     routes.remove_all().expect("remove all");
 }
 
+/// Checks a route inside a network the machine is on, which is the whole of
+/// `local`, a /16, through the interface named `wire`: the subnet goes
+/// through the tunnel, the rest of `local` does not, and once it is removed
+/// the subnet goes direct again. `tunnel` must be configured and carry no
+/// routes. Leaves no route behind when it passes.
+pub fn check_route_inside_a_local_network(
+    routes: &dyn Routes,
+    tunnel: &str,
+    wire: &str,
+    local: Ipv4Net,
+) {
+    let [a, b, ..] = local.addr().octets();
+    let subnet = Ipv4Net::new(Ipv4Addr::new(a, b, 7, 0), 24).expect("a network");
+    let taken = [1, 9, 254].map(|d| Ipv4Addr::new(a, b, 7, d));
+    let beside = [(6, 254), (8, 1), (200, 9)].map(|(c, d)| Ipv4Addr::new(a, b, c, d));
+    let physical = routes
+        .capture_physical(Ipv4Addr::new(192, 0, 2, 1))
+        .expect("capture");
+    assert!(physical.on_link().contains(&local), "{physical:?}");
+    let direct = |addr: Ipv4Addr, when: &str| {
+        let through = [tunnel, wire].map(|name| routes.uses_interface(addr, name));
+        assert_eq!(through, [Verified::No, Verified::Yes], "{addr} {when}");
+    };
+    for addr in taken.into_iter().chain(beside) {
+        direct(addr, "before");
+    }
+    routes
+        .add_tunnel_routes(tunnel, &[subnet])
+        .expect("a route inside a local network");
+    for addr in taken {
+        let through = [tunnel, wire].map(|name| routes.uses_interface(addr, name));
+        assert_eq!(through, [Verified::Yes, Verified::No], "{addr}");
+    }
+    for addr in beside {
+        direct(addr, "beside it");
+    }
+    routes
+        .remove_tunnel_routes(tunnel, &[subnet])
+        .expect("remove it");
+    for addr in taken.into_iter().chain(beside) {
+        direct(addr, "afterwards");
+    }
+    routes.remove_all().expect("remove all");
+}
+
 /// The next event within `wait` that is `wanted`, skipping any other, which
 /// a change may bring as well, harmlessly.
 fn next_of(events: &Subscription, wanted: NetworkEvent, wait: Duration) -> Option<NetworkEvent> {

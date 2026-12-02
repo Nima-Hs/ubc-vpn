@@ -494,6 +494,27 @@ fn the_dns_servers_behind_the_systems_resolver_are_known() {
     });
 }
 
+// A subnet inside a wider network the machine is on (a made-up one, on a
+// second device) goes through the tunnel and takes nothing else with it.
+#[test]
+fn a_route_inside_a_local_network_takes_only_its_own_addresses() {
+    let test = "a_route_inside_a_local_network_takes_only_its_own_addresses";
+    as_root("route inside a local network", test, || {
+        let tun = Tun::open("uvt-inside0");
+        let wide = Tun::open("uvt-inside1");
+        ip_ok(&["addr", "add", "198.18.1.2/16", "dev", &wide.name]);
+        ip_ok(&["link", "set", "dev", &wide.name, "up"]);
+        let running = || wide.link().is_some_and(|link| link.running());
+        assert!(wait_for(running), "the made-up network is not up");
+        let routes = LinuxRoutes;
+        routes
+            .configure_tunnel(&tun.name, Ipv4Addr::new(203, 0, 113, 7), 1300)
+            .expect("configure");
+        let local = net("198.18.0.0/16");
+        suite::check_route_inside_a_local_network(&routes, &tun.name, &wide.name, local);
+    });
+}
+
 // The mark is the whole rule, for IPv6 as for IPv4: start-up removes an
 // IPv6 route that carries it, as full mode's blocking halves will, and
 // leaves somebody else's.

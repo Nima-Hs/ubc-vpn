@@ -103,7 +103,7 @@ export const TUNNEL = {
     short: { split: "Split", full: "Full" } satisfies Record<TunnelMode, string>,
     hints: {
         split: "Only traffic to UBC networks goes through the VPN. Everything else uses your normal connection.",
-        full: "All your traffic goes through UBC, and your computer’s name lookups go to UBC’s DNS servers. A browser using DNS over HTTPS still looks names up its own way, through the tunnel. Your local network, such as a printer, is still reached directly.",
+        full: "All your traffic goes through UBC, and your computer’s name lookups go to UBC’s DNS servers. A browser using DNS over HTTPS still looks names up its own way, through the tunnel. Your local network, such as a printer, is still reached directly, except for its addresses inside your own subnets.",
     } satisfies Record<TunnelMode, string>,
     forbidden: "Full tunnel is turned off by this computer’s VPN policy.",
     /** Beside the choice while connected: said before anyone switches. */

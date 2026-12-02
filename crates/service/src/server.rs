@@ -60,6 +60,9 @@ pub struct Timeouts {
     /// it is free, as during an update or a restart; past this the service
     /// gives up.
     pub claim: Duration,
+    /// How long between two looks at the DNS servers the computer uses, while
+    /// the tunnel carries part of a local network.
+    pub dns_look: Duration,
 }
 
 impl Default for Timeouts {
@@ -68,6 +71,7 @@ impl Default for Timeouts {
             stranger: Duration::from_secs(5),
             write: Duration::from_secs(5),
             claim: Duration::from_secs(60),
+            dns_look: Duration::from_secs(10),
         }
     }
 }
@@ -224,7 +228,14 @@ impl Service {
         let hub = Arc::new(Hub::new(owner));
         let watching = hub.clone();
         logs.tell(move |line| watching.log(line));
-        let session = Session::start(&platform, engine, policy, hub.clone(), logs.clone())?;
+        let session = Session::start(
+            &platform,
+            engine,
+            policy,
+            hub.clone(),
+            logs.clone(),
+            timeouts.dns_look,
+        )?;
         let shared = Arc::new(Shared {
             session,
             serving: Mutex::default(),

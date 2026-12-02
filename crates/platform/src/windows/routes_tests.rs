@@ -354,6 +354,37 @@ fn the_dns_servers_of_adapters_that_are_up_are_known() {
     ran("dns servers");
 }
 
+// A subnet inside a wider network the machine is on (a made-up one, on a
+// second adapter) goes through the tunnel and takes nothing else with it.
+#[test]
+fn a_route_inside_a_local_network_takes_only_its_own_addresses() {
+    let _turn = turn();
+    let Some(wintun) = wintun() else { return };
+    let (tunnel, wide) = ("ubc-vpn-inside0", "ubc-vpn-inside1");
+    let dir = state_dir("inside");
+    let _tunnel = wintun.adapter(tunnel);
+    let _wide = wintun.adapter(wide);
+    let _cleanup = Cleanup(vec![dir.clone()]);
+    let routes = WinRoutes::unchecked(&dir);
+    routes
+        .configure_tunnel(tunnel, Ipv4Addr::new(203, 0, 113, 7), 1400)
+        .unwrap();
+    // SAFETY: plain data for which all zeroes is valid; then initialised.
+    let mut row: MIB_UNICASTIPADDRESS_ROW = unsafe { std::mem::zeroed() };
+    // SAFETY: the pointer is to a valid row.
+    unsafe { InitializeUnicastIpAddressEntry(&mut row) };
+    row.InterfaceLuid.Value = luid(wide).expect("the interface");
+    row.Address = v4(Ipv4Addr::new(198, 18, 1, 2));
+    row.OnLinkPrefixLength = 16;
+    row.DadState = IpDadStatePreferred;
+    // SAFETY: the row is valid and initialised.
+    checked(unsafe { CreateUnicastIpAddressEntry(&row) }).expect("add an address");
+    step("check_route_inside_a_local_network");
+    let local = "198.18.0.0/16".parse().unwrap();
+    suite::check_route_inside_a_local_network(&routes, tunnel, wide, local);
+    ran("route inside a local network");
+}
+
 // The contract leaves IPv6 alone: the tunnel gets no IPv6 address, also
 // after it is configured again.
 #[test]

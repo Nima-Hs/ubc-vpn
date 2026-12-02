@@ -518,7 +518,11 @@ describe("the words and pictures for each mode", () => {
         const full = copyFor(connected("full"), status({ saved: "full" }));
         expect(full).toMatchObject({ tone: "on", title: "Connected", mode: "full" });
         expect(full.body).toMatch(/^Full tunnel: all your traffic goes through UBC/);
+        // The local network, but not what the user's own subnets take of it.
         expect(full.body).toContain("local network");
+        for (const words of [full.body, TUNNEL.hints.full]) {
+            expect(words).toContain("except for its addresses inside your own subnets");
+        }
         // Only what the computer looks up goes to UBC's DNS: no claim of every address.
         expect(full.body).toContain("name lookups go to UBC’s DNS servers");
         expect(full.body).not.toMatch(/every/);
