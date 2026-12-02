@@ -571,6 +571,12 @@ fn send(message: &[u8]) -> Result<()> {
     }
 }
 
+/// A routing socket that hears every notice the kernel sends, of every
+/// address family.
+pub(super) fn listen() -> Result<OwnedFd> {
+    new_socket(AddressFamily::ROUTE, SocketType::RAW)
+}
+
 /// The flags or bits in `each`, together.
 fn all(each: &[c_int]) -> c_int {
     each.iter().copied().fold(0, BitOr::bitor)
