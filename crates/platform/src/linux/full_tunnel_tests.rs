@@ -186,6 +186,11 @@ fn ipv6_fails_at_once_on_a_machine_that_has_it() {
         // With the tunnel's link gone nothing is the tunnel's.
         LinuxRoutes.add_full_tunnel(&tun.name).expect("block again");
         tun.set_carrier(false);
+        // The kernel notices a moment later.
+        let until = Instant::now() + Duration::from_secs(5);
+        while uses(far, &tun.name) != Verified::No && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         assert_eq!(uses(far, &tun.name), Verified::No, "a dead tunnel");
         tun.set_carrier(true);
 
