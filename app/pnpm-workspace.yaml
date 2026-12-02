@@ -11,3 +11,11 @@ allowBuilds:
   electron-winstaller: false
   # Checks that its platform binary is in place. A build tool, not shipped.
   esbuild: true
+
+# tar 7 has security advisories fixed only in 8, which electron-builder and
+# node-gyp do not ask for yet. electron-builder calls it only in ways 8 keeps
+# (extract and create with a file), and node-gyp is never run: npmRebuild and
+# nodeGypRebuild are off. Remove this once both ask for tar 8 themselves:
+# https://github.com/electron-userland/electron-builder/issues/10683
+overrides:
+  tar: 8.0.4
