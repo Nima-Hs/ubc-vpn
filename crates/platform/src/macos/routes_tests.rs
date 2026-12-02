@@ -47,7 +47,11 @@ pub(super) fn ip(text: &str) -> Ipv4Addr {
 
 /// One message of a dump of the table, as the kernel writes it: a header,
 /// then each socket address padded to four bytes.
-fn dumped(flags: libc::c_int, index: u16, addresses: &[(libc::c_int, Vec<u8>)]) -> Vec<u8> {
+pub(super) fn dumped(
+    flags: libc::c_int,
+    index: u16,
+    addresses: &[(libc::c_int, Vec<u8>)],
+) -> Vec<u8> {
     let mut body = Vec::new();
     let mut addrs = 0;
     for (bit, address) in addresses {
@@ -94,7 +98,7 @@ fn short_mask(mask: &str, length: usize) -> Vec<u8> {
 }
 
 /// A link-level address naming interface `index`.
-fn link(index: u16) -> Vec<u8> {
+pub(super) fn link(index: u16) -> Vec<u8> {
     let mut bytes = vec![20, libc::AF_LINK as u8];
     bytes.extend_from_slice(&index.to_ne_bytes());
     bytes.resize(20, 0);
@@ -319,7 +323,7 @@ fn the_route_mark_never_changes() {
     assert_ne!(OURS, libc::RTF_PROTO3);
 }
 
-fn interface(name: &str, index: u16, flags: libc::c_int) -> Interface {
+pub(super) fn interface(name: &str, index: u16, flags: libc::c_int) -> Interface {
     Interface {
         name: name.to_string(),
         index,
@@ -328,7 +332,7 @@ fn interface(name: &str, index: u16, flags: libc::c_int) -> Interface {
     }
 }
 
-const UP: libc::c_int = libc::IFF_UP | libc::IFF_RUNNING;
+pub(super) const UP: libc::c_int = libc::IFF_UP | libc::IFF_RUNNING;
 
 fn route(dest: &str, index: u16, router: Option<&str>, flags: libc::c_int) -> Route {
     Route {
@@ -425,9 +429,12 @@ fn only_routes_that_count_decide_and_the_longest_prefix_wins() {
 fn the_check_is_unknown_when_it_cannot_tell() {
     let dest = ip("198.51.100.9");
     let failed = Error::Failed("the routing table cannot be read".to_string());
-    assert_eq!(through(Err(failed), dest, "utun5"), Verified::Unknown);
     assert_eq!(
-        through(Err(Error::PermissionDenied), dest, "en0"),
+        through::<Ipv4Net, Ipv4Addr>(Err(failed), dest, "utun5"),
+        Verified::Unknown
+    );
+    assert_eq!(
+        through::<Ipv4Net, Ipv4Addr>(Err(Error::PermissionDenied), dest, "en0"),
         Verified::Unknown
     );
     let tunnelled = vec![route("198.51.100.0/24", 9, None, 0)];
@@ -447,7 +454,7 @@ fn the_check_is_unknown_when_it_cannot_tell() {
     let disagree = through(Ok((tie, interfaces())), dest, "utun5");
     assert_eq!(disagree, Verified::Unknown);
     assert_eq!(
-        through(Ok((vec![], interfaces())), dest, "utun5"),
+        through::<Ipv4Net, Ipv4Addr>(Ok((vec![], interfaces())), dest, "utun5"),
         Verified::No
     );
 }
@@ -833,7 +840,7 @@ impl Foreign for Outsider {
     }
 
     // The rest, for full mode's and events' checks, go through the
-    // system's own tools. Nothing here uses them until those parts exist.
+    // system's own tools.
 
     fn add_route_v6(&self, interface: &str, dest: Ipv6Addr, prefix_len: u8) {
         let net = format!("{dest}/{prefix_len}");

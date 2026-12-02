@@ -1,7 +1,7 @@
 //! The routing table and the tunnel's address on macOS, through a routing
 //! socket and the interface ioctls (`route_socket.rs`). Full mode is not
-//! written yet: its operations report [`Error::Unsupported`] and its check
-//! answers [`Verified::Unknown`].
+//! written yet: its operations report [`Error::Unsupported`]. Its check of
+//! IPv6 routes is.
 //!
 //! # Which routes count
 //!
@@ -32,6 +32,8 @@
 //! Without scoping and cloning there is one route per destination and
 //! prefix, so there are no metrics to compare. A route out of an interface
 //! that is not up never counts.
+//!
+//! IPv6 routes are read by the same rules.
 //!
 //! # Which routes are ours
 //!
@@ -154,7 +156,7 @@ pub(super) fn boot() -> Result<Boot> {
 
 /// Whether a route of the table is one that decides where traffic goes:
 /// see "Which routes count".
-pub(super) fn counts(route: &Route) -> bool {
+pub(super) fn counts<D, A>(route: &Route<D, A>) -> bool {
     let left_out = [libc::RTF_IFSCOPE, libc::RTF_WASCLONED];
     left_out.iter().all(|flag| route.flags & flag == 0)
 }
@@ -162,21 +164,23 @@ pub(super) fn counts(route: &Route) -> bool {
 /// The routes the kernel would choose between for `dest`: of those that
 /// count, are up, and go out of an interface that is up, the ones with the
 /// longest prefix that holds it.
-pub(super) fn winners<'a>(
-    table: &'a [Route],
+pub(super) fn winners<'a, D: Copy + Into<Prefix>, A>(
+    table: &'a [Route<D, A>],
     interfaces: &[Interface],
-    dest: Ipv4Addr,
-) -> Vec<&'a Route> {
+    dest: impl Into<IpAddr>,
+) -> Vec<&'a Route<D, A>> {
+    let dest = dest.into();
+    let to = |route: &Route<D, A>| -> Prefix { route.dest.into() };
     let up = |index: u16| interfaces.iter().any(|i| i.index == index && i.is_up());
-    let matching: Vec<&Route> = table
+    let matching: Vec<&Route<D, A>> = table
         .iter()
         .filter(|r| counts(r) && r.flags & libc::RTF_UP != 0)
-        .filter(|r| r.dest.contains_addr(dest) && up(r.index))
+        .filter(|r| to(r).contains(dest) && up(r.index))
         .collect();
-    let longest = matching.iter().map(|r| r.dest.prefix_len()).max();
+    let longest = matching.iter().map(|r| to(r).len()).max();
     matching
         .into_iter()
-        .filter(|r| Some(r.dest.prefix_len()) == longest)
+        .filter(|r| Some(to(r).len()) == longest)
         .collect()
 }
 
@@ -185,13 +189,16 @@ fn name_of(interfaces: &[Interface], index: u16) -> Option<&str> {
     found.map(|i| i.name.as_str())
 }
 
+/// A routing table and the interfaces, as read.
+pub(super) type Tables<D = Ipv4Net, A = Ipv4Addr> = Result<(Vec<Route<D, A>>, Vec<Interface>)>;
+
 /// [`Routes::uses_interface`] on what was read: `Unknown` when the table or
 /// the interfaces could not be read, or a winning route's interface has no
 /// name; `Yes` when every winning route goes out of `interface`; `No` when
 /// none does or nothing matches.
-pub(super) fn through(
-    read: Result<(Vec<Route>, Vec<Interface>)>,
-    dest: Ipv4Addr,
+pub(super) fn through<D: Copy + Into<Prefix>, A>(
+    read: Tables<D, A>,
+    dest: impl Into<IpAddr>,
     interface: &str,
 ) -> Verified {
     let Ok((table, interfaces)) = read else {
@@ -214,7 +221,7 @@ pub(super) fn through(
     }
 }
 
-fn read() -> Result<(Vec<Route>, Vec<Interface>)> {
+fn read() -> Tables {
     Ok((route_socket::table()?, route_socket::interfaces()?))
 }
 
@@ -550,7 +557,8 @@ impl Routes for MacRoutes {
         Err(Error::Unsupported)
     }
 
-    fn uses_interface_v6(&self, _dest: Ipv6Addr, _interface: &str) -> Verified {
-        Verified::Unknown
+    fn uses_interface_v6(&self, dest: Ipv6Addr, interface: &str) -> Verified {
+        let read = || Ok((route_socket::table6()?, route_socket::interfaces()?));
+        through(read(), dest, interface)
     }
 }
