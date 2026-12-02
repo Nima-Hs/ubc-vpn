@@ -493,10 +493,10 @@ fn every_group_the_contract_names_is_listened_to() {
     }
 }
 
-// Full mode is refused until it is written, even though IPv6 changes are
-// sent.
+// Full mode may be had: its routes and DNS are written, and IPv6 changes
+// are sent.
 #[test]
-fn full_mode_stays_refused() {
+fn ipv6_changes_are_reported() {
     let modes = [
         Mode::Installed,
         #[cfg(feature = "dev-mode")]
@@ -504,7 +504,7 @@ fn full_mode_stays_refused() {
     ];
     for mode in modes {
         let events = Platform::native(mode).expect("a platform").events;
-        assert!(!events.reports_ipv6_changes());
+        assert!(events.reports_ipv6_changes());
     }
 }
 

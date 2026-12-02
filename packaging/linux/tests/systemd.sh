@@ -164,7 +164,21 @@ tunnel_links() {
 # Every route of the product's, in every table, and any to the chosen subnet.
 our_routes() {
     ip -4 route show table all proto "$PROTOCOL"
+    ip -6 route show table all proto "$PROTOCOL"
     ip -4 route show table all 198.19.0.0/16
+}
+set_tunnel() {
+    echo "{\"mode\":\"$1\"}" | client settings set-tunnel --json
+}
+# Looks a name up, which nothing answers, and says where it was asked: the
+# gateway's end of the tunnel, the runner's own network, or both.
+asked_where() {
+    timeout 8 resolvectl query -4 --cache=no "$1" > /dev/null 2>&1 || true
+    sleep 1
+    local where=""
+    if grep -qxF "$1" "$work/dns-gateway.txt"; then where="gateway"; fi
+    if grep -qxF "$1" "$work/dns-network.txt"; then where="$where network"; fi
+    echo "${where# }"
 }
 stopped_lines() {
     journalctl -u ubc-vpn.service -o cat --no-pager | grep -c ' has stopped$' || true
@@ -338,6 +352,70 @@ sudo systemctl start ubc-vpn.service
 within 60 "the service did not start again" sudo test -S "$SOCKET"
 ran "stop tears down"
 
+# --- 7b. Full tunnel --------------------------------------------------------
+
+# While it is on, the runner's own connections go into the tunnel, whose far
+# end leads nowhere, so each part keeps it for a few seconds.
+network=$(ip -4 route show default | awk '{print $5; exit}')
+router=$(ip -4 route show default | awk '{print $3; exit}')
+connect || fail "the connect was refused"
+wait_connected
+link=$(tunnel_links | head -n 1)
+far=$(sudo ip netns exec "$NAMESPACE" ip -o link show | grep -o 'uvtgw[0-9]*' | head -n 1)
+[ -n "$link" ] && [ -n "$far" ] || fail "no tunnel device"
+sudo ip netns exec "$NAMESPACE" /usr/bin/python3 -I "$here/dns_watch.py" "$far" > dns-gateway.txt &
+sudo /usr/bin/python3 -I "$here/dns_watch.py" "$network" > dns-network.txt &
+within 10 "the DNS watchers did not start" grep -q watching dns-gateway.txt
+within 10 "the DNS watchers did not start" grep -q watching dns-network.txt
+[ "$(asked_where before.example)" = network ] || fail "split: asked at $(asked_where before2.example)"
+
+set_tunnel full > full.txt || { cat full.txt; why_not_connected; fail "the switch to full"; }
+in_full=$(client status)
+to_far=$(ip -4 route get 198.51.100.9)
+to_router=$(ip -4 route get "$router")
+v6=$(ip -6 route get 2001:db8::1 2>&1) && v6="taken: $v6"
+domains=$(resolvectl domain "$link")
+where=$(asked_where full.example)
+set_tunnel split > split.txt || { cat split.txt; why_not_connected; fail "the switch to split"; }
+echo "$in_full"
+printf '%s\n' "$to_far" "$to_router" "$v6" "$domains" "asked at: $where"
+echo "$in_full" | grep -q 'Tunnel: full' || fail "the status in full mode"
+echo "$to_far" | grep -q "dev $link " || fail "not all IPv4 goes through the tunnel"
+echo "$to_router" | grep -q "dev $network " || fail "the router is not direct"
+echo "$v6" | grep -q 'No route to host' || fail "IPv6 is not blocked"
+echo "$domains" | grep -q '~\.' || fail "no catch-all on $link"
+[ "$where" = gateway ] || fail "a name in full mode was asked at: $where"
+ran "full tunnel"
+
+client status | grep -q 'Tunnel: split' || fail "the status back in split mode"
+! ip -4 route get 198.51.100.9 | grep -q "dev $link " || fail "a half is left"
+[ -z "$(ip -6 route show table all proto "$PROTOCOL")" ] || fail "IPv6 is still blocked"
+! resolvectl domain "$link" | grep -q '~\.' || fail "the catch-all is left"
+resolvectl domain "$link" | grep -q 'dept.example.test' || fail "split DNS is gone"
+where=$(asked_where after.example)
+[ "$where" = network ] || fail "a name back in split mode was asked at: $where"
+ran "back to split tunnel"
+
+# Killed in full mode: the tunnel goes, with its halves and DNS, and the
+# service systemd starts again removes the rest.
+set_tunnel full > full.txt || { cat full.txt; why_not_connected; fail "the switch to full"; }
+[ -n "$(ip -6 route show table all proto "$PROTOCOL")" ] || fail "IPv6 is not blocked"
+sudo systemctl reset-failed ubc-vpn.service
+before=$(main_pid)
+sudo kill -KILL "$before"
+started_again() {
+    local now
+    now=$(main_pid)
+    [ "$now" != 0 ] && [ "$now" != "$before" ] && sudo test -S "$SOCKET"
+}
+within 60 "the killed service was not started again" started_again
+[ "$(client status)" = Disconnected ] || fail "status: $(client status)"
+[ -z "$(tunnel_links)" ] || fail "a tunnel device is left: $(tunnel_links)"
+[ -z "$(our_routes)" ] || fail "routes are left: $(our_routes)"
+! resolvectl domain | grep -q '~\.' || fail "a catch-all is left"
+sudo pkill -f dns_watch.py || true
+ran "full tunnel crash"
+
 # --- 8. Uninstalling with --keep-data ---------------------------------------
 
 run_service uninstall --keep-data
@@ -369,8 +447,10 @@ ran "planted state emptied"
 
 # --- 10. Uninstalling while connected leaves nothing ------------------------
 
+# In full mode, the setting as saved above, so a connect in it is tried too.
 connect || fail "the connect was refused"
 wait_connected
+client status | grep -q 'Tunnel: full' || fail "not connected in full mode"
 stops=$(stopped_lines)
 run_service uninstall
 nothing_runs || fail "the service still runs"

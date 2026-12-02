@@ -56,8 +56,8 @@
 //! Dropping the [`Subscription`] wakes the worker through an event
 //! descriptor and waits for it to end, which closes the socket.
 //!
-//! Full mode is not written yet, so [`NetworkEvents::reports_ipv6_changes`]
-//! still answers `false`, although `Ipv6Changed` is sent.
+//! Full mode needs every IPv6 change reported, and this reports them all
+//! ([`NetworkEvents::reports_ipv6_changes`]).
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -480,7 +480,7 @@ impl NetworkEvents for Watcher {
     }
 
     fn reports_ipv6_changes(&self) -> bool {
-        false
+        true
     }
 }
 
