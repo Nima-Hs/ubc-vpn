@@ -1,33 +1,470 @@
-//! Tests of full mode on Linux: its routes and its catch-all DNS. Until they
-//! are written they must say so, not pretend to succeed, and their checks
-//! must fail closed.
+//! Tests of full mode on Linux: its routes, and that its catch-all DNS says
+//! it is not written yet.
+//!
+//! Those that change routes need root and a network namespace of their own,
+//! made by [`namespace`], so that the runner keeps its own connections. They
+//! run as the routing tests do (see `routes_tests.rs`).
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, UdpSocket};
+use std::time::{Duration, Instant};
 
-use crate::{Error, Mode, Platform, Verified};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
+use super::full_tunnel::{foreign_halves, leaks, verdict_v6};
+use super::netlink::{
+    self, AF_INET, AF_INET6, AF_UNSPEC, IFF_RUNNING, IFF_UP, Link, RT_TABLE_DEFAULT,
+    RT_TABLE_LOCAL, RT_TABLE_MAIN, RTM_F_CLONED, RTN_UNICAST, RTN_UNREACHABLE, RTNH_F_LINKDOWN,
+    Route, Rule,
+};
+use super::routes::{LinuxRoutes, is_ours};
+use super::routes_tests::{Outsider, Tun, as_root_in, ip_ok};
+use crate::suite::{self, Foreign};
+use crate::{Error, Ipv6Block, LINUX_ROUTE_PROTOCOL, Mode, Platform, Routes, Verified};
+
+// Until the catch-all is written it must say so, not pretend to succeed,
+// and its check must fail closed.
 #[test]
-fn full_mode_is_not_implemented_yet() {
+fn full_mode_dns_is_not_implemented_yet() {
     let unsupported = Some(Error::Unsupported);
     let resolver = Ipv4Addr::new(192, 0, 2, 1);
-    let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
     let modes = [
         Mode::Installed,
         #[cfg(feature = "dev-mode")]
         Mode::Dev,
     ];
     for mode in modes {
-        let native = Platform::native(mode).expect("a platform");
-        let (routes, dns) = (native.routes, native.dns);
-        assert_eq!(routes.add_full_tunnel("tun0").err(), unsupported);
-        assert_eq!(routes.full_tunnel_ipv6("tun0").err(), unsupported);
-        assert_eq!(routes.remove_full_tunnel("tun0").err(), unsupported);
-        assert_eq!(routes.foreign_full_tunnel("tun0").err(), unsupported);
-        assert_eq!(routes.uses_interface_v6(v6, "tun0"), Verified::Unknown);
+        let dns = Platform::native(mode).expect("a platform").dns;
         assert_eq!(dns.set_catch_all_dns(&[resolver]).err(), unsupported);
         assert_eq!(dns.clear_catch_all_dns().err(), unsupported);
         assert_eq!(dns.foreign_catch_all().err(), unsupported);
         let matches = dns.catch_all_dns_matches(&[resolver]);
         assert_eq!(matches, Verified::Unknown);
     }
+}
+
+// Reading the table needs no rights, and nothing here writes anything.
+#[test]
+fn full_mode_says_no_such_device() {
+    let gone = Some(Error::NotFound);
+    assert_eq!(LinuxRoutes.add_full_tunnel("uvt-none0").err(), gone);
+    assert_eq!(LinuxRoutes.full_tunnel_ipv6("uvt-none0").err(), gone);
+    assert!(LinuxRoutes.foreign_full_tunnel("uvt-none0").is_ok());
+    let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+    let used = LinuxRoutes.uses_interface_v6(v6, "uvt-none0");
+    assert_eq!(used, Verified::No);
+}
+
+/// What stands for the physical network in a test's own namespace.
+const WIRE: &str = "uvt-wire0";
+/// The machine's IPv6 address there.
+const WIRE_V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 9, 0, 0, 0, 0, 2);
+
+/// Puts this thread, and what it starts, in a network namespace of its own
+/// with one network, which has a router. It goes with the process.
+fn namespace() -> Tun {
+    // SAFETY: the call takes no pointers and changes only this thread's
+    // namespace.
+    let status = unsafe { libc::unshare(libc::CLONE_NEWNET) };
+    assert_eq!(status, 0, "unshare: {}", io::Error::last_os_error());
+    ip_ok(&["link", "set", "dev", "lo", "up"]);
+    let wire = Tun::open(WIRE);
+    ip_ok(&["addr", "add", "203.0.113.2/24", "dev", WIRE]);
+    ip_ok(&["link", "set", "dev", WIRE, "up"]);
+    ip_ok(&["route", "add", "default", "via", "203.0.113.1"]);
+    wire
+}
+
+/// Gives the wire an IPv6 network, and a default route through it.
+fn give_ipv6() {
+    Outsider.add_address_v6(WIRE, WIRE_V6);
+    ip_ok(&["-6", "route", "add", "default", "dev", WIRE]);
+}
+
+fn tunnel(name: &str, last: u8) -> Tun {
+    let tun = Tun::open(name);
+    LinuxRoutes
+        .configure_tunnel(name, Ipv4Addr::new(198, 18, 0, last), 1400)
+        .expect("configure");
+    tun
+}
+
+fn as_root(name: &str, test: &str, body: impl FnOnce()) {
+    as_root_in(module_path!(), name, test, body);
+}
+
+fn marked() -> Vec<Route> {
+    let table = netlink::routes(AF_UNSPEC).expect("the routing table");
+    table.into_iter().filter(is_ours).collect()
+}
+
+fn v6(text: &str) -> Ipv6Addr {
+    text.parse().expect("an address")
+}
+
+// The shared rules: the halves take every IPv4 address and block every IPv6
+// one, while the gateway, the router and the local network stay on the
+// physical network; somebody else's half is not taken; and with no IPv6 on
+// the tunnel, full mode is refused only where IPv6 could leak.
+#[test]
+fn passes_the_shared_full_tunnel_check() {
+    let test = "passes_the_shared_full_tunnel_check";
+    as_root("full tunnel", test, || {
+        let _wire = namespace();
+        let (tun, other) = (tunnel("uvt-full0", 2), tunnel("uvt-other0", 3));
+        let restarted = || Box::new(LinuxRoutes) as Box<dyn Routes>;
+        suite::check_full_tunnel(&LinuxRoutes, &restarted, &Outsider, &tun.name, &other.name);
+        assert_eq!(marked(), []);
+    });
+}
+
+/// Whether a packet to `dest` comes out of `tun` within a moment.
+fn arrives(tun: &Tun, dest: Ipv6Addr) -> bool {
+    let until = Instant::now() + Duration::from_secs(1);
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let wait = Timespec::try_from(left).expect("fits");
+        let mut ready = [PollFd::new(&tun.fd, PollFlags::IN)];
+        if poll(&mut ready, Some(&wait)).expect("poll") == 0 {
+            return false;
+        }
+        let mut packet = [0u8; 2048];
+        let read = rustix::io::read(&tun.fd, &mut packet[..]).expect("read");
+        if read >= 40 && packet[0] >> 4 == 6 && packet[24..40] == dest.octets() {
+            return true;
+        }
+    }
+}
+
+// Security rule: IPv6 is blocked, at once, on a machine with IPv6 of its
+// own. The kernel would send from the wire's address into the tunnel, so
+// the refusal is the block's doing: a connection fails with "no route to
+// host" and nothing leaves by the wire or into the tunnel. With the block
+// taken away by somebody else the half still keeps it off the wire. The
+// local network's own IPv6 stays direct throughout.
+#[test]
+fn ipv6_fails_at_once_on_a_machine_that_has_it() {
+    let test = "ipv6_fails_at_once_on_a_machine_that_has_it";
+    as_root("full tunnel ipv6", test, || {
+        let wire = namespace();
+        give_ipv6();
+        let tun = tunnel("uvt-six0", 4);
+        let (far, near) = (v6("2001:db8:ffff::1"), v6("2001:db8:9::5"));
+        let send = |dest: Ipv6Addr| {
+            let socket = UdpSocket::bind("[::]:0").expect("a socket");
+            socket.send_to(b"probe", (dest, 9)).map(drop)
+        };
+        let uses = |dest, name: &str| LinuxRoutes.uses_interface_v6(dest, name);
+        send(far).expect("IPv6 before full mode");
+        assert!(arrives(&wire, far), "no IPv6 to begin with");
+        assert_eq!(uses(far, WIRE), Verified::Yes);
+
+        let added = LinuxRoutes.add_full_tunnel(&tun.name);
+        assert_eq!(added, Ok(Ipv6Block::Blocked));
+        let started = Instant::now();
+        let refused = TcpStream::connect((far, 9)).expect_err("a connection");
+        assert!(started.elapsed() < Duration::from_secs(1), "not at once");
+        assert_eq!(refused.raw_os_error(), Some(libc::EHOSTUNREACH));
+        assert!(send(far).is_err(), "a packet was taken");
+        assert!(!arrives(&wire, far), "a packet left by the wire");
+        assert!(!arrives(&tun, far), "a packet went into the tunnel");
+        assert_eq!(uses(far, &tun.name), Verified::Yes, "blocked");
+        assert_eq!(uses(far, WIRE), Verified::No);
+        send(near).expect("the local network");
+        assert!(arrives(&wire, near), "the local network is not direct");
+        assert_eq!(uses(near, WIRE), Verified::Yes);
+
+        // The halves behind the blocks.
+        for half in ["::/1", "8000::/1"] {
+            ip_ok(&["-6", "route", "del", "unreachable", half, "metric", "1"]);
+        }
+        send(far).expect("the half takes it");
+        assert!(arrives(&tun, far), "the half did not take it");
+        assert!(!arrives(&wire, far), "a packet left by the wire");
+        assert_eq!(uses(far, &tun.name), Verified::Yes, "by the half");
+
+        // With the tunnel's link gone nothing is the tunnel's.
+        LinuxRoutes.add_full_tunnel(&tun.name).expect("block again");
+        tun.set_carrier(false);
+        assert_eq!(uses(far, &tun.name), Verified::No, "a dead tunnel");
+        tun.set_carrier(true);
+
+        LinuxRoutes.remove_full_tunnel(&tun.name).expect("remove");
+        assert_eq!(marked(), []);
+        send(far).expect("IPv6 after full mode");
+        assert!(arrives(&wire, far), "IPv6 did not come back");
+        assert_eq!(uses(far, &tun.name), Verified::No);
+    });
+}
+
+// What blocks IPv6 is on no interface, so it outlives a tunnel device that
+// went with a killed service. Removing full mode, and start-up's removal of
+// everything, both find it with the device gone, and take nobody else's.
+#[test]
+fn the_ipv6_block_is_removed_with_the_tunnel_gone() {
+    let test = "the_ipv6_block_is_removed_with_the_tunnel_gone";
+    as_root("full tunnel crash", test, || {
+        let _wire = namespace();
+        let name = "uvt-gone0";
+        for start_up in [false, true] {
+            let tun = tunnel(name, 5);
+            LinuxRoutes.add_full_tunnel(name).expect("add");
+            assert_eq!(marked().len(), 6, "four halves and two blocks");
+            drop(tun);
+            let left = marked();
+            assert_eq!(left.len(), 2, "{left:?}");
+            let removed = match start_up {
+                true => LinuxRoutes.remove_all(),
+                false => LinuxRoutes.remove_full_tunnel(name),
+            };
+            assert_eq!(removed, Ok(()));
+            assert_eq!(marked(), []);
+        }
+        // Somebody else's refusal of all IPv6 is seen, and stays.
+        let _tun = tunnel(name, 5);
+        ip_ok(&["-6", "route", "add", "unreachable", "::/1", "metric", "1"]);
+        assert_eq!(LinuxRoutes.foreign_full_tunnel(name), Ok(true));
+        let refused = LinuxRoutes.add_full_tunnel(name);
+        assert_eq!(refused, Err(Error::AlreadyExists));
+        LinuxRoutes.remove_full_tunnel(name).expect("remove");
+        assert_eq!(LinuxRoutes.foreign_full_tunnel(name), Ok(true), "took it");
+    });
+}
+
+// Security rule: another VPN's routing rules are seen, as `wg-quick` and
+// Mullvad set them, IPv4 and IPv6: a rule, for whichever packets, to a table
+// that takes everything. A table no rule asks, and one that takes only some
+// networks, as Tailscale's without an exit node, are not that.
+#[test]
+fn another_vpns_rules_are_seen() {
+    as_root("full tunnel rules", "another_vpns_rules_are_seen", || {
+        let _wire = namespace();
+        let (tun, other) = (tunnel("uvt-rule0", 6), tunnel("uvt-rule1", 7));
+        let foreign = || LinuxRoutes.foreign_full_tunnel(&tun.name).expect("read");
+        let dev = other.name.as_str();
+        assert!(!foreign(), "to begin with");
+        for (family, some) in [("-4", "198.51.100.0/24"), ("-6", "2001:db8:7::/48")] {
+            let rule = |verb| ip_ok(&[family, "rule", verb, "fwmark", "51820", "table", "51820"]);
+            let route =
+                |verb, net| ip_ok(&[family, "route", verb, net, "dev", dev, "table", "51820"]);
+            route("add", "default");
+            assert!(!foreign(), "{family}: a table no rule asks");
+            rule("add");
+            assert!(foreign(), "{family}: a rule to a default route");
+            route("del", "default");
+            route("add", some);
+            assert!(!foreign(), "{family}: a rule to some networks");
+            rule("del");
+            route("del", some);
+        }
+    });
+}
+
+fn route(dst: &str, len: u8, oif: u32) -> Route {
+    let dst: IpAddr = dst.parse().expect("an address");
+    Route {
+        family: match dst {
+            IpAddr::V4(_) => AF_INET,
+            IpAddr::V6(_) => AF_INET6,
+        },
+        dst,
+        dst_len: len,
+        tos: 0,
+        table: RT_TABLE_MAIN,
+        protocol: 3,
+        scope: 0,
+        kind: RTN_UNICAST,
+        flags: 0,
+        oif: Some(oif),
+        gateway: None,
+        priority: Some(1024),
+        multipath: false,
+        via: false,
+    }
+}
+
+/// One of the product's routes that block IPv6, as the kernel lists it: on
+/// the loopback interface.
+fn block(dst: &str) -> Route {
+    Route {
+        kind: RTN_UNREACHABLE,
+        protocol: LINUX_ROUTE_PROTOCOL,
+        priority: Some(1),
+        ..route(dst, 1, 1)
+    }
+}
+
+const TUNNEL: u32 = 7;
+const LAN: u32 = 2;
+
+#[test]
+fn a_half_elsewhere_or_a_rules_default_route_is_foreign() {
+    let rules = [(AF_INET, 100), (AF_INET6, 200)].map(|(family, table)| Rule { family, table });
+    let foreign = |route: &Route| foreign_halves(std::slice::from_ref(route), &rules, Some(TUNNEL));
+    for (dst, len) in [("0.0.0.0", 1), ("128.0.0.0", 1), ("::", 1), ("8000::", 1)] {
+        assert!(!foreign(&route(dst, len, TUNNEL)), "{dst}: our own");
+        assert!(foreign(&route(dst, len, LAN)), "{dst}: elsewhere");
+        let own = [route(dst, len, TUNNEL)];
+        assert!(foreign_halves(&own, &rules, None), "{dst}: no tunnel");
+        let by_router = Route {
+            gateway: Some("192.0.2.9".parse().unwrap()),
+            ..route(dst, len, TUNNEL)
+        };
+        assert!(foreign(&by_router), "{dst}: by a next hop");
+        for (multipath, via) in [(true, false), (false, true)] {
+            let spread = Route {
+                multipath,
+                via,
+                ..route(dst, len, TUNNEL)
+            };
+            assert!(foreign(&spread), "{dst}: not only on the tunnel");
+        }
+    }
+    // The main table's default routes are what full mode lies over.
+    assert!(!foreign(&route("0.0.0.0", 0, LAN)));
+    assert!(!foreign(&route("::", 0, LAN)));
+    assert!(!foreign(&route("64.0.0.0", 2, LAN)));
+    // What blocks IPv6 is ours only with the mark.
+    assert!(!foreign(&block("::")));
+    let theirs = Route {
+        protocol: 3,
+        ..block("::")
+    };
+    assert!(foreign(&theirs));
+    // A table of its own counts where a rule of its family asks it.
+    for len in [0, 1] {
+        let in_table = |dst: &str, table| Route {
+            table,
+            ..route(dst, len, LAN)
+        };
+        assert!(foreign(&in_table("0.0.0.0", 100)));
+        assert!(foreign(&in_table("::", 200)));
+        assert!(!foreign(&in_table("0.0.0.0", 200)), "the other family's");
+        assert!(!foreign(&in_table("::", 100)), "the other family's");
+        assert!(!foreign(&in_table("::", 300)), "no rule");
+        for table in [RT_TABLE_LOCAL, RT_TABLE_DEFAULT] {
+            let family = AF_INET6;
+            let rules = [Rule { family, table }];
+            let table = [in_table("::", table)];
+            assert!(!foreign_halves(&table, &rules, Some(TUNNEL)));
+        }
+    }
+}
+
+// Security rule: every IPv6 route that could carry traffic past the tunnel
+// is a leak path, except within link-local, loopback and multicast.
+#[test]
+fn only_link_local_loopback_and_multicast_routes_cannot_leak() {
+    for (dst, len) in [("fe80::", 10), ("fe80::", 64), ("ff00::", 8), ("::1", 128)] {
+        assert!(!leaks(&route(dst, len, LAN), TUNNEL), "{dst}/{len}");
+    }
+    let wide = [("fe80::", 9), ("ff00::", 7), ("::1", 127), ("::", 0)];
+    let usual = [("2001::", 32), ("2001:db8::", 64), ("fd00::1", 128)];
+    for (dst, len) in wide.into_iter().chain(usual) {
+        let there = route(dst, len, LAN);
+        assert!(leaks(&there, TUNNEL), "{dst}/{len}");
+        assert!(!leaks(&there, LAN), "{dst}/{len} on the tunnel");
+        let table = 100;
+        let elsewhere = Route { table, ..there };
+        assert!(leaks(&elsewhere, TUNNEL), "{dst}/{len} in another table");
+    }
+    let global = route("2001:db8::", 64, LAN);
+    let hidden = Route {
+        oif: None,
+        multipath: true,
+        ..global.clone()
+    };
+    assert!(leaks(&hidden, TUNNEL), "next hops it does not say");
+    let refuses = Route {
+        kind: RTN_UNREACHABLE,
+        ..global.clone()
+    };
+    assert!(!leaks(&refuses, TUNNEL), "it carries nothing");
+    let flags = RTM_F_CLONED;
+    let cloned = Route { flags, ..global };
+    assert!(!leaks(&cloned, TUNNEL), "the kernel's own copy");
+    assert!(!leaks(&route("198.51.100.0", 24, LAN), TUNNEL), "IPv4");
+}
+
+fn link(index: u32, flags: u32) -> Link {
+    Link {
+        index,
+        name: format!("if{index}"),
+        flags,
+        kind: None,
+        mtu: None,
+        ipv6: true,
+    }
+}
+
+// Security rule: the IPv6 check fails closed. A refusal counts as the
+// tunnel's only when the product's block wins and the half behind it is on
+// the tunnel, which works; and routes equally good on the tunnel and
+// elsewhere are `Unknown`, whichever the kernel picked.
+#[test]
+fn the_ipv6_check_fails_closed() {
+    use Verified::{No, Unknown, Yes};
+    let up = IFF_UP | IFF_RUNNING;
+    let links = [link(LAN, up), link(TUNNEL, up)];
+    let dest = v6("4000::1");
+    let by = |oif| Ok(route("4000::1", 128, oif));
+    let error = |code| Err(io::Error::from_raw_os_error(code));
+    let refused = || error(libc::EHOSTUNREACH);
+    let ask = |lookup, table: &[Route]| verdict_v6(lookup, dest, TUNNEL, table, &links);
+    let (lan, half) = (route("::", 0, LAN), route("::", 1, TUNNEL));
+
+    let blocked = [lan.clone(), half.clone(), block("::")];
+    assert_eq!(ask(refused(), &blocked), Yes);
+    assert_eq!(ask(refused(), &blocked[..2]), Unknown, "not our refusal");
+    let from_lan = verdict_v6(refused(), dest, LAN, &blocked, &links);
+    assert_eq!(from_lan, No, "seen from the wire");
+    assert_eq!(ask(refused(), &[lan.clone(), block("::")]), No, "no half");
+    let half_elsewhere = [block("::"), route("::", 1, LAN)];
+    assert_eq!(ask(refused(), &half_elsewhere), No);
+    let other_half = [block("::"), route("8000::", 1, TUNNEL)];
+    assert_eq!(ask(refused(), &other_half), No, "the other half");
+    let mut other_table = blocked.clone();
+    other_table[1].table = 100;
+    assert_eq!(ask(refused(), &other_table), No, "a half in another table");
+    let theirs = Route {
+        protocol: 3,
+        ..block("::")
+    };
+    assert_ne!(ask(refused(), &[half.clone(), theirs]), Yes, "not ours");
+    let narrower = [half.clone(), block("::"), route("4000::", 16, LAN)];
+    assert_ne!(ask(refused(), &narrower), Yes, "a more specific route");
+    let dead = [link(LAN, up), link(TUNNEL, IFF_UP)];
+    assert_eq!(verdict_v6(refused(), dest, TUNNEL, &blocked, &dead), No);
+    assert_eq!(ask(error(libc::EIO), &blocked), Unknown);
+    assert_eq!(ask(error(libc::ENETUNREACH), &[]), No);
+
+    // With no block, the half itself.
+    assert_eq!(ask(by(TUNNEL), &blocked[..2]), Yes);
+    assert_eq!(ask(by(LAN), &[lan]), No);
+    let tie = [half.clone(), route("::", 1, LAN)];
+    assert_eq!(ask(by(TUNNEL), &tie), Unknown, "a tie");
+    assert_eq!(ask(by(LAN), &tie), Unknown, "a tie");
+    let spread = Route {
+        oif: None,
+        multipath: true,
+        ..half.clone()
+    };
+    assert_eq!(ask(by(TUNNEL), &[spread]), Unknown, "several next hops");
+    // Not ties: another metric, a link that does not work, another table,
+    // another network, a copy the kernel made.
+    let changes: [fn(&mut Route); 5] = [
+        |r| r.priority = Some(2048),
+        |r| r.flags = RTNH_F_LINKDOWN,
+        |r| r.table = 100,
+        |r| r.dst = IpAddr::V6(Ipv6Addr::new(0x8000, 0, 0, 0, 0, 0, 0, 0)),
+        |r| r.flags = RTM_F_CLONED,
+    ];
+    for (n, change) in changes.into_iter().enumerate() {
+        let mut other = route("::", 1, LAN);
+        change(&mut other);
+        assert_eq!(ask(by(TUNNEL), &[half.clone(), other]), Yes, "change {n}");
+    }
+    let down = [link(LAN, IFF_UP), link(TUNNEL, up)];
+    let answer = verdict_v6(by(TUNNEL), dest, TUNNEL, &tie, &down);
+    assert_eq!(answer, Yes, "a tie with a link that does not work");
 }
