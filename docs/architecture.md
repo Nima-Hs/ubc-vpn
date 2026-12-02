@@ -326,7 +326,7 @@ A refused route fails the connection with a clear reason. Nothing is applied par
 
 While connected, the service looks at the DNS servers every 10 seconds when the tunnel carries part of a local network. A server that has moved into a route, as a DHCP renewal can make it, closes the connection; so do servers that cannot be found at two looks in a row. A change of routes is judged by the servers of that moment, and refused, with the connection as it was, when they forbid it.
 
-**What a later change of the network can do.** On Windows and Linux a change of this computer's addresses, the lengths of their networks or its router closes the connection, so one that lands inside an accepted route does. macOS has no network watch yet (see `NetworkEvents`): there an address or a router given later that lands inside an accepted route goes unnoticed until the connection ends or stops working. Only the look at the DNS servers covers macOS (issue #394).
+**What a later change of the network can do.** A change of this computer's addresses, the lengths of their networks or its router closes the connection, so one that lands inside an accepted route does.
 
 **DHCP servers are not checked.** This was decided for now; no system but Windows and macOS says in one place which server it is. A renewal sent to a server inside the route gets no answer. A client that follows RFC 2131 (4.4.5) then asks by broadcast, which no route takes, before its lease ends. What remains: the lease is renewed late; and with a client, or a network, where that broadcast does not work, the lease ends and the connection closes with the address.
 
