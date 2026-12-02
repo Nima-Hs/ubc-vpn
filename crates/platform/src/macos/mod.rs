@@ -1,10 +1,11 @@
 //! macOS: the channel is a Unix socket (see `unix`), and the folders are the
 //! system's and the user's `Application Support`. Routes are set through a
 //! routing socket (`routes`), and split DNS through the dynamic store
-//! (`dns`). Network events come from a routing socket too (`events`). Full
-//! mode's catch-all DNS is not implemented yet and reports that it is
-//! unsupported. The service is installed as a launchd daemon (`install`).
+//! (`dns`), as is full mode's catch-all. Network events come from a routing
+//! socket too (`events`). The service is installed as a launchd daemon (`install`).
 
+#[cfg(test)]
+mod catch_all_tests;
 mod dns;
 #[cfg(test)]
 mod dns_tests;
