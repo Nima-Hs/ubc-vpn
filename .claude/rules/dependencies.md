@@ -43,6 +43,12 @@ Cargo does not manage native libraries, build and packaging tools, GitHub Action
     - `libgles2`: MIT.
     - `pinentry-gnome3`: GPL-2.0-or-later.
   - Not pinned: `dbus-daemon`, which runs the session bus (GPL-2.0-or-later or AFL-2.1), and the base system libraries they all link. They come from the runner image and change when GitHub updates it.
+- Approved exception: ShellCheck, a shell script checker under GPL-3.0, checks our scripts in CI (`.github/lint/lint.sh`). It is a test tool only: never shipped, and never linked into anything we ship.
+  - Pinned: the official release binary `0.11.0`, by file name and SHA-256 in `.github/lint/tools.lock`. The script stops before unpacking it if its SHA-256 differs. The runner's own ShellCheck is not used.
+  - It runs only on GitHub-hosted Linux runners, in a job with a read-only token and no secrets that uploads nothing.
+  - actionlint (MIT), which runs it on the workflows, is pinned in the same file.
+  - Not pinned: the runner's `curl`, `sha256sum`, `tar` and `xz`, which change when GitHub updates the image.
+  - Dependabot does not update them: to move to a release at least two weeks old, change the versions in the script and the lock.
 
 ## Licenses
 

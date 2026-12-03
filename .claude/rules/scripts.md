@@ -6,7 +6,7 @@ paths:
 
 # Scripts, installer and workflows
 
-Adds to [code style](code-style.md). Rests on the [Google shell guide](https://google.github.io/styleguide/shellguide.html), Microsoft's [approved verbs](https://learn.microsoft.com/en-us/powershell/scripting/developer/cmdlet/approved-verbs-for-windows-powershell-commands), [PEP 8](https://peps.python.org/pep-0008/) and [PEP 257](https://peps.python.org/pep-0257/), and GitHub's [secure use](https://docs.github.com/en/actions/reference/security/secure-use) guide. No tool checks these yet: every rule here is checked in review.
+Adds to [code style](code-style.md). Rests on the [Google shell guide](https://google.github.io/styleguide/shellguide.html), Microsoft's [approved verbs](https://learn.microsoft.com/en-us/powershell/scripting/developer/cmdlet/approved-verbs-for-windows-powershell-commands), [PEP 8](https://peps.python.org/pep-0008/) and [PEP 257](https://peps.python.org/pep-0257/), and GitHub's [secure use](https://docs.github.com/en/actions/reference/security/secure-use) guide. CI runs ShellCheck on the shell scripts and actionlint on the workflows (`.github/lint/lint.sh`). Every rule here is checked in review unless one of them is named.
 
 Not taken from the shell guide: 80 columns, rewriting a script over 100 lines (build recipes are long and flat), a `main` function, and underscores in file names (ours use hyphens). Scripts kept as electron-builder wrote them are exempt.
 
@@ -20,7 +20,7 @@ Not taken from the shell guide: 80 columns, rewriting a script over 100 lines (b
 ## Shell
 
 - `#!/usr/bin/env bash` and `set -euo pipefail`. Exempt: a file that is sourced, which says "Source it; do not run it", and package scripts.
-- Quote expansions. Use `$(...)`, arrays for argument lists, and `local` in functions.
+- Quote expansions. [ShellCheck] Use `$(...)`, arrays for argument lists, and `local` in functions.
 - Functions and variables are `lower_case`; constants and exported variables are `UPPER_CASE`. A function that is not short and obvious has a comment with its arguments and output.
 - Silence with `# shellcheck disable=SC1234 # reason`, before one command.
 - Versions and checksums are in a file of their own (`*.lock`, `*.pin`) where more than one script needs them.
