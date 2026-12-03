@@ -18,4 +18,4 @@ allowBuilds:
 # nodeGypRebuild are off. Remove this once both ask for tar 8 themselves:
 # https://github.com/electron-userland/electron-builder/issues/10683
 overrides:
-  tar: 8.0.4
+  tar: 8.0.5
