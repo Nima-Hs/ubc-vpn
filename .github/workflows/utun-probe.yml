@@ -1,0 +1,127 @@
+name: Utun and pf probe (throwaway)
+# Prepared, not run. Evidence for the macOS type rule. Throwaway runners only.
+on:
+  push:
+    branches: ["test/macos-utun-**"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - run: |
+          cat > "$RUNNER_TEMP/p.py" <<'PY'
+          import os, re, socket, subprocess, sys, time
+          CTL = 'com.apple.net.utun_control'
+          IP_BOUND_IF, UTUN_OPT_IFNAME = 25, 2
+          ANCHOR = 'com.apple/ubc-vpn-probe'
+          def sh(*a, stdin=None):
+              r = subprocess.run(a, input=stdin, capture_output=True, text=True)
+              return r.returncode, (r.stdout + r.stderr).strip()
+          def utun(unit=0):
+              s = socket.socket(socket.PF_SYSTEM, socket.SOCK_DGRAM, 2)
+              # A name alone takes the first free unit.
+              s.connect((s_id(), unit) if unit else CTL)
+              return s, s.getsockopt(2, UTUN_OPT_IFNAME, 64).split(b'\0')[0].decode()
+          def s_id():
+              import fcntl, struct
+              t = socket.socket(socket.PF_SYSTEM, socket.SOCK_DGRAM, 2)
+              b = fcntl.ioctl(t, 0xc0644e03, struct.pack('I96s', 0, CTL.encode()))
+              return struct.unpack('I', b[:4])[0]
+          def show(*a): print(*a, flush=True)
+          if sys.argv[1] == 'user':
+              try:
+                  s, name = utun(); show('UNPRIVILEGED utun CREATED', name)
+              except OSError as e: show('unprivileged utun refused:', e)
+              show('unprivileged /dev/pf:', sh('/sbin/pfctl', '-s', 'info'))
+              show('unprivileged clone:', sh('/sbin/ifconfig', 'feth7', 'create'))
+              sys.exit()
+          # Rename, as root. The control: an address can be set by the same tool.
+          s, name = utun(41)
+          show('created', name)
+          show('control, set an address:', sh('/sbin/ifconfig', name, '198.18.9.1', '198.18.9.2', 'up'))
+          for other in ('utun77', 'en77', 'x0'):
+              show('rename to', other, sh('/sbin/ifconfig', name, 'name', other))
+          for other in ('feth7',):
+              show('create', sh('/sbin/ifconfig', other, 'create'))
+              show('rename feth to utun', sh('/sbin/ifconfig', other, 'name', 'utun78'))
+              sh('/sbin/ifconfig', other, 'destroy')
+          sdk = sh('/usr/bin/xcrun', '--show-sdk-path')[1]
+          show('SIOCSIFNAME in the SDK:', sh('/usr/bin/grep', '-rn', 'SIOCSIFNAME', sdk + '/usr/include/sys', sdk + '/usr/include/net'))
+          # pfctl's handling.
+          code, out = sh('/sbin/pfctl', '-E'); show('enable', code, out)
+          token = re.search(r'Token : (\d+)', out)
+          show('main ruleset', sh('/sbin/pfctl', '-s', 'rules'))
+          def load(rules): return sh('/sbin/pfctl', '-a', ANCHOR, '-f', '-', stdin=rules)
+          def counted(): return sh('/sbin/pfctl', '-a', ANCHOR, '-v', '-s', 'rules')
+          def send(dev, dest='203.0.113.53', port=53):
+              u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+              if dev: u.setsockopt(0, IP_BOUND_IF, socket.if_nametoindex(dev))
+              try: u.sendto(b'probe', (dest, port)); return 'sent'
+              except OSError as e: return str(e)
+          rule = lambda on: 'pass out quick on %s proto udp to port 53 no state\nblock return out quick proto { tcp udp } to port { 53 853 }\n' % on
+          try:
+              show('one live name', load(rule(name)), send(name), counted())
+              show('group "utun"', load(rule('utun')), send(name), counted())
+              show('a missing name', load(rule('utun199')), counted())
+              show('names 0 to 255', load(rule('{ %s }' % ' '.join('utun%d' % n for n in range(256)))), len(counted()[1].splitlines()))
+              show('anchor rules evaluated on the wire (53 then 9):')
+              gw = re.search(r'interface: (\S+)', sh('/sbin/route', '-n', 'get', 'default')[1]).group(1)
+              router = re.search(r'gateway: (\S+)', sh('/sbin/route', '-n', 'get', 'default')[1]).group(1)
+              show(gw, send(gw, router, 53), send(gw, router, 9), counted())
+              # A unit that goes, and is taken again by another socket.
+              load(rule(name)); s.close(); time.sleep(1)
+              show('gone; rules:', counted())
+              s, again = utun(41); sh('/sbin/ifconfig', again, '198.18.9.1', '198.18.9.2', 'up')
+              show('taken again', again, send(again), counted())
+              # A new one that is not in the list is blocked.
+              s2, new = utun(42); sh('/sbin/ifconfig', new, '198.18.9.5', '198.18.9.6', 'up')
+              show('not in the list', new, send(new), counted())
+          finally:
+              show('flush', sh('/sbin/pfctl', '-a', ANCHOR, '-F', 'all'))
+              if token: show('release', sh('/sbin/pfctl', '-X', token.group(1)))
+              show('info', sh('/sbin/pfctl', '-s', 'info')[1].splitlines()[:1], sh('/sbin/pfctl', '-s', 'References'))
+          # Apple's own utuns: who holds them, what they carry, and whether a
+          # packet sent into one shows in the clear on the wire.
+          show(sh('/usr/sbin/netstat', '-rn')[1])
+          ours = {again, new}
+          apples = [n for n in re.findall(r'^(utun\d+):', sh('/sbin/ifconfig')[1], re.M) if n not in ours]
+          show('system utuns', apples)
+          show('kernel controls', sh('/usr/sbin/netstat', '-anv', '-p', 'kctl') if False else sh('/usr/sbin/lsof', '-nP')[1].count('utun'))
+          caps = []
+          for dev in [gw] + apples:
+              f = open('/tmp/cap-%s.txt' % dev, 'w')
+              caps.append((dev, f, subprocess.Popen(['/usr/sbin/tcpdump', '-i', dev, '-n', '-l', '-A', '-s', '0', 'udp'], stdout=f, stderr=subprocess.DEVNULL)))
+          time.sleep(2)
+          show('control on the wire', send(gw, router, 9))
+          marks = {}
+          for dev in apples:
+              u = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+              u.setsockopt(socket.IPPROTO_IPV6, 125, socket.if_nametoindex(dev))
+              marks[dev] = 'MARK' + dev
+              for dest, v6 in (('2001:db8::53', True), ('203.0.113.53', False)):
+                  try:
+                      if v6: u.sendto(marks[dev].encode() * 4, (dest, 53))
+                      else:
+                          w = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); w.setsockopt(0, IP_BOUND_IF, socket.if_nametoindex(dev)); w.sendto(marks[dev].encode() * 4, (dest, 53))
+                      show(dev, dest, 'sent')
+                  except OSError as e: show(dev, dest, e)
+          time.sleep(20)
+          for _, f, p in caps: p.terminate(); p.wait(); f.close()
+          for dev, f, _ in caps:
+              text = open(f.name).read()
+              show('CAPTURE', dev, len(text.splitlines()), 'lines; marks seen:', [m for m in marks.values() if m in text])
+              if dev != gw: show(text[:1500])
+          PY
+          sw_vers
+          python3 "$RUNNER_TEMP/p.py" user
+          sudo python3 "$RUNNER_TEMP/p.py" root
