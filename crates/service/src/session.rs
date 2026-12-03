@@ -645,9 +645,11 @@ impl Machine {
     /// These lines are outside the budget for requests, so that asking can
     /// never hide one. A state that only repeats the last one, with nothing
     /// between, is passed over while that line is in the log: a disconnect
-    /// asked for again and again while a fault persists says it once. An
-    /// admitted connect ends the repeat (see [`Self::connect`]), so every
-    /// attempt's outcome is written.
+    /// asked for again and again while a fault persists says it once. A
+    /// connect that is about to contact the gateway ends the repeat (see
+    /// [`Self::reaching_the_gateway`]), so the outcome of every such attempt
+    /// is written. One that stops before that, such as a refused route, does
+    /// not: the same failure again is written once.
     fn say(&mut self, state: &ConnState, failure: Option<&LastError>) {
         let ending = match state {
             ConnState::Connecting | ConnState::Disconnecting => return,
