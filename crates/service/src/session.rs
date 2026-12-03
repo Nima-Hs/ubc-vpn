@@ -495,7 +495,14 @@ impl Session {
         if routes.is_carried_by(&live.tunnel.subnets, &live.tunnel.dns_domains) {
             return Ok(Admitted::Unchanged(live.tunnel.clone()));
         }
-        let local = live.physical.local();
+        // The DNS servers as they are now: those of the connect may be hours
+        // old, and a connection that carried no part of a local network was
+        // never looked at since.
+        let servers = self.routes.dns_servers();
+        let local = LocalNetworks {
+            dns_servers: servers.as_deref(),
+            ..live.physical.local()
+        };
         if let Err(conflict) = check_against_local(&routes.subnets, live.gateway, &local) {
             let message = format!("Route refused: {conflict}. {unchanged}");
             return refused(ErrorCode::RouteRefused, message);

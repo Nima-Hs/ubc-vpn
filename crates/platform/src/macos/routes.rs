@@ -17,7 +17,10 @@
 //!   for a moment, and the kernel deletes one by itself when a route is
 //!   added in its place. Neighbour entries, the link-layer addresses of
 //!   machines on the local network that ARP learnt, are clones too, so they
-//!   are left out with them.
+//!   are left out with them. When a route is added, the kernel deletes the
+//!   clones of wider routes it covers. A neighbour heard from afterwards,
+//!   and a program bound to the physical interface, do not bring one back
+//!   that other programs' traffic would use: a test shows both.
 //!
 //! `RTF_LLINFO` alone does not leave a route out. The kernel sets it on
 //! every host route straight onto an Ethernet-like interface, also one
@@ -426,7 +429,17 @@ impl Routes for MacRoutes {
     }
 
     fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
-        known_servers(resolv_conf::servers(&["/etc/resolv.conf"]), Ok(Vec::new()))
+        let own = route_socket::interfaces().map(|interfaces| {
+            let v4 = interfaces.iter().flat_map(|i| &i.v4);
+            let v6 = interfaces.iter().flat_map(Interface::v6_addresses);
+            let v4 = v4.map(|address| IpAddr::V4(address.addr));
+            v4.chain(v6.map(IpAddr::V6)).collect()
+        });
+        known_servers(
+            resolv_conf::servers(&["/etc/resolv.conf"]),
+            Ok(Vec::new()),
+            own,
+        )
     }
 
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {

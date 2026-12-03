@@ -368,9 +368,12 @@ impl std::error::Error for LocalConflict {}
 /// Everything else is accepted, whether it is inside a local network, around
 /// one, or apart from them all. Inside one, neighbours with addresses in the
 /// subnet cannot be reached while connected; the rest of the network stays
-/// direct, which is checked once the route is there. Outside every local
-/// network, an address the machine needs other than the router is reached
-/// through the router or by the gateway's own route, so a subnet may hold it.
+/// direct, which is checked once the route is there.
+///
+/// Outside every local network a subnet may take a DNS server the machine
+/// uses, as it always could: a campus range that holds the campus's public
+/// resolvers is an ordinary choice, and they answer through the tunnel as
+/// well. The gateway has a route of its own there.
 ///
 /// A DHCP server is not looked at: none is learned. A renewal sent to one
 /// the subnet takes gets no answer; a client then asks by broadcast, which no

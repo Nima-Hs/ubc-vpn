@@ -216,8 +216,42 @@ pub(super) fn up_interfaces() -> Result<HashSet<u64>> {
     Ok(up.map(|row| value(&row.InterfaceLuid)).collect())
 }
 
-/// The DNS servers of every adapter that is up.
-fn listed_servers() -> Result<Vec<IpAddr>> {
+/// The interfaces with an IPv4 default route.
+fn default_interfaces() -> Result<HashSet<u64>> {
+    let routes = route_table()?;
+    let default = |row: &&MIB_IPFORWARD_ROW2| row.DestinationPrefix.PrefixLength == 0;
+    let defaults = routes.iter().filter(default);
+    Ok(defaults.map(|row| value(&row.InterfaceLuid)).collect())
+}
+
+/// An adapter that is up, by its LUID, and the DNS servers listed for it.
+type AdapterServers = (u64, Vec<IpAddr>);
+
+/// The DNS servers of `adapters`, those that are up. Windows lists three
+/// placeholders, `fec0:0:0:ffff::1` to `::3`, where there is none. An adapter
+/// with a default route (`defaults`) and no server says nothing of where its
+/// names go, which is an error; any other with none, such as a host-only
+/// adapter, has none to add.
+fn servers_of(adapters: &[AdapterServers], defaults: &HashSet<u64>) -> Result<Vec<IpAddr>> {
+    let placeholder = |addr: &IpAddr| {
+        let IpAddr::V6(v6) = addr else { return false };
+        matches!(v6.segments(), [0xfec0, 0, 0, 0xffff, 0, 0, 0, 1..=3])
+    };
+    let mut servers = Vec::new();
+    for (luid, listed) in adapters {
+        let real = listed.iter().filter(|addr| !placeholder(addr));
+        let before = servers.len();
+        servers.extend(real);
+        if servers.len() == before && defaults.contains(luid) {
+            let what = "an adapter with a default route lists no DNS server";
+            return Err(Error::Failed(what.to_string()));
+        }
+    }
+    Ok(servers)
+}
+
+/// The adapters that are up, with their DNS servers.
+fn adapters() -> Result<Vec<AdapterServers>> {
     let flags = GAA_FLAG_SKIP_UNICAST
         | GAA_FLAG_SKIP_ANYCAST
         | GAA_FLAG_SKIP_MULTICAST
@@ -237,7 +271,7 @@ fn listed_servers() -> Result<Vec<IpAddr>> {
             ERROR_SUCCESS => {
                 // SAFETY: the call succeeded, so the list at `first` is
                 // initialised, and `buffer` holds all of it.
-                return Ok(unsafe { servers_in(first) });
+                return Ok(unsafe { adapters_in(first) });
             }
             ERROR_NO_DATA => return Ok(Vec::new()),
             ERROR_BUFFER_OVERFLOW => {}
@@ -249,14 +283,14 @@ fn listed_servers() -> Result<Vec<IpAddr>> {
     ))
 }
 
-/// The DNS servers of the adapters that are up, in the list at `adapter`.
+/// The adapters that are up, in the list at `adapter`.
 ///
 /// # Safety
 ///
 /// `adapter` must be null or the first of a list `GetAdaptersAddresses`
 /// filled in, whose memory stays live for the call.
-unsafe fn servers_in(adapter: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<IpAddr> {
-    let mut servers = Vec::new();
+unsafe fn adapters_in(adapter: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<AdapterServers> {
+    let mut adapters = Vec::new();
     let mut adapter = adapter;
     // SAFETY: the caller promises null or a live adapter.
     while let Some(this) = unsafe { adapter.as_ref() } {
@@ -264,6 +298,7 @@ unsafe fn servers_in(adapter: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<IpAddr> {
         if this.OperStatus != IfOperStatusUp {
             continue;
         }
+        let mut servers = Vec::new();
         let mut server = this.FirstDnsServerAddress;
         // SAFETY: null or a live server of the list.
         while let Some(that) = unsafe { server.as_ref() } {
@@ -289,8 +324,9 @@ unsafe fn servers_in(adapter: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<IpAddr> {
             };
             servers.push(addr);
         }
+        adapters.push((value(&this.Luid), servers));
     }
-    servers
+    adapters
 }
 
 /// The interfaces a route of `family` can be used on now, each with its
@@ -723,7 +759,10 @@ impl Routes for WinRoutes {
     }
 
     fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
-        known_servers(listed_servers(), Ok(Vec::new()))
+        let own = addresses_of(AF_UNSPEC);
+        let own = own.map(|rows| rows.iter().filter_map(|row| ip_of(&row.Address)).collect());
+        let system = adapters().and_then(|all| servers_of(&all, &default_interfaces()?));
+        known_servers(system, Ok(Vec::new()), own)
     }
 
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {
@@ -1509,6 +1548,36 @@ mod tests {
         let mut v6_row = rows[0];
         v6_row.Address = v6(Ipv6Addr::LOCALHOST);
         assert!(own_addresses(&[v6_row]).is_empty());
+    }
+
+    // Security rule: "could not tell" is never "no DNS server". An adapter
+    // with a default route and no server, or only Windows' placeholders for
+    // none, is unknown; an idle adapter with none adds none and makes nothing
+    // unknown. A placeholder is never a server.
+    #[test]
+    fn an_adapter_with_a_default_route_and_no_dns_server_is_unknown() {
+        let ips = |list: &[&str]| -> Vec<IpAddr> {
+            list.iter().map(|text| text.parse().unwrap()).collect()
+        };
+        const NONE: [&str; 3] = ["fec0:0:0:ffff::1", "fec0:0:0:ffff::2", "fec0:0:0:ffff::3"];
+        let defaults = HashSet::from([7]);
+        let of = |wire: &[&str], idle: &[&str]| {
+            servers_of(&[(9, ips(idle)), (7, ips(wire))], &defaults).ok()
+        };
+        assert_eq!(of(&["10.8.8.8"], &[]), Some(ips(&["10.8.8.8"])));
+        assert_eq!(of(&["10.8.8.8"], &NONE), Some(ips(&["10.8.8.8"])));
+        let both = [&["10.8.8.8"], &NONE[..]].concat();
+        assert_eq!(
+            of(&both, &["192.0.2.53"]),
+            Some(ips(&["192.0.2.53", "10.8.8.8"]))
+        );
+        assert_eq!(of(&["2001:db8::53"], &[]), Some(ips(&["2001:db8::53"])));
+        assert_eq!(of(&[], &["192.0.2.53"]), None);
+        assert_eq!(of(&NONE, &["192.0.2.53"]), None);
+        // Not the placeholders, though near them.
+        for near in ["fec0:0:0:ffff::4", "fec0:0:0:ffff::", "fec0::1"] {
+            assert_eq!(of(&[near], &[]), Some(ips(&[near])));
+        }
     }
 
     // Security rule, on the real tables: every network the machine counts

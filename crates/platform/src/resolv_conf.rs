@@ -24,23 +24,29 @@ pub(crate) fn servers(paths: &[&str]) -> Result<Vec<IpAddr>> {
             Err(error) => return Err(Error::Failed(format!("{path}: {error}"))),
         };
         let mut text = Vec::new();
-        let read = file.take(MOST).read_to_end(&mut text);
+        let read = file.take(MOST + 1).read_to_end(&mut text);
         read.map_err(|error| Error::Failed(format!("{path}: {error}")))?;
-        servers.extend(listed(&String::from_utf8_lossy(&text)));
+        let whole = text.len() as u64 <= MOST;
+        let found = listed(&String::from_utf8_lossy(&text)).filter(|_| whole);
+        let unclear = || Error::Failed(format!("{path}: not understood"));
+        servers.extend(found.ok_or_else(unclear)?);
     }
     Ok(servers)
 }
 
 /// The servers in the text of one file: the first word after each
-/// `nameserver`, with any IPv6 zone left off. Anything else is passed over.
-fn listed(text: &str) -> impl Iterator<Item = IpAddr> {
-    text.lines().filter_map(|line| {
+/// `nameserver`, with any IPv6 zone left off. `None` when one cannot be read,
+/// such as in an older spelling that the system's resolver takes: the rest
+/// would not be all of them.
+fn listed(text: &str) -> Option<Vec<IpAddr>> {
+    let mut servers = Vec::new();
+    for line in text.lines() {
         let mut words = line.split_ascii_whitespace();
-        match words.next()? {
-            "nameserver" => words.next()?.split('%').next()?.parse().ok(),
-            _ => None,
+        if words.next() == Some("nameserver") {
+            servers.push(words.next()?.split('%').next()?.parse().ok()?);
         }
-    })
+    }
+    Some(servers)
 }
 
 #[cfg(test)]

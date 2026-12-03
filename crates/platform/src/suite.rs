@@ -774,6 +774,30 @@ pub fn check_route_inside_a_local_network(
         let through = [tunnel, wire].map(|name| routes.uses_interface(addr, name));
         assert_eq!(through, [Verified::No, Verified::Yes], "{addr} {when}");
     };
+    // Never the tunnel, whichever way they go: what the checks of a
+    // connection ask about besides neighbours.
+    let own = physical.own_addresses().iter().copied();
+    let asked: Vec<Ipv4Addr> = own
+        .filter(|addr| !addr.is_loopback() && routes.uses_interface(*addr, tunnel) == Verified::No)
+        .chain(physical.next_hop())
+        .chain([local.addr(), local.last()])
+        .collect();
+    let ours = physical.own_addresses().iter();
+    let ours = ours.filter(|addr| local.contains_addr(**addr)).count();
+    assert!(
+        asked
+            .iter()
+            .filter(|addr| local.contains_addr(**addr))
+            .count()
+            >= ours + 2
+    );
+    let not_tunnelled = |when: &str| {
+        for addr in &asked {
+            let way = routes.uses_interface(*addr, tunnel);
+            assert_eq!(way, Verified::No, "{addr} {when}");
+        }
+    };
+    not_tunnelled("before");
     for addr in taken.into_iter().chain(beside) {
         direct(addr, "before");
     }
@@ -787,6 +811,7 @@ pub fn check_route_inside_a_local_network(
     for addr in beside {
         direct(addr, "beside it");
     }
+    not_tunnelled("beside it");
     routes
         .remove_tunnel_routes(tunnel, &[subnet])
         .expect("remove it");
