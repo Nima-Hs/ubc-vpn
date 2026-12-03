@@ -11,6 +11,11 @@ use crate::{
     SplitDns, Subscription, Transport, Verified,
 };
 
+// Linux implements every part; only this crate's own tests use the stub there.
+#[cfg_attr(
+    all(target_os = "linux", not(test)),
+    allow(dead_code, reason = "Linux implements every part")
+)]
 pub(crate) struct Native;
 
 impl Routes for Native {

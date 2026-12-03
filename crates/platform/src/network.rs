@@ -713,7 +713,10 @@ pub trait Dns: Send + Sync {
     /// 3. Claim ([`Dns::claim_announced`]).
     ///
     /// Taking full mode down goes the other way: unclaim, which clearing the
-    /// catch-all does, remove the rest, and unblock last.
+    /// catch-all does, remove the rest, close the tunnel, and unblock last.
+    /// Each step is taken whatever failed before it. A failed unblock means
+    /// the teardown was not clean: the user is told, and it is tried again
+    /// before each connect, at disconnect and at start-up.
     ///
     /// The block is in effect when this returns, whole or not at all. Called
     /// again it replaces the block, with no moment without one. It stays
@@ -800,7 +803,8 @@ pub trait Dns: Send + Sync {
     /// # Errors
     ///
     /// [`Error::NotFound`] without the block or the catch-all. After any
-    /// error, no domain or only some are claimed.
+    /// error, no domain or only some are claimed, so the caller clears the
+    /// catch-all or the split DNS before it unblocks.
     fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()>;
 }
 

@@ -22,10 +22,12 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use super::dns::{Resolved, TUN_PREFIX};
+use super::dns::{LinuxDns, TUN_PREFIX};
 use super::routes::LinuxRoutes;
 use super::routes_tests::{Tun, as_root_in, ip_ok, say};
-use crate::{Dns, Error, Mode, Platform, Routes, SplitDns, Verified, suite};
+use crate::{
+    Dns, Error, Mode, PhysicalNetwork, Platform, Result, Routes, SplitDns, Verified, suite,
+};
 
 /// How the names of the tests' own tunnel devices start: never the
 /// product's.
@@ -429,7 +431,7 @@ fn passes_the_shared_dns_suite_in_resolved() {
         let _stub = stub_mode();
         let tun = tunnel("uvt-dns0", 10);
         let lookups = Lookups::new(&tun);
-        let dns = Resolved::new(PREFIX);
+        let dns = LinuxDns::new(PREFIX);
         suite::check_dns(&dns, &tun.name, &|name| lookups.resolvers_for(name));
     });
 }
@@ -454,7 +456,7 @@ fn passes_the_shared_catch_all_check_in_resolved() {
         let tun = tunnel("uvt-all0", 20);
         let other = Tun::open(FOREIGN);
         let lookups = Lookups::new(&tun);
-        let dns = Resolved::new(PREFIX);
+        let dns = LinuxDns::new(PREFIX);
         let theirs = |there: bool| match there {
             true => resolvectl(&["domain", &other.name, "~."]),
             false => resolvectl(&["revert", &other.name]),
@@ -472,7 +474,7 @@ fn the_catch_all_alone_goes_on_the_one_tunnel() {
     let test = "the_catch_all_alone_goes_on_the_one_tunnel";
     as_root("dns catch-all alone", test, || {
         let _stub = stub_mode();
-        let dns = Resolved::new(PREFIX);
+        let dns = LinuxDns::new(PREFIX);
         let (ours, theirs) = (
             [Ipv4Addr::new(192, 0, 2, 53)],
             [Ipv4Addr::new(192, 0, 2, 54)],
@@ -516,6 +518,63 @@ fn the_catch_all_alone_goes_on_the_one_tunnel() {
     });
 }
 
+// What the network announced is claimed after the catch-all, read back from
+// resolved, and never counted among the split domains. Unblocking is refused
+// meanwhile. Setting or clearing drops it, and it goes with the tunnel.
+#[test]
+fn announced_domains_are_claimed_and_read_back_from_resolved() {
+    let test = "announced_domains_are_claimed_and_read_back_from_resolved";
+    as_root("dns claim", test, || {
+        let _stub = stub_mode();
+        let tun = tunnel("uvt-clm0", 24);
+        let other = Tun::open(FOREIGN);
+        resolvectl(&["domain", &other.name, "lan", "~home.example"]);
+        let dns = LinuxDns::new(PREFIX);
+        let setting = split([192, 0, 2, 53], &["suite.example"]);
+        let resolvers = &setting.resolvers;
+        let physical = PhysicalNetwork {
+            interface: other.name.clone(),
+            next_hop: None,
+            own_addresses: Vec::new(),
+            on_link: Vec::new(),
+            dns_servers: None,
+        };
+        dns.set_split_dns(&tun.name, &setting).expect("split");
+        assert_eq!(dns.claim(&physical), Err(Error::NotFound), "no catch-all");
+        dns.set_catch_all_dns(resolvers).expect("the catch-all");
+        assert_eq!(dns.claim_announced(&physical), Err(Error::NotFound));
+        assert_eq!(dns.unblock_dns(), Ok(()), "nothing claimed");
+
+        let claim = || {
+            dns.claim(&physical).expect("claim");
+            let names = shown("domain", &tun.name);
+            for name in ["~suite.example", "~.", "~lan", "~home.example"] {
+                assert!(names.split(' ').any(|n| n == name), "{name} in {names}");
+            }
+            assert_eq!(dns.split_dns_matches(&setting), Verified::Yes);
+            assert_eq!(dns.catch_all_dns_matches(resolvers), Verified::Yes);
+            assert_eq!(dns.unblock_dns(), Err(Error::InvalidInput));
+        };
+        let drops: [(&str, &dyn Fn() -> Result<()>); 3] = [
+            ("set split", &|| dns.set_split_dns(&tun.name, &setting)),
+            ("set catch-all", &|| dns.set_catch_all_dns(resolvers)),
+            ("clear catch-all", &|| dns.clear_catch_all_dns()),
+        ];
+        for (what, drop) in drops {
+            claim();
+            drop().expect(what);
+            let names = shown("domain", &tun.name);
+            assert!(!names.contains("~lan"), "{what}: {names}");
+            assert_eq!(dns.unblock_dns(), Ok(()), "{what}");
+        }
+        dns.set_catch_all_dns(resolvers).expect("the catch-all");
+        claim();
+        drop(tun);
+        assert_eq!(dns.unblock_dns(), Ok(()), "the tunnel is gone");
+        resolvectl(&["revert", &other.name]);
+    });
+}
+
 /// Where the test below sets the system's own domain.
 const SYSTEM_CONF: &str = "/run/systemd/resolved.conf.d/uvt-test.conf";
 
@@ -540,7 +599,7 @@ fn the_systems_own_catch_all_is_seen() {
             let _stub = stub_mode();
             let _restore = Finally(clear_system_domain);
             let tun = tunnel("uvt-all3", 23);
-            let dns = Resolved::new(PREFIX);
+            let dns = LinuxDns::new(PREFIX);
             let resolver = [Ipv4Addr::new(192, 0, 2, 53)];
             assert_eq!(dns.foreign_catch_all(), Ok(false));
             dns.set_catch_all_dns(&resolver).expect("set");
@@ -593,7 +652,7 @@ fn split_dns_is_unsupported_where_resolved_is_masked() {
         let _stub = stub_mode();
         let _restore = Finally(restore_resolved);
         let tun = tunnel("uvt-dns1", 11);
-        let dns = Resolved::new(PREFIX);
+        let dns = LinuxDns::new(PREFIX);
         let setting = split([192, 0, 2, 53], &["suite.example"]);
 
         assert!(systemctl(&["mask", RESOLVED]).0, "mask resolved");
@@ -640,7 +699,7 @@ fn split_dns_is_unsupported_where_programs_do_not_ask_resolved() {
     as_root("dns resolv.conf mode", test, || {
         let _stub = stub_mode();
         let tun = tunnel("uvt-dns2", 12);
-        let dns = Resolved::new(PREFIX);
+        let dns = LinuxDns::new(PREFIX);
         let setting = split([192, 0, 2, 53], &["suite.example"]);
 
         let copy = std::fs::read(RESOLV_CONF).expect("read resolv.conf");
@@ -670,7 +729,7 @@ fn another_links_dns_is_untouched() {
         let _stub = stub_mode();
         let tun = tunnel("uvt-dns3", 13);
         let theirs = Tun::open(FOREIGN);
-        let dns = Resolved::new(PREFIX);
+        let dns = LinuxDns::new(PREFIX);
         let setting = split([192, 0, 2, 53], &["suite.example"]);
         let run = |args: &[&str]| {
             let done = Command::new("resolvectl")
@@ -709,7 +768,7 @@ fn a_domain_that_is_not_a_plain_name_never_reaches_resolved() {
     as_root("dns refused domain", test, || {
         let _stub = stub_mode();
         let tun = tunnel("uvt-dns4", 14);
-        let dns = Resolved::new(PREFIX);
+        let dns = LinuxDns::new(PREFIX);
         let good = split([192, 0, 2, 53], &["suite.example"]);
         dns.set_split_dns(&tun.name, &good).expect("set");
         for bad in [
@@ -739,7 +798,7 @@ fn settings_resolved_does_not_use_are_not_in_effect() {
     as_root("dns no scope", test, || {
         let _stub = stub_mode();
         let tun = tunnel("uvt-dns5", 15);
-        let dns = Resolved::new(PREFIX);
+        let dns = LinuxDns::new(PREFIX);
         let setting = split([192, 0, 2, 53], &["suite.example"]);
         let settled = |wanted: Verified| {
             let started = Instant::now();
@@ -769,7 +828,7 @@ fn settings_resolved_does_not_use_are_not_in_effect() {
 // nothing: a setting that is not valid, and a link not named as ours.
 #[test]
 fn a_setting_or_a_link_that_is_not_ours_is_refused_first() {
-    let dns = Resolved::new(PREFIX);
+    let dns = LinuxDns::new(PREFIX);
     let good = split([192, 0, 2, 53], &["suite.example"]);
     let mut too_many = good.clone();
     too_many.domains = (0..301).map(|n| format!("d{n}.example")).collect();

@@ -187,6 +187,27 @@ pub(super) fn foreign_halves(table: &[Route], rules: &[Rule], tunnel: Option<u32
     })
 }
 
+/// Whether another software tunnel (see [`Link::software_tunnel`]) than the
+/// one numbered `tunnel` holds a default route, in any table: another VPN
+/// that sends all traffic. Full mode's DNS block lets such tunnels through,
+/// for their own names, so none may be where every name would go. A default
+/// route that does not say its interfaces counts where there is such a
+/// tunnel at all.
+pub(super) fn default_on_a_tunnel(table: &[Route], links: &[Link], tunnel: Option<u32>) -> bool {
+    let others: Vec<u32> = links
+        .iter()
+        .filter(|link| link.software_tunnel() && Some(link.index) != tunnel)
+        .map(|link| link.index)
+        .collect();
+    table
+        .iter()
+        .filter(|route| route.dst_len == 0 && route.kind == RTN_UNICAST)
+        .any(|route| match route.oif {
+            Some(oif) if !route.multipath => others.contains(&oif),
+            _ => !others.is_empty(),
+        })
+}
+
 /// [`crate::Routes::foreign_full_tunnel`].
 pub(super) fn foreign(tunnel: &str) -> Result<bool> {
     let oif = match routes::link(tunnel) {
@@ -196,7 +217,8 @@ pub(super) fn foreign(tunnel: &str) -> Result<bool> {
     };
     let rules = netlink::rules().map_err(os)?;
     let table = netlink::routes(AF_UNSPEC).map_err(os)?;
-    Ok(foreign_halves(&table, &rules, oif))
+    let links = routes::links()?;
+    Ok(foreign_halves(&table, &rules, oif) || default_on_a_tunnel(&table, &links, oif))
 }
 
 /// Whether `route` takes `dest`.

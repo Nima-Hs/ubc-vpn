@@ -45,6 +45,7 @@ fn link(index: u32, name: &str, flags: u32) -> Link {
         flags,
         kind: None,
         mtu: None,
+        hardware: 1,
         ipv6: true,
     }
 }

@@ -6,6 +6,9 @@
 //! systemd unit (`install`).
 
 mod dns;
+mod dns_block;
+#[cfg(test)]
+mod dns_block_tests;
 #[cfg(test)]
 mod dns_tests;
 mod events;
@@ -67,7 +70,7 @@ pub(crate) fn native(mode: Mode) -> Result<Platform> {
 pub(crate) fn parts(_mode: Mode, _paths: &Paths) -> Parts {
     Parts {
         routes: Arc::new(routes::LinuxRoutes),
-        dns: Arc::new(dns::LinuxDns),
+        dns: Arc::new(dns::LinuxDns::new(dns::TUN_PREFIX)),
         events: Arc::new(events::LinuxEvents),
     }
 }
