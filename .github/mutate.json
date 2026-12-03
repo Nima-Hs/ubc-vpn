@@ -1,0 +1,212 @@
+[
+ [
+  "r2 keep v6 address",
+  "crates/platform/src/macos/routes.rs",
+  "            quiet_ipv6(self::tunnel(&interfaces, tunnel)?)?;\n            added?;",
+  "            let _ = &interfaces;\n            added?;"
+ ],
+ [
+  "r4 leak ignored",
+  "crates/platform/src/macos/routes.rs",
+  "    match table.iter().any(leak) {",
+  "    match table.iter().any(leak) && false {"
+ ],
+ [
+  "r6 local counts",
+  "crates/platform/src/macos/routes.rs",
+  "&& !stays_local(&r.dest);\n    match",
+  ";\n    match"
+ ],
+ [
+  "r8 scoped leak",
+  "crates/platform/src/macos/routes.rs",
+  "let leak = |r: &Route6| counts(r) && ",
+  "let leak = |r: &Route6| "
+ ],
+ [
+  "r10 foreign ignores router",
+  "crates/platform/src/macos/routes.rs",
+  "(r.index != tunnel || r.router.is_some())",
+  "r.index != tunnel"
+ ],
+ [
+  "r12 foreign v6 only",
+  "crates/platform/src/macos/routes.rs",
+  "Ok(v4 || foreign_half(&route_socket::table6()?, index))",
+  "let _ = v4; Ok(foreign_half(&route_socket::table6()?, index))"
+ ],
+ [
+  "r14 remove every tunnel route",
+  "crates/platform/src/macos/routes.rs",
+  "row.interface == tunnel && row.next_hop.is_unspecified() && half",
+  "half || true"
+ ],
+ [
+  "r16 mark not needed to remove",
+  "crates/platform/src/macos/routes.rs",
+  "            if there != (Present::Identical { ours: true }) {",
+  "            if matches!(there, Present::None | Present::Elsewhere) {"
+ ],
+ [
+  "r18 v6 elsewhere taken",
+  "crates/platform/src/macos/routes.rs",
+  "Prefix::V6(..) => present(&route_socket::table6()?, row),\n    })",
+  "Prefix::V6(..) => Present::None,\n    })"
+ ],
+ [
+  "r20 one v4 half",
+  "crates/platform/src/macos/routes.rs",
+  "        for half in v4 {",
+  "        for half in v4.into_iter().take(1) {"
+ ],
+ [
+  "s1 not anycast",
+  "crates/platform/src/macos/route_socket.rs",
+  "request.flags = ANYCAST;",
+  "request.flags = 0;"
+ ],
+ [
+  "s3 off flag",
+  "crates/platform/src/macos/route_socket.rs",
+  "info.flags & IPV6_OFF != 0",
+  "info.flags & IPV6_OFF == 0"
+ ],
+ [
+  "s5 other family read",
+  "crates/platform/src/macos/route_socket.rs",
+  "(c_int::from(address[1]) == libc::AF_INET6).then",
+  "true.then"
+ ],
+ [
+  "e2 no physical event",
+  "crates/platform/src/macos/events.rs",
+  "    events.insert(0, NetworkEvent::PhysicalChanged);",
+  "    "
+ ],
+ [
+  "e4 ours count v4",
+  "crates/platform/src/macos/events.rs",
+  "Some(r.index) == index && r.flags & OURS == 0",
+  "Some(r.index) == index"
+ ],
+ [
+  "e6 no settle",
+  "crates/platform/src/macos/events.rs",
+  "if now.physical.only_lost(&last.physical) {",
+  "if false {"
+ ],
+ [
+  "e8 capture not compared",
+  "crates/platform/src/macos/events.rs",
+  "        if differs_from_capture(&last.physical, watching) {",
+  "        if false {"
+ ],
+ [
+  "e10 drop does not stop",
+  "crates/platform/src/macos/events.rs",
+  "        drop(self.stop.take());",
+  "        std::mem::forget(self.stop.take());"
+ ],
+ [
+  "e12 up ignored",
+  "crates/platform/src/macos/events.rs",
+  "            up: wire.is_some_and(Interface::is_up),",
+  "            up: wire.is_some(),"
+ ],
+ [
+  "e14 scoped default ignored",
+  "crates/platform/src/macos/events.rs",
+  "r.dest.prefix_len() == 0 && r.flags & libc::RTF_WASCLONED == 0",
+  "r.dest.prefix_len() == 0 && counts(r)"
+ ],
+ [
+  "d2 foreign never",
+  "crates/platform/src/macos/dns.rs",
+  "Ok(!Effective::now()?.foreign(ours.as_deref()).is_empty())",
+  "let _ = Effective::now()?.foreign(ours.as_deref()); Ok(false)"
+ ],
+ [
+  "d4 order not compared",
+  "crates/platform/src/macos/dns.rs",
+  "defaults.all(|r| order(ours) < order(r))",
+  "defaults.all(|r| order(ours) < order(r) || true)"
+ ],
+ [
+  "d6 servers not compared",
+  "crates/platform/src/macos/dns.rs",
+  "ours.nameservers == servers && defaults",
+  "!servers.is_empty() && defaults"
+ ],
+ [
+  "d9 entry not read back",
+  "crates/platform/src/macos/dns.rs",
+  "            Ok(Some(entry)) if entry == Entry::every_name(resolvers) => {}",
+  "            Ok(_) => {}\n            #[allow(unreachable_patterns)]"
+ ],
+ [
+  "d11 no-search dropped",
+  "crates/platform/src/macos/dns.rs",
+  "            no_search: true,\n            more: false,",
+  "            no_search: false,\n            more: false,"
+ ],
+ [
+  "d13 order after default",
+  "crates/platform/src/macos/dns.rs",
+  "                let order = value.parse().map_err(|_| unreadable(line))?;",
+  "                let order = value.parse().unwrap_or(0);"
+ ],
+ [
+  "d15 nothing set",
+  "crates/platform/src/macos/dns.rs",
+  "        self.with_store(Use::Change, |store| store.set(&key, &value))?;\n        settle(|now| now.sends_every_name(resolvers));",
+  "        let _ = (&key, &value);\n        settle(|now| now.sends_every_name(resolvers));"
+ ],
+ [
+  "d17 two allowed",
+  "crates/platform/src/macos/dns.rs",
+  "        let [ours] = self.catch_alls().collect::<Vec<_>>()[..] else {",
+  "        let [ours, ..] = self.catch_alls().collect::<Vec<_>>()[..] else {"
+ ],
+ [
+  "d servers: theirs dropped",
+  "crates/platform/src/macos/dns.rs",
+  "let servers = network.chain(self.foreign(ours));",
+  "let _ = ours; let servers = network;"
+ ],
+ [
+  "d servers: ours not looked up",
+  "crates/platform/src/macos/dns.rs",
+  "Ok(Effective::now()?.servers_without(ours.as_deref()))",
+  "let _ = ours; Ok(Effective::now()?.servers_without(None))"
+ ],
+ [
+  "r servers: unreadable one skipped",
+  "crates/platform/src/macos/routes.rs",
+  "shown.ok()?.iter().map(read).collect();",
+  "Some(shown.ok()?.iter().filter_map(read).collect());"
+ ],
+ [
+  "s2 v6 mask gap read",
+  "crates/platform/src/macos/route_socket.rs",
+  "(mask == mask6(ones)).then_some",
+  "true.then_some"
+ ],
+ [
+  "s4 EINVAL is off",
+  "crates/platform/src/macos/route_socket.rs",
+  "Some(libc::EINVAL) => Ok(false)",
+  "Some(libc::EINVAL) => Ok(true)"
+ ],
+ [
+  "s4b EINVAL is off, again",
+  "crates/platform/src/macos/route_socket.rs",
+  "Some(libc::EINVAL) => Ok(false)",
+  "Some(libc::EINVAL) => Ok(true)"
+ ],
+ [
+  "t22 tunnel not checked",
+  "crates/platform/src/macos/routes.rs",
+  "if !is_utun_name(name) || device.flags & libc::IFF_POINTOPOINT == 0 {",
+  "if false {"
+ ]
+]
