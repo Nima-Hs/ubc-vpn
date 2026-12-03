@@ -46,7 +46,7 @@ for p in "$here"/patches/gnutls/*.patch; do
 done
 
 # The library only, with every optional dependency off, so that it needs
-# nothing but Nettle and GMP. What matters for safety:
+# nothing but Nettle, GMP and libtasn1. What matters for safety:
 #   --with-system-priority-file=   (empty) builds GnuTLS without a system
 #                                  configuration file. Upstream would still
 #                                  read one named by an environment variable;
@@ -62,7 +62,7 @@ done
     --enable-shared --disable-static \
     --disable-doc --disable-tools --disable-tests --disable-cxx --disable-nls \
     --disable-libdane --disable-rpath \
-    --with-included-libtasn1 --with-included-unistring \
+    --with-included-unistring \
     --without-p11-kit --without-tpm --without-tpm2 --without-idn \
     --without-zlib --without-brotli --without-zstd \
     --without-default-trust-store-file \

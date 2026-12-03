@@ -9,6 +9,7 @@ b81c19e278ba0fc9f6ad0326d4aef64aea93053a6272916fb4c07069ac0215d0  mingw-w64-ucrt
 5b7efca9a27ce7504a931d92bac39a8009d8347dade0d905d0588aecdf68cb4b  mingw-w64-ucrt-x86_64-libgcc-16.2.0-5-any.pkg.tar.zst
 9a500f38c2b91808741c62fae746b3e9110b33a1ecf5c30fa0c66dbedddf7e16  mingw-w64-ucrt-x86_64-libiconv-1.19-1-any.pkg.tar.zst
 9025eb0c238f1c6093bb7561d9be64523159a8cac212b9c221853ac88c0d341a  mingw-w64-ucrt-x86_64-libstdc++-16.2.0-5-any.pkg.tar.zst
+d098b27834c3b25142b6f5aa9a0ca5731a8e4334c232786406cb149dd8bde2ba  mingw-w64-ucrt-x86_64-libtasn1-4.21.0-1-any.pkg.tar.zst
 f8de8153bbc0e47ba244a423c12c426fa1d9f56395117ecaa34c6ad6ebed6ca3  mingw-w64-ucrt-x86_64-libwinpthread-14.0.0.r426.g4564ee4b5-1-any.pkg.tar.zst
 ea6b8e7ee24d8674e719f1f0a1b3747a72158ab786dfc5392ccb9f8edd09582a  mingw-w64-ucrt-x86_64-libxml2-2.15.4-1-any.pkg.tar.zst
 f06556e811c711ce91609484e31d358e4f495811ba29813bf2284a3b236d82ce  mingw-w64-ucrt-x86_64-mpc-1.4.1-1-any.pkg.tar.zst

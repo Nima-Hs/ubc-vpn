@@ -32,6 +32,7 @@ The `Native library (Windows)` workflow runs the same two scripts on GitHub's Wi
 | `libnettle-9.dll` | Ciphers and hashes for GnuTLS | MSYS2 |
 | `libhogweed-7.dll` | Public-key cryptography for GnuTLS, part of Nettle | MSYS2 |
 | `libgmp-10.dll` | Big-number arithmetic for libhogweed | MSYS2 |
+| `libtasn1-6.dll` | Reads certificates' ASN.1 encoding for GnuTLS | MSYS2 |
 | `libxml2-16.dll` | Parses the gateway's XML replies | MSYS2 |
 | `libiconv-2.dll` | Character-set conversion for libxml2 | MSYS2 |
 | `zlib1.dll` | Compression for the tunnel and for libxml2 | MSYS2 |
@@ -66,9 +67,9 @@ MSYS2's GnuTLS was traced reading `D:\M\msys64\ucrt64\etc\gnutls\config`, a path
 - **No configuration file is read.** GnuTLS takes the file's path from `--with-system-priority-file`, which defaults to `<prefix>/etc/gnutls/config`. An empty value, as here, removes the built-in path. Upstream GnuTLS would then still read a file named by the `GNUTLS_SYSTEM_PRIORITY_FILE` environment variable and apply its cipher, key exchange and default priority settings. `patches/gnutls/` removes that too: the variable is not consulted and no file is looked up. The string scan checks that the variable's name is gone from the DLL. The macOS build keeps the file, at `/etc/gnutls/config`, which only root can write there.
 - **PKCS#11 is compiled out** with `--without-p11-kit`. The `pkcs11.conf` path is fixed in GnuTLS's PKCS#11 code, and p11-kit has its own module folders; with the option none of that code is built and `libp11-kit` is not needed. We give up smart-card and token support, which the app does not use.
 - **Message translation is off** (`--disable-nls`), so the library does not look for a `locale` folder.
-- **Nothing optional is linked**: no IDN, compression, TPM or DANE, and GnuTLS's own copies of libtasn1 and libunistring are used. That leaves Nettle and GMP as its only dependencies.
+- **Nothing optional is linked**: no IDN, compression, TPM or DANE, and GnuTLS's own copy of libunistring is used. That leaves Nettle, GMP and libtasn1 as its only dependencies. From 3.8.14 GnuTLS has no copy of libtasn1 of its own.
 
-Nettle and GMP stay as MSYS2 packages. They are arithmetic libraries: the string scan finds no path in them and the trace shows them opening no file.
+Nettle, GMP and libtasn1 are MSYS2 packages. Nettle and GMP are arithmetic libraries, and libtasn1 reads certificates already in memory; it opens a file only in functions GnuTLS does not call. The string scan must find no path in them, and the trace must show them opening no file.
 
 ## The tests
 
