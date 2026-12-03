@@ -88,8 +88,9 @@ pub use unix::program;
 
 pub use channel::{Connection, Listener, RawConnection, Transport, UserId};
 pub use network::{
-    Dns, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, LINUX_ROUTE_PROTOCOL, NetworkEvent,
-    NetworkEvents, PhysicalNetwork, Routes, SplitDns, Subscription, SubscriptionEnd, TUNNEL_MTU,
+    DNS_BLOCK_CHECK, DNS_PORTS, Dns, DnsBlock, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block,
+    LINUX_ROUTE_PROTOCOL, NetworkEvent, NetworkEvents, PhysicalNetwork, Routes, SplitDns,
+    Subscription, SubscriptionEnd, TUNNEL_MTU,
 };
 pub use state_dir::{Mode, Paths, StateDir};
 
@@ -271,6 +272,14 @@ mod tests {
         assert_eq!(Native.full_tunnel_ipv6("tun0").err(), unsupported);
         assert_eq!(Native.foreign_full_tunnel("tun0").err(), unsupported);
         assert_eq!(Native.foreign_catch_all().err(), unsupported);
+        // Full mode is refused without a DNS block, and there is nothing to
+        // remove.
+        assert_eq!(Native.dns_block_possible().err(), unsupported);
+        assert_eq!(Native.block_dns("tun0").err(), unsupported);
+        assert_eq!(Native.dns_block_matches("tun0"), Verified::Unknown);
+        assert_eq!(Native.refresh_dns_block("tun0").err(), unsupported);
+        assert_eq!(Native.claim_announced(&physical).err(), unsupported);
+        assert_eq!(Native.unblock_dns(), Ok(()));
         assert_eq!(Native.uses_interface(gateway, "tun0"), Verified::Unknown);
         let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
         assert_eq!(Native.uses_interface_v6(v6, "tun0"), Verified::Unknown);

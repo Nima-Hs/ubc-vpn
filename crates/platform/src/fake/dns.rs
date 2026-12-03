@@ -4,12 +4,13 @@
 use std::net::Ipv4Addr;
 
 use super::{Fake, Op};
-use crate::{Dns, Error, Result, SplitDns, Verified};
+use crate::{Dns, DnsBlock, Error, PhysicalNetwork, Result, SplitDns, Verified};
 
 impl Dns for Fake {
     fn set_split_dns(&self, tunnel: &str, dns: &SplitDns) -> Result<()> {
         self.run(Op::SetSplitDns, |applied| {
             applied.split_dns = Some((tunnel.to_string(), dns.clone()));
+            applied.announced_claimed = false;
         })
     }
 
@@ -18,6 +19,7 @@ impl Dns for Fake {
         self.run(Op::ClearSplitDns, |applied| {
             applied.split_dns = None;
             applied.catch_all_dns = None;
+            applied.announced_claimed = false;
         })
     }
 
@@ -43,11 +45,15 @@ impl Dns for Fake {
             return outcome.and(Err(Error::InvalidInput));
         }
         state.applied.catch_all_dns = Some(resolvers.to_vec());
+        state.applied.announced_claimed = false;
         outcome
     }
 
     fn clear_catch_all_dns(&self) -> Result<()> {
-        self.run(Op::ClearCatchAllDns, |applied| applied.catch_all_dns = None)
+        self.run(Op::ClearCatchAllDns, |applied| {
+            applied.catch_all_dns = None;
+            applied.announced_claimed = false;
+        })
     }
 
     fn catch_all_dns_matches(&self, resolvers: &[Ipv4Addr]) -> Verified {
@@ -67,5 +73,79 @@ impl Dns for Fake {
         let (state, outcome) = self.start(Op::ForeignCatchAll);
         outcome?;
         Ok(state.foreign_catch_all)
+    }
+
+    fn dns_block_possible(&self) -> Result<DnsBlock> {
+        let (state, outcome) = self.start(Op::DnsBlockPossible);
+        outcome?;
+        Ok(match state.other_port {
+            true => DnsBlock::OtherPort,
+            false => DnsBlock::Possible,
+        })
+    }
+
+    /// Told to fail, it leaves things as they are: whole or not at all.
+    fn block_dns(&self, tunnel: &str) -> Result<()> {
+        let (mut state, outcome) = self.start(Op::BlockDns);
+        outcome?;
+        if state.absent.contains(tunnel) {
+            return Err(Error::NotFound);
+        }
+        if state.foreign_block {
+            return Err(Error::AlreadyExists);
+        }
+        state.applied.dns_block = Some(tunnel.to_string());
+        state.dns_block_tampered = false;
+        Ok(())
+    }
+
+    /// Told to fail, it leaves the block as it is.
+    fn refresh_dns_block(&self, tunnel: &str) -> Result<()> {
+        let (state, outcome) = self.start(Op::RefreshDnsBlock);
+        outcome?;
+        if state.applied.dns_block.as_deref() != Some(tunnel) {
+            return Err(Error::NotFound);
+        }
+        if state.foreign_block {
+            return Err(Error::AlreadyExists);
+        }
+        Ok(())
+    }
+
+    fn unblock_dns(&self) -> Result<()> {
+        let (mut state, outcome) = self.start(Op::UnblockDns);
+        outcome?;
+        if state.applied.announced_claimed {
+            return Err(Error::InvalidInput);
+        }
+        if state.applied.dns_block.take().is_some() {
+            state.dns_block_gaps += 1;
+        }
+        Ok(())
+    }
+
+    fn dns_block_matches(&self, tunnel: &str) -> Verified {
+        let (state, outcome) = self.start(Op::VerifyDnsBlock);
+        if outcome.is_err() {
+            return Verified::Unknown;
+        }
+        let whole = state.applied.dns_block.as_deref() == Some(tunnel)
+            && !state.foreign_block
+            && !state.dns_block_tampered
+            && !state.absent.contains(tunnel);
+        match whole {
+            true => Verified::Yes,
+            false => Verified::No,
+        }
+    }
+
+    fn claim_announced(&self, _physical: &PhysicalNetwork) -> Result<()> {
+        let (mut state, outcome) = self.start(Op::ClaimAnnounced);
+        outcome?;
+        if state.applied.dns_block.is_none() || state.applied.catch_all_dns.is_none() {
+            return Err(Error::NotFound);
+        }
+        state.applied.announced_claimed = true;
+        Ok(())
     }
 }

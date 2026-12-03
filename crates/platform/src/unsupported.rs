@@ -11,9 +11,6 @@ use crate::{
     SplitDns, Subscription, Transport, Verified,
 };
 
-// Windows implements every part now; only this crate's own tests use the
-// stub there.
-#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 pub(crate) struct Native;
 
 impl Routes for Native {
@@ -81,6 +78,22 @@ impl Dns for Native {
         Verified::Unknown
     }
     fn foreign_catch_all(&self) -> Result<bool> {
+        Err(Error::Unsupported)
+    }
+    fn block_dns(&self, _tunnel: &str) -> Result<()> {
+        Err(Error::Unsupported)
+    }
+    fn refresh_dns_block(&self, _tunnel: &str) -> Result<()> {
+        Err(Error::Unsupported)
+    }
+    /// Succeeds: there is never a block to remove.
+    fn unblock_dns(&self) -> Result<()> {
+        Ok(())
+    }
+    fn dns_block_matches(&self, _tunnel: &str) -> Verified {
+        Verified::Unknown
+    }
+    fn claim_announced(&self, _physical: &PhysicalNetwork) -> Result<()> {
         Err(Error::Unsupported)
     }
 }

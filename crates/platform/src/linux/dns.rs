@@ -17,7 +17,7 @@ use std::net::Ipv4Addr;
 
 use super::netlink::{self, Link};
 use crate::unsupported::Native;
-use crate::{Dns, Error, Result, SplitDns, Verified};
+use crate::{Dns, Error, PhysicalNetwork, Result, SplitDns, Verified};
 
 /// How the name of every tunnel device of the product's starts.
 pub(super) const TUN_PREFIX: &str = "ubcvpn";
@@ -158,6 +158,26 @@ impl Dns for Resolved {
     fn foreign_catch_all(&self) -> Result<bool> {
         Native.foreign_catch_all()
     }
+
+    fn block_dns(&self, tunnel: &str) -> Result<()> {
+        Native.block_dns(tunnel)
+    }
+
+    fn refresh_dns_block(&self, tunnel: &str) -> Result<()> {
+        Native.refresh_dns_block(tunnel)
+    }
+
+    fn unblock_dns(&self) -> Result<()> {
+        Native.unblock_dns()
+    }
+
+    fn dns_block_matches(&self, tunnel: &str) -> Verified {
+        Native.dns_block_matches(tunnel)
+    }
+
+    fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
+        Native.claim_announced(physical)
+    }
 }
 
 /// Takes back what resolved holds for `link`. A link that went in the
@@ -204,5 +224,25 @@ impl Dns for LinuxDns {
 
     fn foreign_catch_all(&self) -> Result<bool> {
         PRODUCT.foreign_catch_all()
+    }
+
+    fn block_dns(&self, tunnel: &str) -> Result<()> {
+        PRODUCT.block_dns(tunnel)
+    }
+
+    fn refresh_dns_block(&self, tunnel: &str) -> Result<()> {
+        PRODUCT.refresh_dns_block(tunnel)
+    }
+
+    fn unblock_dns(&self) -> Result<()> {
+        PRODUCT.unblock_dns()
+    }
+
+    fn dns_block_matches(&self, tunnel: &str) -> Verified {
+        PRODUCT.dns_block_matches(tunnel)
+    }
+
+    fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
+        PRODUCT.claim_announced(physical)
     }
 }
