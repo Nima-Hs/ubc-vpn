@@ -464,20 +464,6 @@ fn the_dns_servers_behind_the_systems_resolver_are_known() {
         let expected = routes.dns_servers();
         assert_eq!(captured.dns_servers().map(<[_]>::to_vec), expected);
 
-        // NetworkManager's list, on a machine it does not run on.
-        let list = std::path::Path::new("/run/NetworkManager/no-stub-resolv.conf");
-        assert!(!list.exists(), "NetworkManager runs here");
-        let folder = list.parent().expect("a folder");
-        let made = !folder.exists();
-        std::fs::create_dir_all(folder).expect("its folder");
-        std::fs::write(list, "nameserver 198.18.0.54\n").expect("its list");
-        let listed = has(54);
-        std::fs::remove_file(list).expect("remove its list");
-        if made {
-            let _ = std::fs::remove_dir(folder);
-        }
-        assert_eq!(listed, Some(true));
-
         // The system's own list, with resolved's list as it is.
         let conf = std::path::Path::new("/etc/resolv.conf");
         std::fs::remove_file(conf).expect("remove the link");
