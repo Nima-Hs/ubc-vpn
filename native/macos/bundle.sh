@@ -212,6 +212,8 @@ component nettle "$NETTLE_VERSION" "LGPL-3.0-or-later OR GPL-2.0-or-later" "$NET
     "COPYING.LESSERv3 COPYINGv3 COPYINGv2" libnettle.9.dylib libhogweed.7.dylib
 component gmp "$GMP_VERSION" "LGPL-3.0-or-later OR GPL-2.0-or-later" "$GMP_URL" \
     "COPYING.LESSERv3 COPYINGv3 COPYINGv2" libgmp.10.dylib
+component libtasn1 "$LIBTASN1_VERSION" "LGPL-2.1-or-later" "$LIBTASN1_URL" \
+    "COPYING.LESSERv2" libtasn1.6.dylib
 
 # Every library in the folder must belong to a component above.
 shipped=$(find "$out/lib" -type f -name '*.dylib' | wc -l)

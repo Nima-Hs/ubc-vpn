@@ -2,13 +2,16 @@
 # build.sh stops if a component that ends up in the output is not listed here,
 # so a new dependency has to be reviewed before it can ship.
 
-# Built from source here. Includes its own copies of libtasn1 and of the
-# libunistring parts it needs, under the same licence.
+# Built from source here. Includes its own copy of the libunistring parts it
+# needs, under the same licence.
 gnutls                                 LGPL-2.1-or-later
 
 # MSYS2 packages whose DLLs are bundled.
 mingw-w64-ucrt-x86_64-gmp              LGPL-3.0-or-later
 mingw-w64-ucrt-x86_64-libiconv         LGPL-2.1-or-later
+# MSYS2 declares libtasn1 as "GPL3, LGPL": the GPL covers its command-line
+# tools, which do not ship. The library is LGPL-2.1-or-later.
+mingw-w64-ucrt-x86_64-libtasn1         LGPL-2.1-or-later
 mingw-w64-ucrt-x86_64-libwinpthread    MIT AND BSD-3-Clause-Clear
 mingw-w64-ucrt-x86_64-libxml2          MIT
 mingw-w64-ucrt-x86_64-nettle           LGPL-3.0-or-later
