@@ -359,19 +359,29 @@ fn a_dns_block_that_fails_changes_nothing() {
         !fake.leaves(super::PHYSICAL_INTERFACE, 53),
         "the block went"
     );
+    // The product's tunnel is let through by name, whatever its type.
+    assert!(fake.leaves(TUNNEL, 53), "the tunnel is blocked");
     assert_eq!(fake.dns_block_matches(TUNNEL), Verified::Yes);
-    fake.set_failure(Op::VerifyDnsBlock, Some(failed));
+    // Somebody else's rules in its place are not the product's block.
+    fake.set_foreign_block(true);
+    assert_eq!(fake.dns_block_matches(TUNNEL), Verified::No);
+    fake.set_foreign_block(false);
+    fake.set_failure(Op::VerifyDnsBlock, Some(failed.clone()));
     assert_eq!(fake.dns_block_matches(TUNNEL), Verified::Unknown);
 
     assert_eq!(fake.dns_block_possible(), Ok(crate::DnsBlock::Possible));
     fake.set_other_port(true);
     assert_eq!(fake.dns_block_possible(), Ok(crate::DnsBlock::OtherPort));
+    fake.set_failure(Op::DnsBlockPossible, Some(failed.clone()));
+    assert_eq!(fake.dns_block_possible(), Err(failed.clone()));
     // Claiming needs the catch-all.
     let physical = fake.capture_physical(GATEWAY).unwrap();
     assert_eq!(fake.claim_announced(&physical), Err(Error::InvalidInput));
     fake.set_catch_all_dns(&[Ipv4Addr::new(192, 0, 2, 53)])
         .unwrap();
     assert_eq!(fake.claim_announced(&physical), Ok(()));
+    fake.set_failure(Op::ClaimAnnounced, Some(failed.clone()));
+    assert_eq!(fake.claim_announced(&physical), Err(failed));
 }
 
 #[test]

@@ -567,7 +567,8 @@ pub fn check_dns_block(
             }
         }
     };
-    let dns_ports = &crate::DNS_PORTS;
+    // The numbers, not `DNS_PORTS`, so a wrong one there fails.
+    let dns_ports = &[53, 853];
     let passing = |when: &str| {
         for interface in [tunnel, second, loopback] {
             each(interface, dns_ports, true, when);
