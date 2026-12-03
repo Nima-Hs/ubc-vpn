@@ -1,0 +1,42 @@
+name: Tip tests (throwaway)
+on:
+  push:
+    branches: ["test/macos-tip-**"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  tip:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - run: cargo clippy --locked -p ubc-vpn-platform --features dev-mode --all-targets -- -D warnings
+      - run: |
+          cargo test --locked -p ubc-vpn-platform --features dev-mode --no-run --message-format=json > build.json
+          tests=$(jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' build.json)
+          echo "TESTS=$tests" >> "$GITHUB_ENV"
+      - run: '"$TESTS" --nocapture 2>&1 | tail -40'
+      - run: |
+          sudo env UBC_VPN_REQUIRE_ROOT=1 "$TESTS" --nocapture 2>&1 | tee root.log
+      - run: |
+          bash .github/ran/check.sh .github/ran/platform-unix/macos "RAN AS ROOT: " root.log
+      - name: every commit of the stack lints by itself
+        if: matrix.os == 'macos-15'
+        run: |
+          for c in $(git rev-list --reverse 959252e..HEAD~1); do
+            git checkout -q "$c"
+            git log -1 --format='== %h %s'
+            cargo clippy --locked -p ubc-vpn-platform --features dev-mode --all-targets -- -D warnings
+          done
