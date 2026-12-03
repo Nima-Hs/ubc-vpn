@@ -61,6 +61,9 @@ struct Altered {
     claim: Option<fn(&Altered) -> Result<()>>,
     leaves: Option<fn(&Altered, Probe<'_>) -> bool>,
     watch_blind: bool,
+    /// Whether somebody else's rules can be put only once.
+    theirs_once: bool,
+    theirs_put: AtomicBool,
 }
 
 impl Altered {
@@ -79,6 +82,8 @@ impl Altered {
             claim: None,
             leaves: None,
             watch_blind: false,
+            theirs_once: false,
+            theirs_put: AtomicBool::new(false),
         }
     }
 
@@ -178,6 +183,9 @@ impl BlockWorld for Altered {
         }
     }
     fn put_theirs(&self, _beside: bool) -> std::result::Result<(), &'static str> {
+        if self.theirs_put.swap(true, Ordering::SeqCst) && self.theirs_once {
+            return Err("only once");
+        }
         self.fake.set_foreign_block(true);
         Ok(())
     }
@@ -475,6 +483,7 @@ fn the_shared_dns_block_check_fails_a_block_that_stays() {
             });
         }),
         ("the watch sees nothing", |a| a.watch_blind = true),
+        ("theirs again", |a| a.theirs_once = true),
     ]);
 }
 
