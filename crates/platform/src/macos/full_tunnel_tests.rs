@@ -11,6 +11,7 @@
 //! ends.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -574,12 +575,13 @@ fn ipv6_connections_fail_at_once() {
     );
 }
 
-// What full mode does with programs that choose a network themselves. One
+// What full mode does with programs that choose an address themselves. One
 // that chose the physical interface's address, or connected before, fails
 // rather than leave by it, and any other goes to the tunnel. What it cannot
 // do (`docs/architecture.md`): once macOS has a default route scoped to that
 // interface, as it has for a network that is not its first choice, a program
-// that chose it leaves by it.
+// that chose its address leaves by it. Choosing the interface itself is
+// another matter: see the test after this one.
 #[test]
 fn a_chosen_network_is_used_only_by_its_scoped_default_route() {
     as_root(
@@ -627,6 +629,90 @@ fn a_chosen_network_is_used_only_by_its_scoped_default_route() {
             assert_eq!(failed, [true, true, false]);
             assert_eq!((added_scoped, removed_scoped), (Ok(()), Ok(())));
             assert!(sent_scoped.is_ok(), "{sent_scoped:?}");
+        },
+    );
+}
+
+/// Binds the socket to the interface with this index, as a program that
+/// chooses a network does.
+fn bind_to_interface(socket: &UdpSocket, index: u16) {
+    let index = libc::c_uint::from(index);
+    // SAFETY: `index` is live for the call, which reads its size.
+    let set = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_IP,
+            libc::IP_BOUND_IF,
+            (&raw const index).cast(),
+            size_of::<libc::c_uint>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+}
+
+// Security rule: on the first-choice network, the one whose default route is
+// not scoped, a program that binds to the interface itself reaches nothing
+// outside the local network: the halves are the routes it finds, and they
+// are not on its interface. Neither does one that was bound, and connected,
+// before. The wire is watched, and the same capture sees what such a program
+// sends before full mode.
+#[test]
+fn a_program_bound_to_the_interface_does_not_leave() {
+    as_root(
+        "a_program_bound_to_the_interface_does_not_leave",
+        "full tunnel bound interface",
+        || {
+            let dir = state_dir("full-boundif");
+            let _cleanup = Cleanup(vec![dir.clone()]);
+            std::fs::create_dir_all(&dir).expect("the folder");
+            let (device, routes) = tunnel(&dir, 35);
+            let physical = routes.capture_physical(ip("192.0.2.1")).expect("capture");
+            let wire = find(physical.interface()).expect("the physical interface");
+            let dests = [11, 12, 13, 14].map(|last| Ipv4Addr::new(203, 0, 113, last));
+            let file = dir.join("wire.txt");
+            let out = std::fs::File::create(&file).expect("a file");
+            let mut tcpdump = Command::new("/usr/sbin/tcpdump")
+                .args(["-i", physical.interface(), "-n", "-l"])
+                .args(["udp", "and", "dst", "net", "203.0.113.0/24"])
+                .stdout(out)
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("start tcpdump");
+            thread::sleep(Duration::from_secs(2));
+            let [free, bound, connected] =
+                [0; 3].map(|_| UdpSocket::bind("0.0.0.0:0").expect("a socket"));
+            bind_to_interface(&bound, wire.index);
+            bind_to_interface(&connected, wire.index);
+            connected.connect((dests[3], 9)).expect("connect");
+            let before = bound.send_to(b"before", (dests[0], 9));
+            thread::sleep(Duration::from_millis(500));
+
+            let added = routes.add_full_tunnel(&device.name);
+            let sent = [
+                free.send_to(b"free", (dests[1], 9)),
+                bound.send_to(b"bound", (dests[2], 9)),
+                connected.send(b"connected"),
+            ];
+            let mut tunnelled = Vec::new();
+            arrives(&device, Duration::from_millis(500), |packet| {
+                let at = dests.iter().position(|d| goes_to(packet, (*d).into()));
+                tunnelled.extend(at);
+                false
+            });
+            let removed = routes.remove_full_tunnel(&device.name);
+            thread::sleep(Duration::from_secs(1));
+            let _ = tcpdump.kill();
+            let _ = tcpdump.wait();
+            let text = std::fs::read_to_string(&file).expect("the capture");
+            let left = dests.map(|dest| text.contains(&format!("> {dest}.9")));
+            say(&format!("SENT {before:?} {sent:?}, TUNNEL {tunnelled:?}"));
+            say(&format!("WIRE before, free, bound, connected: {left:?}"));
+            assert_eq!(added, Ok(Ipv6Block::Blocked));
+            assert_eq!(removed, Ok(()));
+            assert_eq!(tunnelled, [1], "only the packet that chose nothing");
+            assert_eq!(left, [true, false, false, false], "before and after");
+            let failed = sent.map(|sent| sent.is_err());
+            assert_eq!(failed, [false, true, true], "free, bound, connected");
         },
     );
 }
