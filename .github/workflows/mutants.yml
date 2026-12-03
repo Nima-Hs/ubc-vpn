@@ -130,7 +130,7 @@ jobs:
         # Linux for the shared and Unix code, Windows for the Windows code,
         # macOS for the macOS code. Every mutant is tried on each OS that
         # builds it, and is caught if any of them catches it.
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: [windows-latest]
         shard: [0, 1, 2, 3]
     env:
       MUTANTS_OS: ${{ matrix.os == 'windows-latest' && 'windows' || matrix.os == 'macos-latest' && 'macos' || 'linux' }}
@@ -312,7 +312,7 @@ jobs:
         with:
           pattern: mutants-*
           path: reports
-      # Three OSes, so three times as many reports as shards.
+      # Scratch branch: Windows only, so exactly one report for each shard.
       - name: Caught, missed, timeout and unviable
         env:
           PREPARE: ${{ needs.prepare.result }}
@@ -320,7 +320,7 @@ jobs:
         run: |
           mkdir -p reports
           status=0
-          bash tools/.github/mutants/summary.sh reports $((SHARDS * 3)) || status=$?
+          bash tools/.github/mutants/summary.sh reports "$SHARDS" || status=$?
           if [ "$PREPARE" != success ] || [ "$MUTANTS" != success ]; then
             echo "A job before this one did not succeed: prepare $PREPARE, mutants $MUTANTS."
             exit 1

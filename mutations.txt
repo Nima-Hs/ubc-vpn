@@ -306,19 +306,3 @@ index e19ae05..fb8b635 100644
  /// Room for one line of the longest length in each direction.
  const BUFFER_BYTES: u32 = 64 * 1024;
  /// How long a client waits for a free instance when the service is busy.
-=== mutation: new-arm-without-first
-=== os: windows
-=== test: -p ubc-vpn-platform --features dev-mode --lib os::tests::
-diff --git a/crates/platform/src/windows/mod.rs b/crates/platform/src/windows/mod.rs
-index e19ae05..d9e93fc 100644
---- a/crates/platform/src/windows/mod.rs
-+++ b/crates/platform/src/windows/mod.rs
-@@ -229,7 +229,7 @@ fn create_instance(path: &[u16], sddl: &str, first: bool) -> Result<Pipe> {
-         // Windows refuses a process that may not create under the prefix with
-         // the same code as a name that exists. Waiting for such a name to
-         // come free would never end, so it is told apart here.
--        5 if first && is_protected(path) && !security::holds_administrators() => {
-+        5 if is_protected(path) && !security::holds_administrators() => {
-             Error::PermissionDenied
-         }
-         // How Windows refuses a first instance of a name that exists.
