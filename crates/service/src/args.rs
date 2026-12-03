@@ -110,10 +110,9 @@ pub fn environment_role(run: Run) -> Role {
 }
 
 /// The limits for this run. The installed service waits for its channel's
-/// name while another program holds it, so that no local user can keep it
-/// down by taking the name during an update or a restart. Dev mode does not
-/// wait: it runs as the developer, and a second copy started by mistake is
-/// told at once.
+/// name while another program holds it, as an administrator's could during an
+/// update or a restart. Dev mode does not wait: it runs as the developer, and
+/// a second copy started by mistake is told at once.
 pub fn timeouts(run: Run) -> crate::Timeouts {
     match run {
         Run::Installed => crate::Timeouts::default(),
