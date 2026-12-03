@@ -214,7 +214,7 @@ pnpm check:package:linux   # fuses, licence files, the packages' scripts, depend
 
 ## Workflow
 
-Branch from `main`, commit using Conventional Commits, and open a pull request whose title follows the same format. The full conventions are in [workflow](.claude/rules/workflow.md), [dependencies](.claude/rules/dependencies.md) and [security](.claude/rules/security.md).
+Branch from `main`, commit using Conventional Commits, and open a pull request whose title follows the same format. The full conventions are in [workflow](.claude/rules/workflow.md), [dependencies](.claude/rules/dependencies.md) and [security](.claude/rules/security.md). How code is written is in [code style](.claude/rules/code-style.md), to which [Rust](.claude/rules/rust.md), [TypeScript](.claude/rules/typescript.md) and [scripts](.claude/rules/scripts.md) add.
 
 CI runs `cargo fmt`, `cargo clippy` and `cargo test`. For the app it runs the lint, type check, unit tests and end-to-end tests. See `.github/workflows/ci.yml` and `.github/workflows/app.yml` for the exact commands.
 
