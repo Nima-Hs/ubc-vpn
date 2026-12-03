@@ -63,7 +63,9 @@ jobs:
           show('main ruleset', sh('/sbin/pfctl', '-s', 'rules'))
           def load(rules): return sh('/sbin/pfctl', '-a', ANCHOR, '-f', '-', stdin=rules)
           def counted(): return sh('/sbin/pfctl', '-a', ANCHOR, '-v', '-s', 'rules')
-          def send(dev, dest='203.0.113.53', port=53):
+          PEERS = {'utun40': '198.18.9.2', 'utun41': '198.18.9.6'}
+          def send(dev, dest=None, port=53):
+              dest = dest or PEERS[dev]
               u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
               if dev: u.setsockopt(0, IP_BOUND_IF, socket.if_nametoindex(dev))
               try: u.sendto(b'probe', (dest, port)); return 'sent'
@@ -72,12 +74,34 @@ jobs:
           try:
               show('one live name', load(rule(name)), send(name), counted())
               show('group "utun"', load(rule('utun')), send(name), counted())
+              show('another name', load(rule('utun39')), send(name), counted())
               show('a missing name', load(rule('utun199')), counted())
               show('names 0 to 255', load(rule('{ %s }' % ' '.join('utun%d' % n for n in range(256)))), len(counted()[1].splitlines()))
-              show('anchor rules evaluated on the wire (53 then 9):')
-              gw = re.search(r'interface: (\S+)', sh('/sbin/route', '-n', 'get', 'default')[1]).group(1)
-              router = re.search(r'gateway: (\S+)', sh('/sbin/route', '-n', 'get', 'default')[1]).group(1)
-              show(gw, send(gw, router, 53), send(gw, router, 9), counted())
+              route = sh('/sbin/route', '-n', 'get', 'default')[1]
+              gw, router = (re.search(k + r': (\S+)', route).group(1) for k in ('interface', 'gateway'))
+              for how in ('return', 'drop'):
+                  show('LOAD', how, load(rule(name).replace('block return', 'block ' + how))[0])
+                  f = open('/tmp/wire.txt', 'w')
+                  p = subprocess.Popen(['/usr/sbin/tcpdump', '-i', gw, '-n', '-l', '-A', 'udp and host ' + router], stdout=f, stderr=subprocess.DEVNULL)
+                  time.sleep(2)
+                  def mark(port, text):
+                      u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.setsockopt(0, IP_BOUND_IF, socket.if_nametoindex(gw))
+                      u.connect((router, port)); out = []
+                      for _ in range(2):
+                          try: u.send(text.encode()); out.append('sent')
+                          except OSError as e: out.append(str(e))
+                          time.sleep(0.3)
+                      return out
+                  show(how, '53', mark(53, 'MARK53X'), '853', mark(853, 'MARK853X'), '9', mark(9, 'MARK9X'))
+                  t = socket.socket(); t.settimeout(5)
+                  began = time.time()
+                  try: t.connect((router, 53)); tcp = 'connected'
+                  except OSError as e: tcp = str(e)
+                  show(how, 'tcp 53:', tcp, round(time.time() - began, 2))
+                  time.sleep(1); p.terminate(); p.wait(); f.close()
+                  text = open('/tmp/wire.txt').read()
+                  show(how, 'ON THE WIRE', {m: m in text for m in ('MARK53X', 'MARK853X', 'MARK9X')})
+              show(counted())
               # A unit that goes, and is taken again by another socket.
               load(rule(name)); s.close(); time.sleep(1)
               show('gone; rules:', counted())
