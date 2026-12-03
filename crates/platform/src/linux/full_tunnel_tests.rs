@@ -6,7 +6,8 @@
 //! run as the routing tests do (see `routes_tests.rs`).
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
+use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -18,7 +19,7 @@ use super::netlink::{
     Route, Rule,
 };
 use super::routes::{LinuxRoutes, is_ours};
-use super::routes_tests::{Outsider, Tun, as_root_in, ip_ok};
+use super::routes_tests::{Outsider, Tun, as_root_in, ip_ok, say};
 use crate::suite::{self, Foreign};
 use crate::{Error, Ipv6Block, LINUX_ROUTE_PROTOCOL, Mode, Platform, Routes, Verified};
 
@@ -119,7 +120,8 @@ fn passes_the_shared_full_tunnel_check() {
 }
 
 /// Whether a packet to `dest` comes out of `tun` within a moment.
-fn arrives(tun: &Tun, dest: Ipv6Addr) -> bool {
+fn arrives(tun: &Tun, dest: impl Into<IpAddr>) -> bool {
+    let dest = dest.into();
     let until = Instant::now() + Duration::from_secs(1);
     loop {
         let left = until.saturating_duration_since(Instant::now());
@@ -130,7 +132,12 @@ fn arrives(tun: &Tun, dest: Ipv6Addr) -> bool {
         }
         let mut packet = [0u8; 2048];
         let read = rustix::io::read(&tun.fd, &mut packet[..]).expect("read");
-        if read >= 40 && packet[0] >> 4 == 6 && packet[24..40] == dest.octets() {
+        let to = match (packet[0] >> 4, dest) {
+            (4, IpAddr::V4(v4)) if read >= 20 => packet[16..20] == v4.octets(),
+            (6, IpAddr::V6(v6)) if read >= 40 => packet[24..40] == v6.octets(),
+            _ => false,
+        };
+        if to {
             return true;
         }
     }
@@ -199,6 +206,98 @@ fn ipv6_fails_at_once_on_a_machine_that_has_it() {
         send(far).expect("IPv6 after full mode");
         assert!(arrives(&wire, far), "IPv6 did not come back");
         assert_eq!(uses(far, &tun.name), Verified::No);
+    });
+}
+
+/// How a program ties its packets to an interface.
+#[derive(Debug, Clone, Copy)]
+enum Tied {
+    /// Not at all.
+    No,
+    /// `SO_BINDTODEVICE`.
+    Device,
+    /// `IP_UNICAST_IF` or `IPV6_UNICAST_IF`.
+    Unicast,
+    /// By the source address, which is the interface's.
+    Address,
+}
+
+/// A socket tied to the wire.
+fn tied_to_wire(how: Tied, v6: bool) -> UdpSocket {
+    let any = if v6 { "[::]:0" } else { "0.0.0.0:0" };
+    let own = if v6 {
+        SocketAddr::new(WIRE_V6.into(), 0)
+    } else {
+        SocketAddr::from(([203, 0, 113, 2], 0))
+    };
+    let socket = match how {
+        Tied::Address => UdpSocket::bind(own),
+        _ => UdpSocket::bind(any),
+    };
+    let socket = socket.expect("a socket");
+    let links = netlink::links().expect("the links");
+    let wire = links.iter().find(|link| link.name == WIRE);
+    let index = wire.expect("the wire").index.to_be_bytes();
+    let (level, option, value) = match (how, v6) {
+        (Tied::No | Tied::Address, _) => return socket,
+        (Tied::Device, _) => (libc::SOL_SOCKET, libc::SO_BINDTODEVICE, WIRE.as_bytes()),
+        (Tied::Unicast, false) => (libc::IPPROTO_IP, libc::IP_UNICAST_IF, &index[..]),
+        (Tied::Unicast, true) => (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_IF, &index[..]),
+    };
+    let len = libc::socklen_t::try_from(value.len()).expect("short");
+    // SAFETY: `value` is live and of the length given, and the descriptor is
+    // open.
+    let status = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            level,
+            option,
+            value.as_ptr().cast(),
+            len,
+        )
+    };
+    assert_eq!(status, 0, "{how:?}: {}", io::Error::last_os_error());
+    socket
+}
+
+// A measurement, not a rule: where the packets of a program that ties itself
+// to the physical network go in full mode, said in the log. Only an untied
+// program's are checked.
+#[test]
+fn where_a_tied_programs_packets_go_is_measured() {
+    let test = "where_a_tied_programs_packets_go_is_measured";
+    as_root("full tunnel tied", test, || {
+        let wire = namespace();
+        give_ipv6();
+        let tun = tunnel("uvt-tied0", 8);
+        let far: [IpAddr; 2] = [
+            IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9)),
+            v6("2001:db8:ffff::9").into(),
+        ];
+        let measure = |how: Tied, dest: IpAddr| {
+            let sent = tied_to_wire(how, dest.is_ipv6()).send_to(b"probe", (dest, 9));
+            let [wire, tunnel] = [&wire, &tun].map(|device| arrives(device, dest));
+            let error = sent.err().and_then(|error| error.raw_os_error());
+            (wire, tunnel, error)
+        };
+        for dest in far {
+            let found = measure(Tied::No, dest);
+            assert_eq!(found, (true, false, None), "{dest} before full mode");
+        }
+        LinuxRoutes.add_full_tunnel(&tun.name).expect("full mode");
+        for how in [Tied::No, Tied::Device, Tied::Unicast, Tied::Address] {
+            for dest in far {
+                let (by_wire, by_tunnel, error) = measure(how, dest);
+                say(&format!(
+                    "MEASURED TIED {how:?} {dest}: wire {by_wire}, tunnel {by_tunnel}, error {error:?}"
+                ));
+                if matches!(how, Tied::No) {
+                    assert!(!by_wire, "{dest}: an untied program's packet left");
+                    assert_eq!(by_tunnel, dest.is_ipv4(), "{dest}");
+                }
+            }
+        }
+        LinuxRoutes.remove_full_tunnel(&tun.name).expect("remove");
     });
 }
 
