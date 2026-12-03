@@ -132,8 +132,7 @@
   #
   # On an update the data folder stays: the earlier version's uninstaller
   # kept it, with the owner in state.json, and a failed update must not
-  # lose that. Anyone could make an update fail (by holding the service's
-  # pipe name while it starts, say), so deleting it would let them reset
+  # lose that: deleting it would let whoever can make an update fail reset
   # the owner. Only a failed first install removes it.
   ${if} ${FileExists} "${UBC_VPN_SERVICE_PROGRAM}"
     ${if} ${isUpdated}
