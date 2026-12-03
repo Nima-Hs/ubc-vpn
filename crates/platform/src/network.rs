@@ -7,9 +7,7 @@ use std::sync::mpsc::Receiver;
 
 use ubc_vpn_core::routes::{Ipv4Net, LocalNetworks};
 
-#[cfg(doc)]
-use crate::Error;
-use crate::{Result, Verified};
+use crate::{Error, Result, Verified};
 
 /// The network the machine uses without the tunnel: an interface and the next
 /// hop on it, with the machine's own addresses and the networks it is
@@ -468,6 +466,19 @@ pub struct SplitDns {
     pub domains: Vec<String>,
 }
 
+/// The ports full mode lets no program reach a resolver on, except through
+/// the tunnel: plain DNS, and DNS over TLS or QUIC.
+pub const DNS_PORTS: [u16; 2] = [53, 853];
+
+/// What [`Dns::block_dns`] could do here: see [`Dns::dns_block_possible`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DnsBlock {
+    /// It can be installed, and covers every resolver this computer asks.
+    Possible,
+    /// A resolver outside the tunnel is on a port it would not cover.
+    OtherPort,
+}
+
 /// Split DNS. There is at most one tunnel, so at most one setting.
 ///
 /// The setting lives in the OS's own resolver, as a rule the product can
@@ -597,6 +608,75 @@ pub trait Dns: Send + Sync {
     ///   and matches every name, as the catch-all does (see
     ///   [`Dns::set_catch_all_dns`]).
     fn foreign_catch_all(&self) -> Result<bool>;
+
+    /// Whether [`Dns::block_dns`] would hold here. Read-only, for the
+    /// service to refuse full mode before it changes anything. Fails with
+    /// [`Error::Unsupported`] where the OS cannot block; that is what an OS
+    /// without a block answers.
+    fn dns_block_possible(&self) -> Result<DnsBlock> {
+        Err(Error::Unsupported)
+    }
+
+    /// Full mode: rejects TCP and UDP to [`DNS_PORTS`], over IPv4 and IPv6,
+    /// from any program on this computer, unless it leaves by the interface
+    /// named `tunnel`, the loopback one, or another software layer-3 tunnel
+    /// that only an administrator can make, such as another VPN's, by a type
+    /// the OS sets and never by a name a program chose. An interface of any
+    /// other or unknown type is blocked, and so are the OS's own IPsec
+    /// tunnels (`xfrm` and policies on Linux, `ipsec` on macOS, the built-in
+    /// VPN on Windows). Only the interface and the port decide: no program,
+    /// user, or address is let through.
+    ///
+    /// Linux judges the type of each packet's interface. macOS can only name
+    /// the tunnels there are, so one made later is blocked until
+    /// [`Dns::refresh_dns_block`]. Connections
+    /// already open are rejected as well.
+    ///
+    /// It is in effect when this returns, whole or not at all. Called again
+    /// it replaces the block, with no moment without one. It stays until
+    /// [`Dns::unblock_dns`] or the process ends, and no failed call removes
+    /// it. Somebody else's rules under the product's name fail with
+    /// [`Error::AlreadyExists`] and stay.
+    fn block_dns(&self, _tunnel: &str) -> Result<()> {
+        Err(Error::Unsupported)
+    }
+
+    /// Reads again which other tunnels are let through, and replaces the
+    /// block in one step, with no moment without one. The service calls it
+    /// at connect, on a change of mode or routes, at network events and at
+    /// its regular check, while the block is installed. What cannot be read
+    /// is let through no longer. On an error the block stays, and the
+    /// service closes the connection. Nothing to do where the filter judges
+    /// the interface's type itself, which is the default.
+    fn refresh_dns_block(&self, _tunnel: &str) -> Result<()> {
+        Ok(())
+    }
+
+    /// Removes the product's block, and nothing else. Succeeds when there is
+    /// none, so teardown and start-up call it unconditionally. Where the OS
+    /// keeps a block after its process, it also removes one an earlier run
+    /// left.
+    fn unblock_dns(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Whether the block, read back from the OS, is in effect and is exactly
+    /// the product's, for the interface named `tunnel`, which must exist. It
+    /// never answers [`Verified::Unobservable`].
+    fn dns_block_matches(&self, _tunnel: &str) -> Verified {
+        Verified::Unknown
+    }
+
+    /// Sends names under the domains `physical`'s network announced to the
+    /// tunnel's resolvers too, where the OS would otherwise ask only the
+    /// network's, which the block rejects. A convenience, not a protection:
+    /// call it after the catch-all and under the block. A domain it cannot
+    /// take stays blocked. Setting or clearing the split DNS or the
+    /// catch-all drops it. Nothing to do on an OS whose catch-all takes
+    /// those names.
+    fn claim_announced(&self, _physical: &PhysicalNetwork) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Something the OS reported about the machine's network.

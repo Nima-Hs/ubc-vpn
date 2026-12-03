@@ -292,6 +292,89 @@ fn passes_the_shared_full_tunnel_check_and_ends_clean() {
 }
 
 #[test]
+fn passes_the_shared_dns_block_check_and_ends_clean() {
+    let second = "fake-vpn1";
+    let interfaces = [TUNNEL, second, super::PHYSICAL_INTERFACE, super::LO];
+    let started = || {
+        let fake = Fake::new();
+        fake.add_software_tunnel(TUNNEL);
+        fake.add_software_tunnel(second);
+        fake
+    };
+    let fake = started();
+    let theirs = |present| fake.set_foreign_block(present);
+    let leaves = |probe: suite::Probe<'_>| fake.leaves(probe.interface, probe.port);
+    suite::check_dns_block(&fake, interfaces, &leaves, &theirs);
+    assert_eq!(fake.applied(), Applied::default());
+
+    // Each of these must not pass: a capture that sees nothing, a block that
+    // blocks nothing, one port, one family or one protocol, one that blocks
+    // another VPN's tunnel, and one that blocks more than DNS.
+    type Wrong = fn(&Fake, suite::Probe<'_>) -> bool;
+    let wrong: [Wrong; 7] = [
+        |_, _| false,
+        |_, _| true,
+        |fake, p| p.port == 853 || fake.leaves(p.interface, p.port),
+        |fake, p| p.v6 || fake.leaves(p.interface, p.port),
+        |fake, p| p.tcp || fake.leaves(p.interface, p.port),
+        |fake, p| {
+            let blocked = fake.applied().dns_block.is_some();
+            !(blocked && p.interface == "fake-vpn1") && fake.leaves(p.interface, p.port)
+        },
+        |fake, p| {
+            let blocked = fake.applied().dns_block.is_some();
+            !(blocked && p.port == 443) && fake.leaves(p.interface, p.port)
+        },
+    ];
+    for (n, wrong) in wrong.into_iter().enumerate() {
+        let outcome = std::panic::catch_unwind(|| {
+            let fake = started();
+            let theirs = |present| fake.set_foreign_block(present);
+            let leaves = |probe: suite::Probe<'_>| wrong(&fake, probe);
+            suite::check_dns_block(&fake, interfaces, &leaves, &theirs);
+        });
+        assert!(outcome.is_err(), "wrong {n} passed");
+    }
+}
+
+// The fake's block is whole or not there, and its check is read from what is
+// in effect: a failure changes nothing, and what cannot be told is unknown.
+#[test]
+fn a_dns_block_that_fails_changes_nothing() {
+    let fake = Fake::new();
+    let failed = Error::Failed("told to".to_string());
+    fake.set_failure(Op::BlockDns, Some(failed.clone()));
+    assert_eq!(fake.block_dns(TUNNEL), Err(failed.clone()));
+    assert_eq!(fake.applied().dns_block, None);
+    assert!(fake.leaves(super::PHYSICAL_INTERFACE, 53));
+    fake.set_failure(Op::BlockDns, None);
+    assert_eq!(fake.refresh_dns_block(TUNNEL), Err(Error::InvalidInput));
+    fake.block_dns(TUNNEL).unwrap();
+    for op in [Op::UnblockDns, Op::RefreshDnsBlock] {
+        fake.set_failure(op, Some(failed.clone()));
+    }
+    assert_eq!(fake.unblock_dns(), Err(failed.clone()));
+    assert_eq!(fake.refresh_dns_block(TUNNEL), Err(failed.clone()));
+    assert!(
+        !fake.leaves(super::PHYSICAL_INTERFACE, 53),
+        "the block went"
+    );
+    assert_eq!(fake.dns_block_matches(TUNNEL), Verified::Yes);
+    fake.set_failure(Op::VerifyDnsBlock, Some(failed));
+    assert_eq!(fake.dns_block_matches(TUNNEL), Verified::Unknown);
+
+    assert_eq!(fake.dns_block_possible(), Ok(crate::DnsBlock::Possible));
+    fake.set_other_port(true);
+    assert_eq!(fake.dns_block_possible(), Ok(crate::DnsBlock::OtherPort));
+    // Claiming needs the catch-all.
+    let physical = fake.capture_physical(GATEWAY).unwrap();
+    assert_eq!(fake.claim_announced(&physical), Err(Error::InvalidInput));
+    fake.set_catch_all_dns(&[Ipv4Addr::new(192, 0, 2, 53)])
+        .unwrap();
+    assert_eq!(fake.claim_announced(&physical), Ok(()));
+}
+
+#[test]
 fn passes_the_shared_catch_all_dns_check_and_ends_clean() {
     let fake = Fake::new();
     let theirs = |present| fake.set_foreign_catch_all(present);

@@ -389,6 +389,36 @@ impl Dns for Faulty {
         self.reached(Op::ForeignCatchAll);
         self.fake.foreign_catch_all()
     }
+
+    fn dns_block_possible(&self) -> Result<ubc_vpn_platform::DnsBlock> {
+        self.reached(Op::DnsBlockPossible);
+        self.fake.dns_block_possible()
+    }
+
+    fn block_dns(&self, tunnel: &str) -> Result<()> {
+        self.reached(Op::BlockDns);
+        self.fake.block_dns(tunnel)
+    }
+
+    fn refresh_dns_block(&self, tunnel: &str) -> Result<()> {
+        self.reached(Op::RefreshDnsBlock);
+        self.fake.refresh_dns_block(tunnel)
+    }
+
+    fn unblock_dns(&self) -> Result<()> {
+        self.reached(Op::UnblockDns);
+        self.fake.unblock_dns()
+    }
+
+    fn dns_block_matches(&self, tunnel: &str) -> Verified {
+        self.reached(Op::VerifyDnsBlock);
+        self.fake.dns_block_matches(tunnel)
+    }
+
+    fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
+        self.reached(Op::ClaimAnnounced);
+        self.fake.claim_announced(physical)
+    }
 }
 
 /// A subscription's stopping end: dropping it ends the subscription, as on a

@@ -23,8 +23,8 @@ use ubc_vpn_core::routes::Ipv4Net;
 
 use crate::on_link::{AddressRow, DadState};
 use crate::{
-    Connection, Error, Ipv6Block, NetworkEvent, Paths, PhysicalNetwork, Platform, Result, SplitDns,
-    UserId, Verified, lock,
+    Connection, DNS_PORTS, Error, Ipv6Block, NetworkEvent, Paths, PhysicalNetwork, Platform,
+    Result, SplitDns, UserId, Verified, lock,
 };
 #[cfg(doc)]
 use crate::{Dns, Listener, NetworkEvents, Routes, Subscription, Transport};
@@ -78,6 +78,18 @@ pub enum Op {
     VerifyCatchAllDns,
     /// [`Dns::foreign_catch_all`].
     ForeignCatchAll,
+    /// [`Dns::dns_block_possible`].
+    DnsBlockPossible,
+    /// [`Dns::block_dns`].
+    BlockDns,
+    /// [`Dns::refresh_dns_block`].
+    RefreshDnsBlock,
+    /// [`Dns::unblock_dns`].
+    UnblockDns,
+    /// [`Dns::dns_block_matches`].
+    VerifyDnsBlock,
+    /// [`Dns::claim_announced`].
+    ClaimAnnounced,
     /// [`NetworkEvents::subscribe`]. Not recorded.
     Subscribe,
     /// [`Transport::listen`]. Not recorded.
@@ -104,6 +116,8 @@ pub struct Applied {
     pub full_tunnel: Option<FullTunnel>,
     /// The resolvers every name goes to, when this product set a catch-all.
     pub catch_all_dns: Option<Vec<Ipv4Addr>>,
+    /// The tunnel DNS is let through, when the product blocks it elsewhere.
+    pub dns_block: Option<String>,
 }
 
 /// Full mode's halves as [`Routes::add_full_tunnel`] left them.
@@ -127,6 +141,10 @@ pub type Configured = (String, Ipv4Addr, u16);
 /// that address is on, and the resolver every name uses until split DNS says
 /// otherwise.
 pub const OWN_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 10);
+
+/// The fake's loopback interface, which full mode's DNS block lets through.
+pub const LO: &str = "fake-lo0";
+
 const ROUTER: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 1);
 
 struct State {
@@ -165,6 +183,12 @@ struct State {
     physical_ipv6: bool,
     /// Whether a rule that is not the product's takes every name.
     foreign_catch_all: bool,
+    /// Whether a resolver outside the tunnel is on a port of its own.
+    other_port: bool,
+    /// Other VPNs' software tunnels, which the block lets through.
+    software_tunnels: HashSet<String>,
+    /// Whether somebody else holds the block's name.
+    foreign_block: bool,
     /// Networks the machine is on through an adapter other than the
     /// physical one, such as a virtual machine program's host-only network,
     /// with that adapter's name.
@@ -217,6 +241,9 @@ impl Default for State {
             tunnel_ipv6: true,
             physical_ipv6: true,
             foreign_catch_all: false,
+            other_port: false,
+            software_tunnels: HashSet::new(),
+            foreign_block: false,
             adapters: Vec::new(),
             lost: HashSet::new(),
             reports_ipv6: true,
@@ -520,6 +547,34 @@ impl Fake {
     /// another VPN's, or takes it away.
     pub fn set_foreign_catch_all(&self, present: bool) {
         self.state().foreign_catch_all = present;
+    }
+
+    /// Plays a resolver outside the tunnel on a port of its own, or not.
+    pub fn set_other_port(&self, present: bool) {
+        self.state().other_port = present;
+    }
+
+    /// Plays rules that are not the product's under the block's name.
+    pub fn set_foreign_block(&self, present: bool) {
+        self.state().foreign_block = present;
+    }
+
+    /// Plays another VPN's software tunnel, named `name`.
+    pub fn add_software_tunnel(&self, name: &str) {
+        self.state().software_tunnels.insert(name.to_string());
+    }
+
+    /// Whether a packet to `port` would leave by the interface named
+    /// `interface` now, TCP or UDP, IPv4 or IPv6 alike.
+    pub fn leaves(&self, interface: &str, port: u16) -> bool {
+        let state = self.state();
+        match &state.applied.dns_block {
+            Some(tunnel) if DNS_PORTS.contains(&port) => {
+                let software = state.software_tunnels.contains(interface);
+                interface == tunnel || interface == LO || software
+            }
+            _ => true,
+        }
     }
 
     /// The resolvers a lookup of `name` would go to now: the split DNS

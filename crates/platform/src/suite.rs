@@ -526,6 +526,106 @@ pub fn check_catch_all_dns(
     assert_eq!(other, usual, "other names did not go back");
 }
 
+/// One packet to a DNS port or another, for [`check_dns_block`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Probe<'a> {
+    /// The interface it would leave by.
+    pub interface: &'a str,
+    /// IPv6, or IPv4.
+    pub v6: bool,
+    /// TCP, or UDP.
+    pub tcp: bool,
+    /// The port it is for.
+    pub port: u16,
+}
+
+/// Checks full mode's DNS block. `tunnel` and `second` name two software
+/// tunnels, as the product's and another VPN's; `network` an interface that
+/// is neither that nor the loopback one, as a network card is; `loopback`
+/// the loopback one. `leaves` sends a packet and says whether it was seen to
+/// leave; `theirs` puts somebody else's rules under the product's name, or
+/// takes them away. Leaves nothing behind when it passes. That open
+/// connections are rejected, and what happens to a tunnel made later, is
+/// each OS's own test.
+pub fn check_dns_block(
+    dns: &dyn Dns,
+    [tunnel, second, network, loopback]: [&str; 4],
+    leaves: &dyn Fn(Probe<'_>) -> bool,
+    theirs: &dyn Fn(bool),
+) {
+    let (yes, no) = (Verified::Yes, Verified::No);
+    let each = |interface: &str, ports: &[u16], wanted: bool, when: &str| {
+        for port in ports.iter().copied() {
+            for (v6, tcp) in [(false, false), (false, true), (true, false), (true, true)] {
+                let probe = Probe {
+                    interface,
+                    v6,
+                    tcp,
+                    port,
+                };
+                assert_eq!(leaves(probe), wanted, "{when}: {probe:?}");
+            }
+        }
+    };
+    let dns_ports = &crate::DNS_PORTS;
+    let passing = |when: &str| {
+        for interface in [tunnel, second, loopback] {
+            each(interface, dns_ports, true, when);
+        }
+    };
+    // The control: without a block everything is seen to leave, so what is
+    // not seen later was blocked.
+    let all_leave = |when: &str| {
+        passing(when);
+        each(network, dns_ports, true, when);
+    };
+    let blocked = |when: &str| {
+        passing(when);
+        each(network, dns_ports, false, when);
+        each(network, &[52, 54, 443, 852, 854], true, when);
+    };
+
+    dns.unblock_dns().expect("unblock with nothing blocked");
+    assert_eq!(dns.dns_block_possible(), Ok(crate::DnsBlock::Possible));
+    assert_eq!(dns.dns_block_matches(tunnel), no);
+    all_leave("before");
+
+    dns.block_dns(tunnel).expect("block");
+    assert_eq!(dns.dns_block_matches(tunnel), yes);
+    assert_eq!(dns.dns_block_matches(second), no, "another tunnel");
+    blocked("blocked");
+    dns.block_dns(tunnel).expect("block again");
+    assert_eq!(dns.dns_block_matches(tunnel), yes);
+    blocked("blocked again");
+    dns.refresh_dns_block(tunnel).expect("refresh");
+    assert_eq!(dns.dns_block_matches(tunnel), yes, "refreshed");
+    blocked("refreshed");
+
+    dns.block_dns(second).expect("block for another tunnel");
+    assert_eq!(dns.dns_block_matches(tunnel), no, "the one before");
+    assert_eq!(dns.dns_block_matches(second), yes);
+    blocked("for another tunnel");
+
+    dns.unblock_dns().expect("unblock");
+    dns.unblock_dns().expect("unblock twice");
+    assert_eq!(dns.dns_block_matches(second), no, "unblocked");
+    all_leave("unblocked");
+
+    theirs(true);
+    let refused = dns.block_dns(tunnel);
+    let matches = dns.dns_block_matches(tunnel);
+    let removed = dns.unblock_dns();
+    let still = dns.block_dns(tunnel);
+    theirs(false);
+    assert_eq!(refused, Err(Error::AlreadyExists), "over theirs");
+    assert_eq!(matches, no, "theirs counted as ours");
+    assert_eq!(removed, Ok(()));
+    assert_eq!(still, Err(Error::AlreadyExists), "theirs was removed");
+    dns.block_dns(tunnel).expect("block once theirs is gone");
+    dns.unblock_dns().expect("unblock at the end");
+    all_leave("at the end");
+}
+
 /// The address the full-mode checks expect the halves to carry.
 fn ip(text: &str) -> IpAddr {
     text.parse().expect("an address")
