@@ -28,7 +28,7 @@ use super::netlink::{
     IFA_F_TENTATIVE, Link, RT_SCOPE_LINK, RT_SCOPE_UNIVERSE, RT_TABLE_MAIN, RTN_UNICAST,
     RTNH_F_DEAD, RTNH_F_LINKDOWN, Route,
 };
-use crate::network::known_servers;
+use crate::network::{Zoned, known_servers};
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::unsupported::Native;
 use crate::{
@@ -318,15 +318,15 @@ pub(super) fn verdict(lookup: io::Result<Route>, wanted: u32, links: &[Link]) ->
     }
 }
 
-/// Every address the machine has, of both families.
-fn own_addresses() -> Result<Vec<IpAddr>> {
+/// Every address the machine has, of both families, with its interface.
+fn own_addresses() -> Result<Vec<Zoned>> {
     let mut rows = netlink::addresses(AF_INET).map_err(os)?;
     match netlink::addresses(AF_INET6) {
         Ok(v6) => rows.extend(v6),
         Err(error) if no_ipv6(&error) => {}
         Err(error) => return Err(os(error)),
     }
-    Ok(rows.iter().map(|row| row.local).collect())
+    Ok(rows.iter().map(|row| (row.local, row.index)).collect())
 }
 
 impl Routes for LinuxRoutes {
@@ -365,9 +365,11 @@ impl Routes for LinuxRoutes {
     }
 
     fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
+        let links = links().ok()?;
+        let index = |name: &str| Some(links.iter().find(|link| link.name == name)?.index);
         known_servers(
-            resolv_conf::servers(SYSTEM),
-            resolv_conf::servers(RESOLVED),
+            resolv_conf::servers(SYSTEM, &index),
+            resolv_conf::servers(RESOLVED, &index),
             own_addresses(),
         )
     }

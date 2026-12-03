@@ -1092,6 +1092,21 @@ fn one_subnet_of_a_local_network_among_others_works_in_both_modes() {
     }
 }
 
+// A change to the tunnel's own address alone is refused with the connection
+// kept: its check could only fail, which would close the connection.
+#[test]
+fn a_change_to_the_tunnels_own_address_is_refused() {
+    let rig = rig();
+    let mut alice = rig.owner();
+    connected(&mut alice);
+    let change = RequestBody::UpdateRoutes(RouteSet {
+        subnets: vec!["10.255.0.2/32".parse().unwrap()],
+        dns_domains: vec![],
+    });
+    assert_eq!(alice.ask(change), Err(ErrorCode::RouteRefused));
+    assert!(!rig.is_clean(), "the connection was closed");
+}
+
 // Security rule: a change of routes is judged by the DNS servers of now, not
 // those of the connect, which may be hours old: one that would take the new
 // server, or whose servers are not known, is refused, and the connection goes

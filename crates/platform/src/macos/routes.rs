@@ -83,7 +83,7 @@ use ubc_vpn_core::routes::Ipv4Net;
 
 use super::route_socket::{self, Change, Interface, Route};
 use crate::journal::{Boot, Journal, Prefix, Row, Store};
-use crate::network::known_servers;
+use crate::network::{Zoned, known_servers};
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::{
     Error, Ipv6Block, Mode, Paths, PhysicalNetwork, Result, Routes, TUNNEL_MTU, Verified, lock,
@@ -393,6 +393,34 @@ fn quiet_ipv6(device: &Interface) -> Result<()> {
     Ok(())
 }
 
+/// `addr` without the interface's number the kernel keeps inside a link-local
+/// address, in its second 16 bits.
+pub(super) fn unzoned(addr: Ipv6Addr) -> Ipv6Addr {
+    let mut segments = addr.segments();
+    if addr.is_unicast_link_local() {
+        segments[1] = 0;
+    }
+    Ipv6Addr::from(segments)
+}
+
+/// [`Routes::dns_servers`] from the files at `paths`, on this machine.
+pub(super) fn servers_listed_in(paths: &[&str]) -> Option<Vec<Ipv4Addr>> {
+    let interfaces = route_socket::interfaces().ok()?;
+    let index = |name: &str| {
+        let found = interfaces.iter().find(|i| i.name == name)?;
+        Some(u32::from(found.index))
+    };
+    let mut own: Vec<Zoned> = Vec::new();
+    for interface in &interfaces {
+        let zone = u32::from(interface.index);
+        own.extend(interface.v4.iter().map(|a| (IpAddr::V4(a.addr), zone)));
+        let v6 = interface.v6_addresses().into_iter().map(unzoned);
+        own.extend(v6.map(|addr| (IpAddr::V6(addr), zone)));
+    }
+    let listed = resolv_conf::servers(paths, &index);
+    known_servers(listed, Ok(Vec::new()), Ok(own))
+}
+
 impl Routes for MacRoutes {
     fn capture_physical(&self, gateway: Ipv4Addr) -> Result<PhysicalNetwork> {
         let (table, interfaces) = read()?;
@@ -429,17 +457,7 @@ impl Routes for MacRoutes {
     }
 
     fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
-        let own = route_socket::interfaces().map(|interfaces| {
-            let v4 = interfaces.iter().flat_map(|i| &i.v4);
-            let v6 = interfaces.iter().flat_map(Interface::v6_addresses);
-            let v4 = v4.map(|address| IpAddr::V4(address.addr));
-            v4.chain(v6.map(IpAddr::V6)).collect()
-        });
-        known_servers(
-            resolv_conf::servers(&["/etc/resolv.conf"]),
-            Ok(Vec::new()),
-            own,
-        )
+        servers_listed_in(&["/etc/resolv.conf"])
     }
 
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {

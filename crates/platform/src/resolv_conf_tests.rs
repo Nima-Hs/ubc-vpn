@@ -3,8 +3,23 @@ use std::net::Ipv4Addr;
 use super::*;
 use crate::network::known_servers;
 
-fn ips(list: &[&str]) -> Vec<IpAddr> {
-    list.iter().map(|text| text.parse().unwrap()).collect()
+/// Addresses, each with its interface's number after a `%`.
+fn ips(list: &[&str]) -> Vec<Zoned> {
+    let zoned = list
+        .iter()
+        .map(|text| text.split_once('%').unwrap_or((*text, "0")));
+    zoned
+        .map(|(addr, zone)| (addr.parse().unwrap(), zone.parse().unwrap()))
+        .collect()
+}
+
+/// The interfaces of a made-up machine.
+fn index(name: &str) -> Option<u32> {
+    match name {
+        "lo0" => Some(1),
+        "en0" => Some(4),
+        _ => None,
+    }
 }
 
 #[test]
@@ -14,10 +29,21 @@ fn every_server_is_listed_and_nothing_else() {
         nameserver 10.8.8.8\n\
         \tnameserver\t192.0.2.53 # the second\r\n\
         nameserver fe80::1%en0\n\
+        nameserver fe80::2%7\n\
+        nameserver fe80::3%gone9\n\
+        nameserver fe80::4\n\
         nameserver ::1\n\
         nameservers 192.0.2.2\n";
-    let expected = ips(&["10.8.8.8", "192.0.2.53", "fe80::1", "::1"]);
-    assert_eq!(listed(text), Some(expected));
+    let expected = ips(&[
+        "10.8.8.8",
+        "192.0.2.53",
+        "fe80::1%4",
+        "fe80::2%7",
+        "fe80::3",
+        "fe80::4",
+        "::1",
+    ]);
+    assert_eq!(listed(text, &index), Some(expected));
 }
 
 // Security rule: a server that cannot be read is one that is not known, so
@@ -32,7 +58,7 @@ fn a_list_with_a_server_that_cannot_be_read_is_not_understood() {
         "0x0a080808",
     ] {
         let text = format!("nameserver 192.0.2.53\nnameserver {unclear}\n");
-        assert_eq!(listed(&text), None, "{unclear:?}");
+        assert_eq!(listed(&text, &index), None, "{unclear:?}");
     }
 }
 
@@ -46,15 +72,15 @@ fn the_files_are_joined_and_an_unreadable_one_is_an_error() {
     let (one, two, none) = (path("one"), path("two"), path("none"));
     std::fs::write(&one, "nameserver 10.8.8.8\nnameserver 192.0.2.53\n").unwrap();
     std::fs::write(&two, "nameserver 10.8.8.8\nnameserver 10.8.4.4\n").unwrap();
-    let read = servers(&[&one, &none, &two]);
-    let unreadable = servers(&[&one, dir.to_str().unwrap()]);
+    let read = servers(&[&one, &none, &two], &index);
+    let unreadable = servers(&[&one, dir.to_str().unwrap()], &index);
     // One cut off where reading stops, though what was read is clear, and
     // one that just fits.
     let padded = |len: u64| {
         let mut text = "nameserver 192.0.2.53\n#".to_string();
         text.extend(std::iter::repeat_n('x', len as usize - text.len()));
         std::fs::write(&two, text).unwrap();
-        servers(&[&two])
+        servers(&[&two], &index)
     };
     let (fits, cut) = (padded(MOST), padded(MOST + 1));
     let _ = std::fs::remove_dir_all(&dir);
@@ -106,6 +132,29 @@ fn a_list_that_does_not_say_where_names_go_is_not_known() {
         assert_eq!(known(&[other], &lan), None, "{other}");
         assert_eq!(known(&[other, "10.8.8.8"], &lan), None, "{other}");
     }
+    // A link-local address is this machine's only on its own link: lo0's
+    // `fe80::1` (1) is not a router's on another (4). With no interface for
+    // either, it may be.
+    let own = Ok(ips(&["fe80::1%1", "fe80::9%4", "fe80::8"]));
+    let zoned =
+        |server: &str| known_servers(Ok(ips(&[server, "10.8.8.8"])), Ok(vec![]), own.clone());
+    let router = Some(vec![Ipv4Addr::new(10, 8, 8, 8)]);
+    assert_eq!(zoned("fe80::1%4"), router);
+    assert_eq!(zoned("fe80::9%1"), router);
+    for mine in [
+        "fe80::1%1",
+        "fe80::9%4",
+        "fe80::1",
+        "fe80::9",
+        "fe80::8%4",
+        "fe80::8",
+    ] {
+        assert_eq!(zoned(mine), None, "{mine}");
+    }
+    // Any other address is the machine's whatever the interface.
+    let own = Ok(ips(&["2001:db8::10%4"]));
+    let global = known_servers(Ok(ips(&["2001:db8::10%1"])), Ok(vec![]), own);
+    assert_eq!(global, None);
     assert_eq!(known(&[], &lan), None, "nothing listed means this machine");
     assert_eq!(known(&["2001:db8::53"], &[]), some(&[]));
     assert_eq!(known(&["::ffff:10.8.8.8"], &[]), some(&["10.8.8.8"]));

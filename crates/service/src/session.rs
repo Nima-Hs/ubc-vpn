@@ -36,6 +36,7 @@ use crate::diagnostics::failure;
 use crate::full;
 use crate::hub::Hub;
 use crate::logs::Held;
+use crate::verify::OWN_TUNNEL_ADDRESS;
 use crate::words::{counted, word};
 use crate::{Logs, lock};
 
@@ -495,6 +496,13 @@ impl Session {
         if routes.is_carried_by(&live.tunnel.subnets, &live.tunnel.dns_domains) {
             return Ok(Admitted::Unchanged(live.tunnel.clone()));
         }
+        // Refused here, since its check could only fail, which would close the
+        // connection.
+        let own = |net: &&Ipv4Net| net.prefix_len() == 32 && is_own(&live.tunnel, net.addr());
+        if let Some(own) = routes.subnets.iter().find(own) {
+            let message = format!("Route refused: {own} {OWN_TUNNEL_ADDRESS}. {unchanged}");
+            return refused(ErrorCode::RouteRefused, message);
+        }
         // The DNS servers as they are now: those of the connect may be hours
         // old, and a connection that carried no part of a local network was
         // never looked at since.
@@ -580,6 +588,11 @@ impl Session {
         let stopped = |_| error(ErrorCode::Internal, "The service is shutting down.");
         self.commands.send(command).map_err(stopped)
     }
+}
+
+/// Whether `addr` is the machine's own address in the tunnel.
+fn is_own(tunnel: &TunnelInfo, addr: Ipv4Addr) -> bool {
+    tunnel.address == addr.to_string()
 }
 
 fn busy() -> ErrorInfo {

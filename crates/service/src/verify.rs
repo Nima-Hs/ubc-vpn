@@ -26,6 +26,10 @@ pub(crate) struct Expected<'a> {
     pub(crate) dns_servers: &'a [Ipv4Addr],
 }
 
+/// Why a subnet that is the machine's own address in the tunnel cannot be had.
+pub(crate) const OWN_TUNNEL_ADDRESS: &str =
+    "is this computer's own address in the tunnel, so its route cannot be checked";
+
 impl Expected<'_> {
     /// The gateway's address and the tunnel's own, which routes of their own
     /// decide, one out of the tunnel and one into it.
@@ -87,6 +91,9 @@ pub(crate) fn verify(
             expected.dns_servers,
         );
         let Some(inside) = inside else {
+            if subnet.prefix_len() == 32 && subnet.addr() == expected.address {
+                return Err(format!("{subnet} {OWN_TUNNEL_ADDRESS}."));
+            }
             return Err(format!(
                 "{subnet} cannot be checked: the networks this computer is on and the other \
                  chosen subnets inside it cover all of it."
@@ -626,6 +633,25 @@ mod tests {
                 assert!(probes.iter().all(|(_, probe)| *probe != expected.address));
             }
         }
+    }
+
+    // A chosen subnet that is the tunnel's own address alone has nothing to be
+    // checked with, and the reason says which address it is.
+    #[test]
+    fn a_subnet_that_is_the_tunnels_own_address_says_so() {
+        let host = Ipv4Net::new(ADDRESS, 32).unwrap();
+        let (fake, physical) = connected(&[host]);
+        let expected = Expected {
+            tunnel: TUNNEL,
+            physical: &physical,
+            gateway: GATEWAY,
+            address: ADDRESS,
+            subnets: &[host],
+            dns: None,
+            dns_servers: &[],
+        };
+        let why = verify(&fake, &fake, &expected).unwrap_err();
+        assert_eq!(why, format!("198.18.0.9/32 {OWN_TUNNEL_ADDRESS}."));
     }
 
     // A dropped subnet wider than the local network is asked about outside

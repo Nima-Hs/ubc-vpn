@@ -9,9 +9,9 @@
 //!
 //! - `PhysicalChanged` when what the connection relies on, as Windows
 //!   compares it, changes: the watched interface is gone or replaced, or its
-//!   link stops working (see below for how long); its IPv4 addresses, or the lengths of their
-//!   networks, change;
-//!   or the routers of its IPv4 default routes, in any table, change. A
+//!   link stops working (see below for how long); its IPv4 addresses, or the
+//!   lengths of their networks, change; or the routers of its IPv4 default
+//!   routes, in any table, change. A
 //!   route's metric, and any other route through the interface, do not
 //!   count: the gateway's own route keeps the tunnel working whatever
 //!   somebody else does to them, and a metric is what NetworkManager lowers
