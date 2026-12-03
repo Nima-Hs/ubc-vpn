@@ -1,0 +1,10 @@
+dns block
+dns block resolver
+dns block open
+dns block owner
+dns block crash
+dns block kinds
+dns block other vpn
+dns block unhooked
+dns block disguised
+dns claim

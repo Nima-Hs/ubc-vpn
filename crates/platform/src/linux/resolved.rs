@@ -74,6 +74,19 @@ pub(super) fn is_valid_domain(domain: &str) -> bool {
     domain.len() <= 253 && domain.contains('.') && domain.split('.').all(label_ok) && top_level_ok
 }
 
+/// A domain a network announced that full mode takes as well: plain labels
+/// as in [`is_valid_domain`], underscores allowed, and one label enough.
+pub(super) fn is_claimable(domain: &str) -> bool {
+    let label_ok = |label: &str| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    };
+    domain.len() <= 253 && domain.split('.').all(label_ok)
+}
+
 /// An address a resolver can have: not unspecified, broadcast or multicast.
 pub(super) fn is_valid_resolver(addr: Ipv4Addr) -> bool {
     !addr.is_unspecified() && !addr.is_broadcast() && !addr.is_multicast()
@@ -359,10 +372,19 @@ impl LinkState {
         self.domains.iter().any(|(name, _)| name == ROOT)
     }
 
-    /// The domains beside the catch-all's.
+    /// The domains set with the split DNS: those before the catch-all's.
+    ///
+    /// resolved keeps the order they were set in, and what is claimed is set
+    /// after the catch-all's.
     pub(super) fn names(&self) -> Vec<String> {
         let names = self.domains.iter().map(|(name, _)| name);
-        names.filter(|name| *name != ROOT).cloned().collect()
+        names.take_while(|name| *name != ROOT).cloned().collect()
+    }
+
+    /// Whether domains a network announced are claimed on the link.
+    pub(super) fn has_claim(&self) -> bool {
+        let last = self.domains.last().map(|(name, _)| name.as_str());
+        self.takes_all() && last != Some(ROOT)
     }
 
     /// Whether the link asks exactly these resolvers, for domains for
@@ -432,6 +454,27 @@ fn unclear(what: &str) -> Error {
     Error::Failed(format!("busctl's answer about {what} was not understood"))
 }
 
+/// The user resolved runs as, as the system bus knows it. Root is an error:
+/// full mode's DNS block goes by it, and would then block the service.
+pub(super) fn user() -> Result<u32> {
+    let output = busctl(&[
+        "call",
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetConnectionUnixUser",
+        "s",
+        RESOLVE1,
+    ])?;
+    parse_user(&output).ok_or_else(|| unclear("resolved's user"))
+}
+
+fn parse_user(line: &str) -> Option<u32> {
+    let mut reader = Reader::new(line, "u")?;
+    let user = reader.number()?;
+    reader.end(user).filter(|user| *user != 0)
+}
+
 /// Whether resolved is running on the system bus. `Ok(false)` too when
 /// there is no busctl.
 pub(super) fn running() -> Result<bool> {
@@ -460,7 +503,7 @@ pub(super) fn honoured_mode(mode: &str) -> bool {
 /// Whether split DNS can be honoured: resolved runs, is not masked, and
 /// programs ask it. `Ok(false)` when any of that is clearly not so, an error
 /// when it could not be told.
-pub(super) fn usable() -> Result<bool> {
+pub(in super::super) fn usable() -> Result<bool> {
     if !running()? {
         return Ok(false);
     }
@@ -532,7 +575,7 @@ pub(super) fn link_state(index: u32) -> Result<LinkState> {
 
 /// Every domain resolved holds, and the link it is for: 0 for the system as
 /// a whole, as `resolved.conf` sets.
-fn every_domain() -> Result<Vec<(u32, String)>> {
+pub(super) fn every_domain() -> Result<Vec<(u32, String)>> {
     let output = busctl(&["get-property", RESOLVE1, MANAGER_PATH, MANAGER, "Domains"])?;
     all_domains(&output).ok_or_else(|| unclear("the domains"))
 }
@@ -634,6 +677,25 @@ pub(super) fn set_link(
     }
 }
 
+/// Adds `claimed` to the domains of the link numbered `index`, which has
+/// full mode's catch-all beside `names`.
+pub(super) fn claim(index: u32, names: &[String], claimed: &[String]) -> Result<()> {
+    let args = claim_args(index, names, claimed).ok_or(Error::InvalidInput)?;
+    manage("SetLinkDomains", "ia(sb)", &args)
+}
+
+fn claim_args(index: u32, names: &[String], claimed: &[String]) -> Option<Vec<String>> {
+    if !claimed.iter().all(|name| is_claimable(name)) {
+        return None;
+    }
+    let mut args = domain_args(index, names, true)?;
+    args[1] = (names.len() + 1 + claimed.len()).to_string();
+    for name in claimed {
+        args.extend([name.clone(), "true".to_string()]);
+    }
+    Some(args)
+}
+
 /// Takes back everything set on the link numbered `index` through resolved's
 /// manager.
 pub(super) fn revert_link(index: u32) -> Result<()> {
@@ -709,6 +771,15 @@ mod tests {
         };
         assert!(!state.takes_all() && with_all.takes_all());
         assert_eq!(with_all.names(), state.names());
+        assert!(!with_all.has_claim());
+        // What comes after the catch-all is claimed, and no split domain.
+        let mut claimed = with_all.clone();
+        claimed.domains.push(("lan".to_string(), true));
+        assert!(claimed.has_claim());
+        assert_eq!(claimed.names(), state.names());
+        let mut no_catch_all = state.clone();
+        no_catch_all.domains.push(("lan".to_string(), true));
+        assert!(!no_catch_all.has_claim());
         assert!(state.asks_exactly(&resolver));
         assert!(with_all.asks_exactly(&resolver));
         assert!(with_all.is_exactly(&resolver, &both));
@@ -827,6 +898,46 @@ mod tests {
         );
         let more = format!("{}\ns \"no\"", good.join("\n"));
         assert_eq!(parse_link_state(&more), None, "a line more");
+    }
+
+    #[test]
+    fn resolveds_user_is_a_number_and_not_root() {
+        assert_eq!(parse_user("u 990\n"), Some(990));
+        for line in ["u 0", "u", "u -1", "u 990 1", "s \"990\"", ""] {
+            assert_eq!(parse_user(line), None, "{line}");
+        }
+    }
+
+    // Security rule: what a network announced reaches busctl only as plain
+    // names, after the `--` that ends its options.
+    #[test]
+    fn only_plain_announced_domains_are_claimed() {
+        let names = ["suite.example".to_string()];
+        let claimed = ["lan", "_dns.local", "2.0.192.in-addr.arpa"].map(str::to_string);
+        let args = claim_args(7, &names, &claimed).expect("plain");
+        let expected = [
+            "7",
+            "5",
+            "suite.example",
+            "true",
+            ".",
+            "true",
+            "lan",
+            "true",
+            "_dns.local",
+            "true",
+            "2.0.192.in-addr.arpa",
+            "true",
+        ];
+        assert_eq!(args, expected);
+        for bad in [
+            "", ".", "-h", "a..b", "a b", "A", "a.", "x\"y", "\u{e9}", "a/b",
+        ] {
+            assert!(!is_claimable(bad), "{bad:?}");
+            assert_eq!(claim_args(7, &names, &[bad.to_string()]), None, "{bad:?}");
+        }
+        assert!(!is_claimable(&"a".repeat(64)));
+        assert!(!is_claimable(&"a.".repeat(127)));
     }
 
     #[test]

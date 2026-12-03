@@ -40,11 +40,12 @@ const NLMSG_DONE: u16 = 3;
 const NLMSG_OVERRUN: u16 = 4;
 
 const NLM_F_REQUEST: u16 = 0x1;
-const NLM_F_ACK: u16 = 0x4;
+pub(crate) const NLM_F_ACK: u16 = 0x4;
 const NLM_F_DUMP_INTR: u16 = 0x10;
-const NLM_F_DUMP: u16 = 0x300;
-const NLM_F_EXCL: u16 = 0x200;
-const NLM_F_CREATE: u16 = 0x400;
+pub(crate) const NLM_F_DUMP: u16 = 0x300;
+pub(crate) const NLM_F_EXCL: u16 = 0x200;
+pub(crate) const NLM_F_CREATE: u16 = 0x400;
+pub(crate) const NLM_F_APPEND: u16 = 0x800;
 
 const RTA_DST: u16 = 1;
 const RTA_OIF: u16 = 4;
@@ -78,6 +79,14 @@ const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
 const IFA_FLAGS: u16 = 8;
 
+/// An interface with no link layer at all.
+pub(crate) const ARPHRD_NONE: u16 = 0xfffe;
+/// The kinds of software layer-3 tunnel.
+pub(crate) const SOFTWARE_TUNNELS: [&str; 2] = ["tun", "wireguard"];
+
+/// The interface reaches every machine on its network at once, as Ethernet
+/// does.
+pub(crate) const IFF_BROADCAST: u32 = 0x2;
 /// The interface is up, as its administrator set it.
 pub(crate) const IFF_UP: u32 = 0x1;
 /// The interface is up and its link works (`operstate` up or unknown).
@@ -154,7 +163,7 @@ pub(crate) struct Request {
 }
 
 impl Request {
-    fn new(kind: u16, flags: u16, fixed: &[u8]) -> Self {
+    pub(crate) fn new(kind: u16, flags: u16, fixed: &[u8]) -> Self {
         let mut bytes = vec![0; HEADER];
         bytes[4..6].copy_from_slice(&kind.to_ne_bytes());
         bytes[6..8].copy_from_slice(&(flags | NLM_F_REQUEST).to_ne_bytes());
@@ -168,8 +177,14 @@ impl Request {
         self
     }
 
+    /// With attributes already made.
+    pub(crate) fn with(mut self, attributes: &[u8]) -> Self {
+        self.bytes.extend_from_slice(attributes);
+        self
+    }
+
     /// The bytes as sent, with the length and sequence number filled in.
-    fn finish(mut self, seq: u32) -> io::Result<Vec<u8>> {
+    pub(crate) fn finish(mut self, seq: u32) -> io::Result<Vec<u8>> {
         let len = u32::try_from(self.bytes.len()).map_err(|_| invalid("a request too long"))?;
         self.bytes[0..4].copy_from_slice(&len.to_ne_bytes());
         self.bytes[8..12].copy_from_slice(&seq.to_ne_bytes());
@@ -178,7 +193,7 @@ impl Request {
 }
 
 /// One attribute, padded to the next four bytes.
-fn attribute(kind: u16, data: &[u8]) -> Vec<u8> {
+pub(crate) fn attribute(kind: u16, data: &[u8]) -> Vec<u8> {
     let len = u16::try_from(4 + data.len()).expect("a short attribute");
     let mut bytes = Vec::with_capacity(align(usize::from(len)));
     bytes.extend_from_slice(&len.to_ne_bytes());
@@ -388,6 +403,8 @@ pub(crate) struct Link {
     pub(crate) index: u32,
     pub(crate) name: String,
     pub(crate) flags: u32,
+    /// Its hardware type (`ARPHRD_*`), as the kernel set it.
+    pub(crate) hardware: u16,
     /// What made it, such as `tun`, when it says.
     pub(crate) kind: Option<String>,
     /// The largest packet it sends, when it says.
@@ -438,10 +455,29 @@ impl Link {
             index: u32_at(fixed, 4)?,
             name: name.ok_or_else(|| invalid("a link with no name"))?,
             flags: u32_at(fixed, 8)?,
+            hardware: u16_at(fixed, 2)?,
             kind,
             mtu,
             ipv6,
         })
+    }
+
+    /// Whether it is a software layer-3 tunnel, which only an administrator
+    /// can make: by its kind and its hardware type, both the kernel's. A TAP
+    /// device has the kind and is Ethernet; a USB modem may have the type
+    /// and has no kind. A name says nothing.
+    pub(crate) fn software_tunnel(&self) -> bool {
+        self.hardware == ARPHRD_NONE
+            && SOFTWARE_TUNNELS
+                .iter()
+                .any(|kind| self.kind.as_deref() == Some(kind))
+    }
+
+    /// Whether it is an Ethernet device (TAP) made to say it has no link
+    /// layer, which full mode's DNS block would take for a tunnel. The kernel
+    /// sets the broadcast flag when it makes one, and lets nobody change it.
+    pub(crate) fn disguised(&self) -> bool {
+        self.software_tunnel() && self.flags & IFF_BROADCAST != 0
     }
 
     /// Up, and its link works.
@@ -500,23 +536,84 @@ impl Address {
     }
 }
 
-/// A socket to the kernel's routing part.
-struct Socket(OwnedFd);
+/// A socket to a part of the kernel, closed in any program this one starts.
+pub(crate) struct Socket(OwnedFd);
 
 impl Socket {
+    /// To the routing part.
     fn open() -> io::Result<Self> {
-        let family = AddressFamily::NETLINK;
         // No protocol is `NETLINK_ROUTE`.
-        let fd = rustix::net::socket_with(family, SocketType::RAW, SocketFlags::CLOEXEC, None)?;
+        Self::to(None)
+    }
+
+    /// To netfilter.
+    pub(crate) fn netfilter() -> io::Result<Self> {
+        Self::to(Some(rustix::net::netlink::NETFILTER))
+    }
+
+    fn to(protocol: Option<rustix::net::Protocol>) -> io::Result<Self> {
+        let (family, kind) = (AddressFamily::NETLINK, SocketType::RAW);
+        let fd = rustix::net::socket_with(family, kind, SocketFlags::CLOEXEC, protocol)?;
+        rustix::net::bind(&fd, &SocketAddrNetlink::new(0, 0))?;
         sockopt::set_socket_timeout(&fd, Timeout::Recv, Some(WAIT))?;
         sockopt::set_socket_timeout(&fd, Timeout::Send, Some(WAIT))?;
         Ok(Self(fd))
     }
 
+    /// The kernel's number for this socket.
+    pub(crate) fn port(&self) -> io::Result<u32> {
+        let addr = rustix::net::getsockname(&self.0)?;
+        Ok(SocketAddrNetlink::try_from(addr)?.pid())
+    }
+
+    /// Sends `requests`, each asking for an acknowledgement, between `begin`
+    /// and `end` as one whole, which the kernel takes all of or none of.
+    /// The first refusal is the error. An answer missing is one too.
+    pub(crate) fn batch(
+        &self,
+        begin: Request,
+        requests: Vec<Request>,
+        end: Request,
+    ) -> io::Result<()> {
+        let count = u32::try_from(requests.len()).map_err(|_| invalid("a batch too long"))?;
+        let first = SEQUENCE.fetch_add(count + 2, Ordering::Relaxed);
+        let mut bytes = Vec::new();
+        let all = std::iter::once(begin).chain(requests).chain([end]);
+        for (request, n) in all.zip(0u32..) {
+            bytes.extend(request.finish(first.wrapping_add(n))?);
+        }
+        let sent = rustix::net::send(&self.0, &bytes, SendFlags::empty())?;
+        if sent != bytes.len() {
+            return Err(invalid("a batch sent in part"));
+        }
+        let mut waiting: Vec<u32> = (1..=count).map(|n| first.wrapping_add(n)).collect();
+        let mut buffer = vec![0; BUFFER];
+        while !waiting.is_empty() {
+            let (read, whole) = rustix::net::recv(&self.0, &mut buffer[..], RecvFlags::TRUNC)?;
+            if whole > read {
+                return Err(invalid("a reply longer than the buffer"));
+            }
+            for message in messages(&buffer[..read])? {
+                if message.kind != NLMSG_ERROR {
+                    continue;
+                }
+                let ours = message.seq.wrapping_sub(first) <= count + 1;
+                match i32::from_ne_bytes(u32_at(&message.body, 0)?.to_ne_bytes()) {
+                    0 => waiting.retain(|seq| *seq != message.seq),
+                    code if ours => {
+                        return Err(io::Error::from_raw_os_error(code.saturating_abs()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Sends `request` and gathers the replies up to the kernel's last
     /// word: the acknowledgement, or the end of a dump. An error from the
     /// kernel is returned as the error it names.
-    fn exchange(&self, request: Request) -> io::Result<Vec<Message>> {
+    pub(crate) fn exchange(&self, request: Request) -> io::Result<Vec<Message>> {
         let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let bytes = request.finish(seq)?;
         let sent = rustix::net::send(&self.0, &bytes, SendFlags::empty())?;
@@ -583,11 +680,24 @@ fn exchange(request: Request) -> io::Result<Vec<Message>> {
     Socket::open()?.exchange(request)
 }
 
-/// A dump, tried again when the table changed while it was read.
+/// A dump of the routing part, tried again when the table changed while it
+/// was read.
 fn dump(request: impl Fn() -> Request) -> io::Result<Vec<Message>> {
+    dump_from(Socket::open, request)
+}
+
+/// [`dump`] of netfilter.
+pub(crate) fn dump_netfilter(request: impl Fn() -> Request) -> io::Result<Vec<Message>> {
+    dump_from(Socket::netfilter, request)
+}
+
+fn dump_from(
+    open: fn() -> io::Result<Socket>,
+    request: impl Fn() -> Request,
+) -> io::Result<Vec<Message>> {
     let mut tries = 0;
     loop {
-        match exchange(request()) {
+        match open()?.exchange(request()) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted && tries < 3 => tries += 1,
             other => return other,
         }
@@ -886,6 +996,36 @@ mod tests {
         assert_eq!(link.mtu, Some(1400));
         assert!(link.running());
         assert!(!link.ipv6, "no IPv6 settings");
+        // Both the kind and the hardware type make a software tunnel.
+        assert_eq!(link.hardware, ARPHRD_NONE);
+        assert!(link.software_tunnel());
+        let changed = |hardware, kind: Option<&str>| Link {
+            hardware,
+            kind: kind.map(str::to_string),
+            ..link.clone()
+        };
+        assert!(changed(ARPHRD_NONE, Some("wireguard")).software_tunnel());
+        assert!(!link.disguised());
+        let mut tap = link.clone();
+        tap.flags |= IFF_BROADCAST;
+        assert!(tap.disguised());
+        tap.hardware = 1;
+        assert!(!tap.disguised(), "a TAP device that says so");
+        for (hardware, kind) in [
+            (1, Some("tun")),
+            (512, Some("ppp")),
+            (ARPHRD_NONE, None),
+            (ARPHRD_NONE, Some("tunl")),
+            (ARPHRD_NONE, Some("wwan")),
+            (ARPHRD_NONE, Some("xfrm")),
+            (519, Some("rmnet")),
+            (1, None),
+        ] {
+            assert!(
+                !changed(hardware, kind).software_tunnel(),
+                "{hardware} {kind:?}"
+            );
+        }
         let with_settings = |settings: &[u8]| {
             let conf = attribute(IFLA_INET6_CONF, settings);
             let inet6 = attribute(u16::from(AF_INET6), &conf);

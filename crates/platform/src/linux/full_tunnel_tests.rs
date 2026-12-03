@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use super::full_tunnel::{foreign_halves, leaks, verdict_v6};
+use super::full_tunnel::{default_on_a_tunnel, foreign_halves, leaks, verdict_v6};
 use super::netlink::{
     self, AF_INET, AF_INET6, AF_UNSPEC, IFF_RUNNING, IFF_UP, Link, RT_TABLE_DEFAULT,
     RT_TABLE_LOCAL, RT_TABLE_MAIN, RTM_F_CLONED, RTN_UNICAST, RTN_UNREACHABLE, RTNH_F_LINKDOWN,
@@ -36,19 +36,20 @@ fn full_mode_says_no_such_device() {
 }
 
 /// What stands for the physical network in a test's own namespace.
-const WIRE: &str = "uvt-wire0";
+pub(super) const WIRE: &str = "uvt-wire0";
 /// The machine's IPv6 address there.
 const WIRE_V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 9, 0, 0, 0, 0, 2);
 
 /// Puts this thread, and what it starts, in a network namespace of its own
 /// with one network, which has a router. It goes with the process.
-fn namespace() -> Tun {
+pub(super) fn namespace() -> Tun {
     // SAFETY: the call takes no pointers and changes only this thread's
     // namespace.
     let status = unsafe { libc::unshare(libc::CLONE_NEWNET) };
     assert_eq!(status, 0, "unshare: {}", io::Error::last_os_error());
     ip_ok(&["link", "set", "dev", "lo", "up"]);
-    let wire = Tun::open(WIRE);
+    // Ethernet, as a real one is: a tunnel with a default route is refused.
+    let wire = Tun::open_ethernet(WIRE);
     ip_ok(&["addr", "add", "203.0.113.2/24", "dev", WIRE]);
     ip_ok(&["link", "set", "dev", WIRE, "up"]);
     ip_ok(&["route", "add", "default", "via", "203.0.113.1"]);
@@ -56,12 +57,12 @@ fn namespace() -> Tun {
 }
 
 /// Gives the wire an IPv6 network, and a default route through it.
-fn give_ipv6() {
+pub(super) fn give_ipv6() {
     Outsider.add_address_v6(WIRE, WIRE_V6);
     ip_ok(&["-6", "route", "add", "default", "dev", WIRE]);
 }
 
-fn tunnel(name: &str, last: u8) -> Tun {
+pub(super) fn tunnel(name: &str, last: u8) -> Tun {
     let tun = Tun::open(name);
     LinuxRoutes
         .configure_tunnel(name, Ipv4Addr::new(198, 18, 0, last), 1400)
@@ -334,6 +335,10 @@ fn another_vpns_rules_are_seen() {
         let foreign = || LinuxRoutes.foreign_full_tunnel(&tun.name).expect("read");
         let dev = other.name.as_str();
         assert!(!foreign(), "to begin with");
+        ip_ok(&["-4", "route", "add", "default", "dev", dev, "metric", "50"]);
+        assert!(foreign(), "a default route on another tunnel");
+        ip_ok(&["-4", "route", "del", "default", "dev", dev, "metric", "50"]);
+        assert!(!foreign(), "and gone again");
         for (family, some) in [("-4", "198.51.100.0/24"), ("-6", "2001:db8:7::/48")] {
             let rule = |verb| ip_ok(&[family, "rule", verb, "fwmark", "51820", "table", "51820"]);
             let route =
@@ -474,6 +479,45 @@ fn a_half_elsewhere_or_a_rules_default_route_is_foreign() {
     }
 }
 
+// Security rule: a default route on another VPN's tunnel is seen, in any
+// table and family, and on nothing else.
+#[test]
+fn a_default_route_on_another_software_tunnel_is_foreign() {
+    const OTHER: u32 = 9;
+    let tun = |index| Link {
+        hardware: netlink::ARPHRD_NONE,
+        kind: Some("tun".to_string()),
+        ..link(index, IFF_UP)
+    };
+    let links = [link(LAN, IFF_UP), tun(TUNNEL), tun(OTHER)];
+    let seen = |route: Route| default_on_a_tunnel(&[route], &links, Some(TUNNEL));
+    for dst in ["0.0.0.0", "::"] {
+        assert!(seen(route(dst, 0, OTHER)), "{dst}");
+        let table = 52;
+        let other_table = Route {
+            table,
+            ..route(dst, 0, OTHER)
+        };
+        assert!(seen(other_table), "{dst} in another table");
+        assert!(!seen(route(dst, 0, LAN)), "{dst} on the network");
+        assert!(!seen(route(dst, 0, TUNNEL)), "{dst} on ours");
+        assert!(!seen(route(dst, 8, OTHER)), "{dst}: some networks");
+        let refuses = Route {
+            kind: RTN_UNREACHABLE,
+            ..route(dst, 0, OTHER)
+        };
+        assert!(!seen(refuses), "{dst}: it carries nothing");
+        let several = Route {
+            oif: None,
+            multipath: true,
+            ..route(dst, 0, LAN)
+        };
+        assert!(seen(several.clone()), "{dst}: next hops not said");
+        let alone = default_on_a_tunnel(&[several], &links[..2], Some(TUNNEL));
+        assert!(!alone, "{dst}: and no other tunnel");
+    }
+}
+
 // Security rule: every IPv6 route that could carry traffic past the tunnel
 // is a leak path, except within link-local, loopback and multicast.
 #[test]
@@ -516,6 +560,7 @@ fn link(index: u32, flags: u32) -> Link {
         flags,
         kind: None,
         mtu: None,
+        hardware: 1,
         ipv6: true,
     }
 }

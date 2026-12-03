@@ -363,9 +363,12 @@ impl Foreign for Outsider {
 
 /// `TUNSETIFF`, `_IOW('T', 202, int)`.
 const TUNSETIFF: u64 = 0x4004_54ca;
+/// `TUNSETLINK`, `_IOW('T', 205, int)`.
+const TUNSETLINK: u64 = 0x4004_54cd;
 /// `TUNSETCARRIER`, `_IOW('T', 226, int)`.
 const TUNSETCARRIER: u64 = 0x4004_54e2;
 const IFF_TUN: u16 = 0x0001;
+const IFF_TAP: u16 = 0x0002;
 const IFF_NO_PI: u16 = 0x1000;
 
 /// A tunnel device the test opened, as the engine would. It goes when this
@@ -377,6 +380,18 @@ pub(super) struct Tun {
 
 impl Tun {
     pub(super) fn open(name: &str) -> Self {
+        Self::make(name, IFF_TUN)
+    }
+
+    /// A device that is Ethernet, as a network card is, with no neighbours
+    /// to ask for, so packets come out of it at once.
+    pub(super) fn open_ethernet(name: &str) -> Self {
+        let tap = Self::make(name, IFF_TAP);
+        ip_ok(&["link", "set", "dev", name, "arp", "off"]);
+        tap
+    }
+
+    fn make(name: &str, kind: u16) -> Self {
         let flags = rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CLOEXEC;
         let fd = rustix::fs::open("/dev/net/tun", flags, rustix::fs::Mode::empty())
             .expect("open /dev/net/tun");
@@ -384,7 +399,7 @@ impl Tun {
         let mut request = [0u8; 40];
         assert!(name.len() < 16, "a name too long for a device");
         request[..name.len()].copy_from_slice(name.as_bytes());
-        request[16..18].copy_from_slice(&(IFF_TUN | IFF_NO_PI).to_ne_bytes());
+        request[16..18].copy_from_slice(&(kind | IFF_NO_PI).to_ne_bytes());
         // SAFETY: `request` is a live, writable `struct ifreq` of the size
         // the call reads and writes, and `fd` is open.
         let status = unsafe { libc::ioctl(fd.as_raw_fd(), TUNSETIFF as _, request.as_mut_ptr()) };
@@ -398,6 +413,22 @@ impl Tun {
             fd,
             name: name.to_string(),
         }
+    }
+
+    /// Says what the device's hardware is (`ARPHRD_*`), as whoever made it
+    /// may. The device must be down.
+    pub(super) fn set_hardware(&self, kind: u16) {
+        // SAFETY: the call takes a number, no pointer, and the descriptor is
+        // open.
+        let status = unsafe {
+            libc::ioctl(
+                self.fd.as_raw_fd(),
+                TUNSETLINK as _,
+                libc::c_int::from(kind),
+            )
+        };
+        let error = std::io::Error::last_os_error();
+        assert_eq!(status, 0, "set the type: {error}");
     }
 
     /// Says whether the device's link works, as a cable plugged in or out.
@@ -495,7 +526,7 @@ fn passes_the_shared_live_route_change_check() {
             .configure_tunnel(&tun.name, Ipv4Addr::new(198, 18, 0, 4), 1300)
             .expect("configure");
         let lookups = super::dns_tests::Lookups::new(&tun);
-        let dns = super::dns::Resolved::new(super::dns_tests::PREFIX);
+        let dns = super::dns::LinuxDns::new(super::dns_tests::PREFIX);
         let resolvers_for = |name: &str| lookups.resolvers_for(name);
         suite::check_live_route_change(&routes, &dns, &tun.name, &resolvers_for);
     });
@@ -528,7 +559,7 @@ fn the_tunnels_own_dns_servers_are_not_the_networks() {
         let before = servers();
         assert!(before.is_some(), "the runner's servers are not known");
 
-        let dns = super::dns::Resolved::new(super::dns_tests::PREFIX);
+        let dns = super::dns::LinuxDns::new(super::dns_tests::PREFIX);
         let resolver = [Ipv4Addr::new(192, 0, 2, 53)];
         dns.set_catch_all_dns(&resolver).expect("the catch-all");
         assert!(
@@ -1128,6 +1159,7 @@ fn link(index: u32, flags: u32) -> Link {
         flags,
         kind: None,
         mtu: None,
+        hardware: 1,
         ipv6: true,
     }
 }
