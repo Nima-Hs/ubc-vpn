@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,13 +12,15 @@ import {
     chooseUpdate,
     MAX_INSTALLER_BYTES,
     MAX_LIST_BYTES,
+    SIGNING_CONTEXT,
+    signedMessage,
     type UpdateFile,
     type UpdateList,
     UpdateRefused,
     verifyUpdateList,
 } from "../src/main/update/list";
 import { EndlessMeter } from "./endless-fake";
-import { listBody, makeKey, sha256, signList } from "./update-harness";
+import { listBody, makeKey, pairOf, sha256, signList } from "./update-harness";
 
 const key = makeKey();
 const installer = Buffer.from("not really an installer");
@@ -32,12 +35,24 @@ function refusal(run: () => unknown): string {
     throw new Error("was not refused");
 }
 
-/** The same 32 bytes in base64, with the unused bits of the last digit set: not canonical. */
+/**
+ * The same bytes in base64 that is not canonical: the unused bits of the last
+ * digit set, or a line break after it when it has none.
+ */
 function nonCanonical(canonical: string): string {
     const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    const last = canonical.length - 2;
+    const padding = canonical.length - canonical.replace(/=+$/, "").length;
+    if (padding === 0) {
+        return `${canonical}\n`;
+    }
+    const last = canonical.length - padding - 1;
     const digit = digits.indexOf(canonical.charAt(last));
-    return `${canonical.slice(0, last)}${digits.charAt(digit | 1)}=`;
+    return `${canonical.slice(0, last)}${digits.charAt(digit | 1)}${"=".repeat(padding)}`;
+}
+
+/** What each half signs for one body, so tests can take a list apart. */
+function signaturesOf(list: Buffer): { ed25519: string; "ml-dsa-87": string } {
+    return JSON.parse(list.toString()).signatures;
 }
 
 function withFile(change: Record<string, unknown>): Record<string, unknown> {
@@ -89,27 +104,211 @@ describe("trusting an update list", () => {
         expect(refusal(() => verifyUpdateList(claimed, [key.trusted]))).toMatch(/signature/);
     });
 
-    it("refuses a signature made by the right key for any other purpose", () => {
+    it("refuses a list unless both halves of the pair signed it", () => {
+        const stranger = makeKey();
         const body = listBody("0.2.0", installer);
-        for (const context of ["", "ubc-vpn update list v2\n"]) {
-            const signed = signList(body, key, { context });
-            expect(refusal(() => verifyUpdateList(signed, [key.trusted]))).toMatch(/signature/);
+        const halves = [
+            [pairOf(stranger.ed25519, key.mlDsa87), /Ed25519 signature is not valid/],
+            [pairOf(key.ed25519, stranger.mlDsa87), /ML-DSA-87 signature is not valid/],
+        ] as const;
+        for (const [half, reason] of halves) {
+            const signed = signList(body, half, { keyId: key.id });
+            expect(refusal(() => verifyUpdateList(signed, [key.trusted]))).toMatch(reason);
         }
     });
 
-    it("reads a built-in key only as plain base64 of 32 bytes", () => {
-        const signed = signList(listBody("0.2.0", installer), key);
-        const raw = Buffer.from(key.trusted.publicKey, "base64");
-        const odd = nonCanonical(key.trusted.publicKey);
-        expect(Buffer.from(odd, "base64")).toEqual(raw);
-        for (const publicKey of [raw.toString("base64url"), `${key.trusted.publicKey}AA==`, odd]) {
-            const odd = { label: "odd", publicKey };
-            expect(refusal(() => verifyUpdateList(signed, [odd]))).toMatch(/trusted key/);
+    it("refuses two good halves from two trusted pairs", () => {
+        const next = makeKey();
+        const trusted = [key.trusted, next.trusted];
+        const body = listBody("0.2.0", installer);
+        const mine = signaturesOf(signList(body, key));
+        const theirs = signaturesOf(signList(body, next));
+        for (const id of [key.id, next.id]) {
+            for (const signatures of [
+                { ed25519: mine.ed25519, "ml-dsa-87": theirs["ml-dsa-87"] },
+                { ed25519: theirs.ed25519, "ml-dsa-87": mine["ml-dsa-87"] },
+            ]) {
+                const mixed = signList(body, key, { keyId: id, signatures });
+                expect(refusal(() => verifyUpdateList(mixed, trusted))).toMatch(/not valid/);
+            }
+        }
+        // Nor is a pair of one half of each trusted, under its own id.
+        const cross = pairOf(key.ed25519, next.mlDsa87);
+        expect(refusal(() => verifyUpdateList(signList(body, cross), trusted))).toMatch(
+            /trusted key/,
+        );
+    });
+
+    it("binds each signature to its pair, even if two pairs share a key", () => {
+        const body = listBody("0.2.0", installer);
+        const shared = pairOf(key.ed25519, makeKey().mlDsa87);
+        const other = signList(body, shared);
+        const { ed25519 } = signaturesOf(other);
+        const moved = signList(body, key, { signatures: { ed25519 } });
+        expect(refusal(() => verifyUpdateList(moved, [key.trusted]))).toMatch(/Ed25519/);
+        const post = pairOf(makeKey().ed25519, key.mlDsa87);
+        const mlDsa87 = signaturesOf(signList(body, post))["ml-dsa-87"];
+        const moved2 = signList(body, key, { signatures: { "ml-dsa-87": mlDsa87 } });
+        expect(refusal(() => verifyUpdateList(moved2, [key.trusted]))).toMatch(/ML-DSA-87/);
+    });
+
+    it("refuses a missing, unknown or extra signature", () => {
+        const body = listBody("0.2.0", installer);
+        const good = signaturesOf(signList(body, key));
+        for (const signatures of [
+            undefined,
+            null,
+            {},
+            [],
+            [good.ed25519, good["ml-dsa-87"]],
+            good.ed25519,
+            { ed25519: good.ed25519 },
+            { "ml-dsa-87": good["ml-dsa-87"] },
+            { ed25519: good.ed25519, "ml-dsa-65": good["ml-dsa-87"] },
+            { ...good, "ml-dsa-65": good["ml-dsa-87"] },
+            { ...good, rsa: "" },
+        ]) {
+            const signed = signList(body, key, { envelope: { signatures } });
+            expect(
+                refusal(() => verifyUpdateList(signed, [key.trusted])),
+                JSON.stringify(signatures)?.slice(0, 60),
+            ).toMatch(/two signatures/);
+        }
+        // The single signature of format 1 is no way around it.
+        const old = signList(body, key, {
+            envelope: { signatures: undefined, signature: good.ed25519 },
+        });
+        expect(refusal(() => verifyUpdateList(old, [key.trusted]))).toMatch(/two signatures/);
+    });
+
+    it("refuses a half that is the wrong length or not canonical base64", () => {
+        const body = listBody("0.2.0", installer);
+        const good = signaturesOf(signList(body, key));
+        for (const name of ["ed25519", "ml-dsa-87"] as const) {
+            const bytes = Buffer.from(good[name], "base64");
+            expect(bytes.length).toBe(name === "ed25519" ? 64 : 4627);
+            const change = (value: unknown) =>
+                refusal(() =>
+                    verifyUpdateList(signList(body, key, { signatures: { [name]: value } }), [
+                        key.trusted,
+                    ]),
+                );
+            for (const wrong of [
+                Buffer.alloc(0),
+                bytes.subarray(1),
+                bytes.subarray(0, -1),
+                Buffer.concat([bytes, Buffer.from([0])]),
+            ]) {
+                expect(change(wrong.toString("base64"))).toMatch(/length/);
+            }
+            const odd = nonCanonical(good[name]);
+            expect(Buffer.from(odd, "base64")).toEqual(bytes);
+            for (const wrong of [odd, bytes.toString("base64url"), 1, null, [good[name]]]) {
+                expect(change(wrong)).toMatch(/expected form/);
+            }
+            const flipped = Buffer.from(bytes);
+            flipped[0] = (flipped[0] ?? 0) ^ 1;
+            expect(change(flipped.toString("base64"))).toMatch(/not valid/);
+        }
+    });
+
+    it("refuses the signatures the other way round", () => {
+        const body = listBody("0.2.0", installer);
+        const good = signaturesOf(signList(body, key));
+        const swapped = { ed25519: good["ml-dsa-87"], "ml-dsa-87": good.ed25519 };
+        const signed = signList(body, key, { signatures: swapped });
+        expect(refusal(() => verifyUpdateList(signed, [key.trusted]))).toMatch(/length/);
+    });
+
+    it("refuses a signature made by the right keys for any other purpose", () => {
+        const body = listBody("0.2.0", installer);
+        for (const context of ["", "ubc-vpn update list v1\n"]) {
+            const signed = signList(body, key, { context });
+            expect(refusal(() => verifyUpdateList(signed, [key.trusted]))).toMatch(/signature/);
+        }
+        for (const mlDsaContext of ["", "ubc-vpn update list v1\n"]) {
+            const signed = signList(body, key, { mlDsaContext });
+            expect(refusal(() => verifyUpdateList(signed, [key.trusted]))).toMatch(/ML-DSA-87/);
+        }
+        // Each half on its own, over the list with no text in front of it.
+        const bare = Buffer.from(JSON.stringify(body));
+        const context = Buffer.from(SIGNING_CONTEXT);
+        for (const signatures of [
+            { ed25519: sign(null, bare, key.ed25519).toString("base64") },
+            {
+                "ml-dsa-87": sign(null, bare, { key: key.mlDsa87, context }).toString("base64"),
+            },
+        ]) {
+            const signed = signList(body, key, { signatures });
+            expect(refusal(() => verifyUpdateList(signed, [key.trusted]))).toMatch(/not valid/);
+        }
+    });
+
+    it("signs the text, the pair's id and the list, in the form the documentation gives", () => {
+        expect(signedMessage("ab", Buffer.from("{}")).toString()).toBe(
+            "ubc-vpn update list v2\nab\n{}",
+        );
+        expect(key.id).toBe(
+            sha256(
+                Buffer.concat([
+                    Buffer.from(key.trusted.ed25519, "base64"),
+                    Buffer.from(key.trusted.mlDsa87, "base64"),
+                ]),
+            ),
+        );
+    });
+
+    it("takes only the exact id of a trusted pair, and only that pair's", () => {
+        const body = listBody("0.2.0", installer);
+        for (const keyId of [key.id.slice(0, 16), key.id.toUpperCase(), ""]) {
+            const signed = signList(body, key, { keyId });
+            expect(refusal(() => verifyUpdateList(signed, [key.trusted]))).toMatch(/trusted key/);
+        }
+        for (const id of [undefined, null, [key.id]]) {
+            const signed = signList(body, key, { envelope: { key: id } });
+            expect(refusal(() => verifyUpdateList(signed, [key.trusted]))).toMatch(/trusted key/);
+        }
+    });
+
+    it("reads a built-in key only as plain base64 of its exact length", () => {
+        const body = listBody("0.2.0", installer);
+        const other = generateKeyPairSync("ml-dsa-65").publicKey.export({ format: "jwk" });
+        for (const half of ["ed25519", "mlDsa87"] as const) {
+            const good = key.trusted[half];
+            const raw = Buffer.from(good, "base64");
+            const odd = nonCanonical(good);
+            expect(Buffer.from(odd, "base64")).toEqual(raw);
+            for (const wrong of [
+                odd,
+                `${good} `,
+                Buffer.concat([raw, Buffer.from([0])]).toString("base64"),
+                raw.subarray(1).toString("base64"),
+                Buffer.alloc(raw.length).toString("base64"),
+                Buffer.from(other.pub as string, "base64url").toString("base64"),
+                PLACEHOLDER_KEY,
+                "",
+            ]) {
+                const pair = { ...key.trusted, [half]: wrong };
+                const bytes = Buffer.from(wrong, "base64");
+                // Claim the id these bytes would have, so only the key's own form refuses it.
+                const keyId = sha256(
+                    half === "ed25519"
+                        ? Buffer.concat([bytes, Buffer.from(key.trusted.mlDsa87, "base64")])
+                        : Buffer.concat([Buffer.from(key.trusted.ed25519, "base64"), bytes]),
+                );
+                const signed = signList(body, key, { keyId });
+                expect(refusal(() => verifyUpdateList(signed, [pair]))).toMatch(/trusted key/);
+                expect(releaseKeyProblems([pair]), wrong.slice(0, 20)).toHaveLength(1);
+            }
         }
     });
 
     it("trusts nothing while only the placeholder key is built in", () => {
-        const placeholder = { label: "placeholder", publicKey: PLACEHOLDER_KEY };
+        const placeholder = {
+            label: "placeholder",
+            ed25519: PLACEHOLDER_KEY,
+            mlDsa87: PLACEHOLDER_KEY,
+        };
         const signed = signList(listBody("0.2.0", installer), key);
         expect(refusal(() => verifyUpdateList(signed, [placeholder]))).toMatch(/trusted key/);
     });
@@ -169,11 +368,13 @@ describe("trusting an update list", () => {
             /twice/,
         );
         for (const wrong of [
-            signList({ ...body, format: 2 }, key),
-            signList(body, key, { envelope: { format: 2 } }),
+            signList({ ...body, format: 1 }, key),
+            signList(body, key, { envelope: { format: 1 } }),
+            signList({ ...body, format: 3 }, key),
+            signList(body, key, { envelope: { format: 3 } }),
             signList({ ...body, version: "v0.2.0" }, key),
             signList("not json", key),
-            signList(body, key, { envelope: { signature: "not base64!" } }),
+            signList(body, key, { envelope: { list: "not base64!" } }),
             Buffer.from("not json"),
         ]) {
             expect(() => verifyUpdateList(wrong, [key.trusted])).toThrow(UpdateRefused);
@@ -265,18 +466,31 @@ describe("checking a downloaded installer", () => {
 describe("the release key check", () => {
     const real = makeKey().trusted;
 
-    it("fails with the placeholder, a malformed key, a repeated key, or none", () => {
-        const placeholder = { label: "p", publicKey: PLACEHOLDER_KEY };
+    it("fails with the placeholder in either half, or no pair", () => {
+        const placeholder = { label: "p", ed25519: PLACEHOLDER_KEY, mlDsa87: PLACEHOLDER_KEY };
         expect(releaseKeyProblems([placeholder])).toEqual([
-            "the update key is still the placeholder",
+            "the Ed25519 update key is still the placeholder",
+            "the ML-DSA-87 update key is still the placeholder",
+        ]);
+        expect(releaseKeyProblems([{ ...real, ed25519: PLACEHOLDER_KEY }])).toEqual([
+            "the Ed25519 update key is still the placeholder",
+        ]);
+        expect(releaseKeyProblems([{ ...real, mlDsa87: PLACEHOLDER_KEY }])).toEqual([
+            "the ML-DSA-87 update key is still the placeholder",
         ]);
         expect(releaseKeyProblems([real, placeholder])).not.toEqual([]);
-        expect(releaseKeyProblems([{ label: "short", publicKey: "AAAA" }])).not.toEqual([]);
-        // One the verifier would never match must not pass either.
-        const odd = { label: "odd", publicKey: nonCanonical(real.publicKey) };
-        expect(releaseKeyProblems([odd])).not.toEqual([]);
-        expect(releaseKeyProblems([real, real])).not.toEqual([]);
         expect(releaseKeyProblems([])).not.toEqual([]);
+    });
+
+    it("fails when a half is used twice, so rotating replaces the whole pair", () => {
+        const next = makeKey().trusted;
+        expect(releaseKeyProblems([real, real])).toHaveLength(2);
+        expect(releaseKeyProblems([real, { ...next, ed25519: real.ed25519 }])).toEqual([
+            'the Ed25519 key of "test keys" is listed twice',
+        ]);
+        expect(releaseKeyProblems([real, { ...next, mlDsa87: real.mlDsa87 }])).toEqual([
+            'the ML-DSA-87 key of "test keys" is listed twice',
+        ]);
     });
 
     it("passes real keys", () => {

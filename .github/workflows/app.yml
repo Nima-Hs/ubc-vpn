@@ -4,11 +4,14 @@ on:
   pull_request:
     paths:
       - app/**
+      # sign.mjs, which the app's unit tests run.
+      - packaging/update/**
       - .github/workflows/app.yml
   push:
     branches: [main]
     paths:
       - app/**
+      - packaging/update/**
       - .github/workflows/app.yml
 
 permissions:

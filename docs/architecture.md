@@ -21,7 +21,7 @@ It is an open-source app with a GUI, installed from a release file, for Windows,
 | CLI | A small one: `login`, `connect`, `disconnect`, `status` |
 | VPN engine | `libopenconnect`, linked as a library, built by us from a pinned source tag |
 | Install | System-wide on all three OSes, one admin prompt |
-| Updates | The app downloads the next installer from GitHub Releases, trusts it only through an update list signed with our own key, and runs it with one admin prompt; nothing privileged updates itself |
+| Updates | The app downloads the next installer from GitHub Releases, trusts it only through an update list signed with our own two keys, and runs it with one admin prompt; nothing privileged updates itself |
 | Signing | None for now; checksums and build attestations instead |
 | Licence | `MIT OR Apache-2.0`; LGPL libraries bundled as separate, replaceable files |
 | Releases | One version, one tag, one generated changelog; prepared as a pull request, published by hand |
@@ -154,7 +154,7 @@ The app updates itself through the installer, as a person would, with no code si
 ### The flow
 
 1. **Checking.** At start and every four hours, the app asks GitHub for the latest release of this repository (`Nima-Hs/ubc-vpn`), over HTTPS. It talks to GitHub's own hosts only (`api.github.com`, `github.com`, and the hosts GitHub sends release downloads to), and checks every redirect against the same rules before following it. A check has a minute to finish, a download half an hour, and any body that goes quiet for a minute is dropped, so a slow answer cannot hold the updater up.
-2. **Trusting the list.** The release carries `update-list.json`. The app downloads it, refuses one over 64 KiB, and checks its signature against the public keys built into it. Only then does it read what the list says: it must be for this app, name a version newer than the app's own, and name the same version as the release's tag.
+2. **Trusting the list.** The release carries `update-list.json`. The app downloads it, refuses one over 64 KiB, and checks both its signatures against a pair of public keys built into it. Only then does it read what the list says: it must be for this app, name a version newer than the app's own, and name the same version as the release's tag.
 3. **Downloading.** The app takes the installer the list names for its system, and downloads that release asset into a folder of its own that only the user can write (`%LOCALAPPDATA%\UBC VPN\updates` on Windows, `~/Library/Caches/UBC VPN/updates` on macOS, `$XDG_CACHE_HOME/ubc-vpn/updates` or `~/.cache/ubc-vpn/updates` on Linux), emptied before each download. On macOS and Linux the app refuses the folder unless it is a real folder the user owns that no one else can write; on Windows the user's local profile is already the user's alone. The release must carry the installer the list names, at the size the list gives. It stops at the size the list gives, and keeps the file only if its size and SHA-256 match the list.
 4. **Offering.** With "Automatic updates" on, the default, all of this happens in the background and the app then offers "Restart to update". With it off, the app checks but downloads nothing, and only says an update exists. Until the settings have been read it counts as off, so a setting that cannot be read never starts a download. A download that fails is tried again at the next check, not sooner. The setting is `global.auto_update` in the settings file, shared by every profile and on when left out; like every setting, the app saves it through the command-line client (`ubc-vpn settings set-updates`). "Check for updates now" in Settings checks at once, and Settings shows when the app last checked.
 5. **Installing.** "Restart to update" takes down a connection that is up or on its way, through the service, and waits up to 30 seconds. A service that refuses is said at once, and nothing changes. If the disconnect runs late, nothing is installed and the app says so; if it then finishes within five minutes, the connection is brought back. The app copies the installer into a fresh folder made for this run, checks its size and SHA-256 again there, and leaves a note, `resume.json`, in the updates folder. It then starts that copy silently behind one admin prompt (UAC on Windows, which says "Unknown publisher" because nothing is signed), and quits.
@@ -175,10 +175,13 @@ The release workflow writes the list with `packaging/update/sign.mjs`, which wor
 
 ```json
 {
-  "format": 1,
-  "key": "<key id: the first 16 hex digits of the public key's SHA-256>",
+  "format": 2,
+  "key": "<the pair's id: the SHA-256 of the two raw public keys, Ed25519 first, in hex>",
   "list": "<base64 of the signed bytes>",
-  "signature": "<base64 of the Ed25519 signature>"
+  "signatures": {
+    "ed25519": "<base64 of the 64-byte Ed25519 signature>",
+    "ml-dsa-87": "<base64 of the 4627-byte ML-DSA-87 signature>"
+  }
 }
 ```
 
@@ -186,7 +189,7 @@ The signed bytes are JSON too:
 
 ```json
 {
-  "format": 1,
+  "format": 2,
   "app": "io.github.nima-hs.ubc-vpn",
   "version": "0.2.0",
   "files": [
@@ -195,34 +198,41 @@ The signed bytes are JSON too:
 }
 ```
 
-- **What is signed:** the text `ubc-vpn update list v1` and a newline, followed by the signed bytes exactly as they appear in the list. Nothing is re-encoded before checking, so no two programs can disagree on what was signed, and a signature the key makes for any other purpose cannot pass as one.
-- **What the app checks, in order:** the size; the format; that the key id names a key it trusts; the signature; and only then the contents. `app` must be this app's id, the `appId` the installer is built with, so a list for another product signed with the same key is refused. `version` must be a Semantic Versioning version. Each file needs a platform name, a plain file name (never a path), a size from 1 byte to 512 MiB, and a SHA-256; a platform appears at most once.
+- **What is signed:** the text `ubc-vpn update list v2` and a newline, the pair's id and a newline, followed by the signed bytes exactly as they appear in the list. Both keys sign these same bytes. Nothing is re-encoded before checking, so no two programs can disagree on what was signed, and a signature either key makes for any other purpose, or as part of another pair, cannot pass as one. ML-DSA-87 is used in FIPS 204's pure mode, with the same first line as its context string.
+- **Both signatures must be valid.** A list with one missing, one it does not know, an extra one, or one that is malformed is refused, and there is no fallback to one signature. Each must be exactly its length, in base64 that re-encodes to the same text.
+- **What the app checks, in order:** the size; the format; that the key id names a pair it trusts; that there are exactly the two signatures, well formed; the Ed25519 signature and the ML-DSA-87 signature; and only then the contents. `app` must be this app's id, the `appId` the installer is built with, so a list for another product signed with the same keys is refused. `version` must be a Semantic Versioning version. Each file needs a platform name, a plain file name (never a path), a size from 1 byte to 512 MiB, and a SHA-256; a platform appears at most once.
 - **Versions:** the app takes a list only if its version is newer than its own, in Semantic Versioning order, with pre-releases before their release (`0.2.0-rc.1` < `0.2.0`). The same version, an older one, or one that differs only in build metadata is not an update.
 - **Fields the app does not know are ignored,** so a later version of the format can add some. A change old apps must not misread gets a new `format`.
 - **Platform names:** `windows-x64` and `macos-arm64`; Linux names are chosen with its installer.
 
 ### The keys
 
-- **The private key** is an Ed25519 key the owner generates on their own machine. It lives only as a secret of a GitHub Environment that the release workflow alone uses, limited to `main` and release tags, with the owner's approval required for every run, and in the owner's offline backup. It is never in the repository, a pull request, a fork, an issue, a log or a command line. The workflow passes it to `sign.mjs` on standard input, or an open file descriptor, and the script prints nothing secret.
-- **The public keys** are built into the app, in `app/src/main/update/keys.ts`. The list names the key that signed it, so several can be trusted at once.
-- **Rotating the key:** add the new public key and release; once that version is out, sign with the new key; later, remove the old one.
-- **The placeholder:** until the owner adds the real public key, `keys.ts` holds a placeholder that verifies nothing. `pnpm check:release` fails while it is there, and the release workflow runs that check before it builds. TODO: nothing runs it yet; the pull request that adds the release workflow must. A build with the placeholder never checks, like any copy that is not installed or runs on a system without update lists yet; Settings says it cannot update itself.
+- **Why two.** Ed25519 falls to a large quantum computer; ML-DSA-87 (FIPS 204, the strongest level) is not expected to, but it and its programs are young. A forger must break both. They are two plain signatures over the same bytes, not a composite: the composite standard, RFC 10073, has no Ed25519 with ML-DSA-87, it needs a combiner neither Node nor Electron has, and its gain, one signature for protocols that carry only one, is not needed here. What it adds against taking signatures apart is had by the rule that both are required, the pair's id in the signed bytes, and the context string. Android's hybrid package signing (v3.2) likewise carries two signatures that must both verify.
+- **A pair** is one Ed25519 key and one ML-DSA-87 key made together, with one id. Two halves of two trusted pairs never count as one. A key belongs to one pair only and signs nothing else.
+- **The private keys** are generated by the owner on their own machine. They live only as a secret of a GitHub Environment that the release workflow alone uses, limited to `main` and release tags, with the owner's approval required for every run, and in the owner's offline backup. They are never in the repository, a pull request, a fork, an issue, a log or a command line. The workflow passes both, as PKCS#8 PEM one after the other, to `sign.mjs` on standard input, or an open file descriptor, and the script prints nothing secret. It must run on the Node version in `app/.node-version`; ML-DSA with a context string needs 24.8 or later.
+- **The public keys** are built into the app, in `app/src/main/update/keys.ts`, as their raw bytes in base64. The list names the pair that signed it, so several can be trusted at once.
+- **Rotating** replaces the whole pair, whichever half is the reason: add a new pair, both keys new, and release; once that version is out, sign with the new pair; later, remove the old one. `pnpm check:release` fails if any key is listed twice, even in different pairs.
+- **The installers' checksums stay SHA-256.** Passing off another file needs a second file with the same SHA-256, which is out of reach of a quantum computer too (about 2^128 steps that cannot be split up well). CNSA 2.0 asks for SHA-384 or SHA-512; the app does not claim to follow it.
+- **The placeholder:** until the owner adds the real public keys, `keys.ts` holds a placeholder for each half that verifies nothing. `pnpm check:release` fails while either is there, and the release workflow runs that check before it builds. TODO: nothing runs it yet; the pull request that adds the release workflow must. A build with the placeholder never checks, like any copy that is not installed or runs on a system without update lists yet; Settings says it cannot update itself.
 
 ### Threat model
 
 | Threat | What stops it |
 | --- | --- |
-| A forged installer or list on the release page, from a stolen GitHub token or a mistaken upload | The signature: only the owner's key signs lists, and a workflow can use it only with the owner's approval |
-| Someone between the app and GitHub | HTTPS to GitHub's hosts only, redirects included; the signature even so |
+| A forged installer or list on the release page, from a stolen GitHub token or a mistaken upload | The signatures: only the owner's keys sign lists, and a workflow can use them only with the owner's approval |
+| A quantum computer, or a flaw in either signature scheme or its code | Both signatures are required, so one that still holds is enough |
+| A list signed by halves of two pairs, or with a half taken away | The pair's id, which both halves sign, and the rule that exactly both are there |
+| Someone between the app and GitHub | HTTPS to GitHub's hosts only, redirects included; the signatures even so |
 | An older release, or its list, served again | The app refuses a version that is not newer than its own |
-| A list signed with the same key for another product or purpose | The `app` field, and the text signed in front of the list |
+| A list signed with the same keys for another product or purpose | The `app` field, and the text signed in front of the list |
 | An installer swapped for another, or cut short, before the restart | Its size and SHA-256 against the list, after downloading and again when the restart begins |
 | A download that never ends, or a huge list | The list's 64 KiB limit and the size the list gives |
 | A fork's releases | The app asks for this repository's releases only |
-| A leaked private key | The owner rotates it as above; until then, the threat it opens is the forged installer above |
+| One leaked private key | The other half of its pair; the owner rotates the pair as above |
 
 What it does not stop:
 
+- **Both private keys leaking together.** They are kept in one place and used in one run, so a theft there takes both: two keys guard against broken mathematics or code, not against a stolen secret. The owner rotates the pair; until then, whoever has them can forge an installer.
 - **A program already running as the user replacing the installer.** The second check catches a file changed before "Restart to update" was pressed. It does nothing about one changed after it: the copy sits in a folder the user can write, from the end of that check until the setup program opens it, and that time includes the whole admin prompt, which waits for a person with no time limit. Such a program can replace the copy, or put a library beside it for the setup program to load, and the prompt would then run its code as an administrator. Only a signature checked at elevation would stop this. It is an accepted risk for v0.1.0, until code signing: such a program could as well start its own program behind its own admin prompt, which looks the same while nothing is signed.
 - **Withholding updates (a freeze).** Lists do not expire, by design. Someone who can block GitHub can keep the app on its version; Settings shows when it last checked. Someone with a token that can change this repository's releases can do the same without the app noticing: replace `update-list.json` with an older, validly signed list, which the app refuses as not newer, or delete the release. The check succeeds and finds nothing new. They still cannot make the app install anything the owner did not sign.
 - **A setup program that is not signed.** Windows shows "Unknown publisher". Signing is reconsidered after v0.1.0 (see "Open points").

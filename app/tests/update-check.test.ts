@@ -390,7 +390,7 @@ describe("when the app checks", () => {
 
     it("never reaches the network in a copy that cannot update", async () => {
         github.release("0.2.0", installer);
-        const placeholder = [{ label: "placeholder", publicKey: PLACEHOLDER_KEY }];
+        const placeholder = [{ ...key.trusted, mlDsa87: PLACEHOLDER_KEY }];
         for (const change of [
             { packaged: false },
             { keys: placeholder },
@@ -749,7 +749,7 @@ describe("telling the user about an update", () => {
     it("names the folder only in a copy that can update", () => {
         expect(updater().folder()).toBe(folder);
         expect(updater({ packaged: false }).folder()).toBeNull();
-        const placeholder = [{ label: "placeholder", publicKey: PLACEHOLDER_KEY }];
+        const placeholder = [{ ...key.trusted, ed25519: PLACEHOLDER_KEY }];
         expect(updater({ keys: placeholder }).folder()).toBeNull();
     });
 

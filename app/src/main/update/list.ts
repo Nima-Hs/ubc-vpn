@@ -4,18 +4,21 @@
 // be tested on their own.
 
 import { createHash, createPublicKey, type KeyObject, verify } from "node:crypto";
-import { rawKey, type TrustedKey } from "./keys";
+import { rawKeyPair, type TrustedKeyPair } from "./keys";
 import { isNewer, parseVersion } from "./semver";
 
 /** The product a list is for: the app's `appId` in electron-builder.yml. */
 export const APP_ID = "io.github.nima-hs.ubc-vpn";
 /** The list format this app reads. */
-export const LIST_FORMAT = 1;
+export const LIST_FORMAT = 2;
 /**
- * Signed in front of the list, so a signature made with the key for any
- * other purpose can never pass as one over a list.
+ * Signed in front of the list by both keys, and the ML-DSA context string
+ * (FIPS 204) too, so a signature made with either key for any other purpose
+ * can never pass as one over a list.
  */
-export const SIGNING_CONTEXT = "ubc-vpn update list v1\n";
+export const SIGNING_CONTEXT = "ubc-vpn update list v2\n";
+const ED25519_SIGNATURE_BYTES = 64;
+const ML_DSA_87_SIGNATURE_BYTES = 4627;
 /** The most a list may weigh, signature and all. */
 export const MAX_LIST_BYTES = 64 * 1024;
 /** The most an installer may weigh: well above any installer we build. */
@@ -57,9 +60,18 @@ function refuse(reason: string): never {
     throw new UpdateRefused(reason);
 }
 
-/** A key's id, as a list names it: the first 16 hex digits of its SHA-256. */
-export function keyId(raw: Uint8Array): string {
-    return createHash("sha256").update(raw).digest("hex").slice(0, 16);
+/**
+ * A pair's id, as a list names it: the SHA-256 of both raw public keys,
+ * Ed25519 first, in hex. Both have a fixed length, so no two pairs give the
+ * same bytes.
+ */
+export function keyPairId(raw: { ed25519: Uint8Array; mlDsa87: Uint8Array }): string {
+    return createHash("sha256").update(raw.ed25519).update(raw.mlDsa87).digest("hex");
+}
+
+/** The exact bytes both keys sign: the context, the pair's id, and the list as it is. */
+export function signedMessage(pairId: string, list: Uint8Array): Buffer {
+    return Buffer.concat([Buffer.from(`${SIGNING_CONTEXT}${pairId}\n`, "utf8"), list]);
 }
 
 /** Decodes base64, refusing anything that does not re-encode the same. */
@@ -74,17 +86,58 @@ function strictBase64(text: unknown): Buffer {
     return bytes;
 }
 
-function findKey(id: unknown, keys: readonly TrustedKey[]): KeyObject {
-    for (const key of keys) {
-        const raw = rawKey(key.publicKey);
-        if (raw !== null && keyId(raw) === id) {
-            return createPublicKey({
-                key: { kty: "OKP", crv: "Ed25519", x: raw.toString("base64url") },
-                format: "jwk",
-            });
+interface PublicPair {
+    id: string;
+    ed25519: KeyObject;
+    mlDsa87: KeyObject;
+}
+
+function findPair(id: unknown, pairs: readonly TrustedKeyPair[]): PublicPair {
+    for (const pair of pairs) {
+        const raw = rawKeyPair(pair);
+        if (raw !== null && keyPairId(raw) === id) {
+            const x = raw.ed25519.toString("base64url");
+            const pub = raw.mlDsa87.toString("base64url");
+            return {
+                id,
+                ed25519: createPublicKey({
+                    key: { kty: "OKP", crv: "Ed25519", x },
+                    format: "jwk",
+                }),
+                mlDsa87: createPublicKey({
+                    key: { kty: "AKP", alg: "ML-DSA-87", pub },
+                    format: "jwk",
+                }),
+            };
         }
     }
     return refuse("the list is not signed with a trusted key");
+}
+
+/**
+ * Refuses unless there are exactly the two signatures, each made by its half
+ * of the pair over the same bytes. One alone is never enough.
+ */
+function checkSignatures(signatures: unknown, pair: PublicPair, signed: Buffer): void {
+    if (!isRecord(signatures) || Object.keys(signatures).sort().join() !== "ed25519,ml-dsa-87") {
+        refuse("the list does not have the two signatures it must");
+    }
+    const ed25519 = strictBase64(signatures.ed25519);
+    const mlDsa87 = strictBase64(signatures["ml-dsa-87"]);
+    if (
+        ed25519.length !== ED25519_SIGNATURE_BYTES ||
+        mlDsa87.length !== ML_DSA_87_SIGNATURE_BYTES
+    ) {
+        refuse("the list has a signature of the wrong length");
+    }
+    const message = signedMessage(pair.id, signed);
+    const context = Buffer.from(SIGNING_CONTEXT, "utf8");
+    if (!verify(null, message, pair.ed25519, ed25519)) {
+        refuse("the list's Ed25519 signature is not valid");
+    }
+    if (!verify(null, message, { key: pair.mlDsa87, context }, mlDsa87)) {
+        refuse("the list's ML-DSA-87 signature is not valid");
+    }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -121,13 +174,13 @@ function readFile(value: unknown): UpdateFile {
 
 /**
  * Checks a list as downloaded and returns what it says, or throws
- * `UpdateRefused`. In order: its size, its signature by one of `keys` over
- * the exact bytes signed, and only then what it holds: that it is for this
- * app, in this format, for a version, with well-formed installers, at most
- * one per system. Fields this app does not know are ignored, so a later
- * format can add some.
+ * `UpdateRefused`. In order: its size, its signatures by both keys of one of
+ * `pairs` over the exact bytes signed, and only then what it holds: that it
+ * is for this app, in this format, for a version, with well-formed
+ * installers, at most one per system. Fields this app does not know are
+ * ignored, so a later format can add some.
  */
-export function verifyUpdateList(bytes: Uint8Array, keys: readonly TrustedKey[]): UpdateList {
+export function verifyUpdateList(bytes: Uint8Array, pairs: readonly TrustedKeyPair[]): UpdateList {
     if (bytes.length > MAX_LIST_BYTES) {
         refuse("the list is larger than a list may be");
     }
@@ -141,12 +194,7 @@ export function verifyUpdateList(bytes: Uint8Array, keys: readonly TrustedKey[])
         refuse("the list is not in a format this app reads");
     }
     const signed = strictBase64(envelope.list);
-    const signature = strictBase64(envelope.signature);
-    const key = findKey(envelope.key, keys);
-    const message = Buffer.concat([Buffer.from(SIGNING_CONTEXT, "utf8"), signed]);
-    if (signature.length !== 64 || !verify(null, message, key, signature)) {
-        refuse("the list's signature is not valid");
-    }
+    checkSignatures(envelope.signatures, findPair(envelope.key, pairs), signed);
 
     let list: unknown;
     try {
