@@ -38,13 +38,10 @@ use crate::{
 
 /// Where the DNS servers programs ask are listed.
 const SYSTEM: &[&str] = &["/etc/resolv.conf"];
-/// Where systemd-resolved and NetworkManager list the servers they ask, when
-/// the first names only their own resolver. resolved lists those of every
-/// link.
-const BEHIND: &[&str] = &[
-    "/run/systemd/resolve/resolv.conf",
-    "/run/NetworkManager/no-stub-resolv.conf",
-];
+/// Where systemd-resolved lists the servers it asks itself, of every link it
+/// asks by default. It leaves out servers that such a file has no form for,
+/// such as ones on another port, and links it asks only about some domains.
+const RESOLVED: &[&str] = &["/run/systemd/resolve/resolv.conf"];
 
 /// What the kernel makes a tunnel device as.
 const TUN: &str = "tun";
@@ -321,6 +318,17 @@ pub(super) fn verdict(lookup: io::Result<Route>, wanted: u32, links: &[Link]) ->
     }
 }
 
+/// Every address the machine has, of both families.
+fn own_addresses() -> Result<Vec<IpAddr>> {
+    let mut rows = netlink::addresses(AF_INET).map_err(os)?;
+    match netlink::addresses(AF_INET6) {
+        Ok(v6) => rows.extend(v6),
+        Err(error) if no_ipv6(&error) => {}
+        Err(error) => return Err(os(error)),
+    }
+    Ok(rows.iter().map(|row| row.local).collect())
+}
+
 impl Routes for LinuxRoutes {
     fn capture_physical(&self, gateway: Ipv4Addr) -> Result<PhysicalNetwork> {
         let route = netlink::route_to(gateway).map_err(os)?;
@@ -357,7 +365,11 @@ impl Routes for LinuxRoutes {
     }
 
     fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
-        known_servers(resolv_conf::servers(SYSTEM), resolv_conf::servers(BEHIND))
+        known_servers(
+            resolv_conf::servers(SYSTEM),
+            resolv_conf::servers(RESOLVED),
+            own_addresses(),
+        )
     }
 
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {

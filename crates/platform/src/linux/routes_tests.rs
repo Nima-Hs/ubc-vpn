@@ -431,9 +431,9 @@ fn passes_the_shared_live_route_change_check() {
 }
 
 // The machine's DNS servers, behind systemd-resolved's stub: the server a link
-// is given is known. So is one NetworkManager lists, and one in
-// `/etc/resolv.conf` itself; a resolver on this machine with no server listed
-// behind it makes them unknown.
+// is given is known. So is one in `/etc/resolv.conf` itself. Another resolver
+// on this machine, at a loopback address or one of its own, is unknown while
+// resolved and its list are there, and so is a list that cannot be read.
 #[test]
 fn the_dns_servers_behind_the_systems_resolver_are_known() {
     let test = "the_dns_servers_behind_the_systems_resolver_are_known";
@@ -483,6 +483,18 @@ fn the_dns_servers_behind_the_systems_resolver_are_known() {
         std::fs::remove_file(conf).expect("remove the link");
         std::fs::write(conf, "nameserver 198.18.0.55\n").expect("the system's list");
         let own = has(55);
+        let with = |text: &str| {
+            std::fs::write(conf, text).expect("the system's list");
+            routes.dns_servers()
+        };
+        let stub = with("nameserver 127.0.0.53\n");
+        let elsewhere = [
+            with("nameserver 127.0.0.1\n"),
+            with("nameserver ::1\n"),
+            with("nameserver 198.18.0.11\n"),
+            with("nameserver 198.18.0.55\nnameserver 10.2056\n"),
+            with("\n"),
+        ];
         // And no list at all: an unreadable one, for which a folder stands.
         std::fs::remove_file(conf).expect("remove the list");
         std::fs::create_dir(conf).expect("a folder");
@@ -491,6 +503,8 @@ fn the_dns_servers_behind_the_systems_resolver_are_known() {
         drop(was);
         assert_eq!(own, Some(true));
         assert_eq!(unread, None);
+        assert!(stub.is_some_and(|all| all.contains(&Ipv4Addr::new(198, 18, 0, 53))));
+        assert_eq!(elsewhere, [const { None }; 5]);
     });
 }
 

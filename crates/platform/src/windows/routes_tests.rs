@@ -348,9 +348,36 @@ fn the_dns_servers_of_adapters_that_are_up_are_known() {
     let down = [Some(true), Some(true), Some(false)];
     assert_eq!([53, 54, 55].map(has), down, "{:?}", known());
 
-    step("a resolver on this machine");
-    add_dns_server(one, "ipv6", "::1");
-    assert_eq!(known(), None);
+    step("no server on an adapter with a default route");
+    let default: Ipv4Net = "0.0.0.0/0".parse().unwrap();
+    let mut row = Outsider::row(one, default);
+    // Never the one that is used.
+    row.Metric = 9000;
+    for server in ["198.18.0.53", "198.18.0.54"] {
+        let args = ["interface", "ipv4", "delete", "dnsservers", one, server];
+        let done = Command::new("netsh").args(args).status().expect("netsh");
+        assert!(done.success(), "netsh: {done}");
+    }
+    assert!(
+        known().is_some(),
+        "an adapter with no server and no default route"
+    );
+    // SAFETY: the row is valid and initialised.
+    checked(unsafe { CreateIpForwardEntry2(&row) }).expect("a default route");
+    let with_default = known();
+    // SAFETY: as above.
+    let _ = unsafe { DeleteIpForwardEntry2(&row) };
+    assert_eq!(with_default, None);
+
+    step("a resolver on this machine, at each kind of address");
+    for (family, server) in [("ipv6", "::1"), ("ipv4", "198.18.0.21")] {
+        add_dns_server(one, family, server);
+        assert_eq!(known(), None, "{server}");
+        let args = ["interface", family, "delete", "dnsservers", one, server];
+        let done = Command::new("netsh").args(args).status().expect("netsh");
+        assert!(done.success(), "netsh: {done}");
+        assert!(known().is_some(), "{server} gone");
+    }
     ran("dns servers");
 }
 

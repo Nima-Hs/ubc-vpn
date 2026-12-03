@@ -99,7 +99,6 @@ impl Interface {
         self.flags & libc::IFF_UP != 0
     }
 
-    #[cfg(test)]
     pub(super) fn v6_addresses(&self) -> Vec<std::net::Ipv6Addr> {
         let addresses = self.v6.iter();
         addresses.map(|a| a.sin6_addr.s6_addr.into()).collect()

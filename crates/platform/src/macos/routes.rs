@@ -426,7 +426,17 @@ impl Routes for MacRoutes {
     }
 
     fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
-        known_servers(resolv_conf::servers(&["/etc/resolv.conf"]), Ok(Vec::new()))
+        let own = route_socket::interfaces().map(|interfaces| {
+            let v4 = interfaces.iter().flat_map(|i| &i.v4);
+            let v6 = interfaces.iter().flat_map(Interface::v6_addresses);
+            let v4 = v4.map(|address| IpAddr::V4(address.addr));
+            v4.chain(v6.map(IpAddr::V6)).collect()
+        });
+        known_servers(
+            resolv_conf::servers(&["/etc/resolv.conf"]),
+            Ok(Vec::new()),
+            own,
+        )
     }
 
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {

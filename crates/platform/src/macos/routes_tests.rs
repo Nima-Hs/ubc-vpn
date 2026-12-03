@@ -1696,9 +1696,14 @@ fn the_primary_networks_dns_servers_are_known() {
             assert_eq!(routes.dns_servers(), known, "one for named domains");
             crate::Dns::clear_split_dns(&supplemental).expect("clear");
 
-            for stub in ["127.0.0.1", "::1"] {
+            // A resolver on this machine, at each kind of address.
+            let mut own = physical.own_addresses().iter();
+            let own = own.find(|addr| !addr.is_loopback()).expect("an address");
+            for stub in ["127.0.0.1", "::1", &own.to_string()] {
                 set_service_dns(&service, &[stub]);
                 soon(None);
+                set_service_dns(&service, &["198.18.0.53"]);
+                soon(Some(vec![ip("198.18.0.53")]));
             }
             drop(was);
             soon(before);
