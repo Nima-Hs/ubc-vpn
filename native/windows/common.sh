@@ -6,7 +6,7 @@ MSYS_PACKAGES=https://repo.msys2.org/msys/x86_64
 SOURCES=https://repo.msys2.org/mingw/sources
 
 # The GnuTLS release gnutls.sh builds. Its SHA-256 is in sources.lock.
-GNUTLS_VERSION=3.8.13
+GNUTLS_VERSION=3.8.14
 GNUTLS_TARBALL=gnutls-$GNUTLS_VERSION.tar.xz
 GNUTLS_URL=https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/$GNUTLS_TARBALL
 
