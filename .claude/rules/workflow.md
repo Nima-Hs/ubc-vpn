@@ -7,7 +7,7 @@ Trunk-based development with Conventional Commits. `main` is the only long-lived
 - Never commit directly to `main`. Start every piece of work on a new branch from an up-to-date `main`.
 - Name branches `<type>/<short-description>` or `<type>/<issue-number>-<short-description>`: lowercase kebab-case, 50 characters or fewer. Examples: `feat/split-tunnel`, `fix/12-dns-leak-on-reconnect`.
 - Keep branches short-lived and focused on one change. Rebase on `main`; do not merge `main` into the branch.
-- Integrate through a squash-merged pull request, then delete the branch and its worktree, here and on GitHub. No `develop` or release branches.
+- Integrate through a squash-merged pull request, then delete the branch, here and on GitHub, and its worktree. No `develop` or release branches.
 - Branches created by bots (for example `dependabot/*`) are exempt from the naming format.
 
 ## Commits and PR titles

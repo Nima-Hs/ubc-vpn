@@ -1,6 +1,7 @@
 ---
 paths:
   - "**/*.{sh,ps1,nsh,nsi,py}"
+  - "packaging/**/*.mjs"
   - ".github/**/*.yml"
 ---
 
@@ -22,14 +23,15 @@ Not taken from the shell guide: 80 columns, rewriting a script over 100 lines (b
 - `#!/usr/bin/env bash` and `set -euo pipefail`. Exempt: a file that is sourced, which says "Source it; do not run it", and package scripts.
 - Quote expansions. Use `$(...)`, arrays for argument lists, and `local` in functions.
 - Functions and variables are `lower_case`; constants and exported variables are `UPPER_CASE`. A function that is not short and obvious has a comment with its arguments and output.
-- Silence with `# shellcheck disable=SC1234 # reason`, before one command.
+- If you run ShellCheck, silence with `# shellcheck disable=SC1234 # reason`, before one command.
 - Versions and checksums are in a file of their own (`*.lock`, `*.pin`) where more than one script needs them.
 
-## PowerShell, NSIS and Python
+## PowerShell, NSIS, Python and Node
 
 - PowerShell: `Set-StrictMode -Version Latest` and `$ErrorActionPreference = 'Stop'`. Functions are `Verb-Noun` with an approved verb. Check the exit code of each program it runs.
 - NSIS: our own names start with `ubcVpn`, each electron-builder hook says when it runs, and exit codes are named with `!define`.
 - Python: for test tools, with the standard library only. Each module and public function has a docstring.
+- Node: `packaging/**/*.mjs`, with only what Node itself has. Biome does not cover these files yet; those in `app/` follow [typescript](typescript.md).
 
 ## Workflows
 

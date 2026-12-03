@@ -2,7 +2,7 @@
 
 For every language here. [rust](rust.md), [typescript](typescript.md) and [scripts](scripts.md) add what differs, and load when a file they cover is opened.
 
-A rule ends with the tool that enforces it in brackets. A rule without one is checked in review. A change brings the items it touches up to the rules. Other older code changes only in its own `refactor` pull request, never mixed with a behaviour change.
+A rule ends with the tool that enforces it in brackets. A rule without one is checked in review. A change brings the items it touches up to the rules. Other older code changes only in a pull request of its own, never mixed with a behaviour change. Its type is `refactor`, or `test`, `docs` or `ci` when that is all it touches.
 
 ## Formatting
 
@@ -13,7 +13,7 @@ A rule ends with the tool that enforces it in brackets. A rule without one is ch
 
 ## Findings
 
-- Each language has one linter. Fix what it finds.
+- Fix what a language's linter finds. A language without one is checked in review.
 - If a finding is wrong, silence it on the smallest item that has it, with the exact rule name and a reason. Never a bare silence, and never one for a file, crate or project.
 - Two exceptions, both with a reason: code built for one OS or feature may allow `dead_code` at its module, and so may a test support module shared by several test programs.
 - Turning a rule off in a linter's configuration needs the owner's approval.

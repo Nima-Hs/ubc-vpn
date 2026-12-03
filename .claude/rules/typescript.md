@@ -36,6 +36,6 @@ Adds to [code style](code-style.md). Rests on the [Google TypeScript guide](http
 - A component renders one thing. Past 60 lines, move a part into a component or its state into a hook. Rules and formatting are plain functions that a unit test reaches without a window.
 - Only `main/` talks to the system. The renderer has the preload script's functions and nothing else.
 - A promise is awaited, returned, or marked `void` where its failure is handled inside. An empty `catch` says why.
-- No work at import except in the entry files (`main/index.ts`, `preload/index.ts`, `main.tsx`).
+- No work at import except in the entry files (`main/index.ts`, `preload/index.ts`, `main.tsx`) and programs run on their own.
 - Words the user reads are in `src/shared/copy/` and `settings-copy.ts`. Colours and sizes are tokens.
-- No `console` outside `scripts/`. [Biome `noConsole`]
+- No `console` outside `scripts/`, unless silenced with a reason. [Biome `noConsole`]
