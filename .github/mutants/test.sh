@@ -53,7 +53,7 @@ t=$work/missed
 shard "$t" linux-0 yes "missed a.rs:1:1: replace f with g" "unviable a.rs:1:1: replace f with g"
 shard "$t" windows-0 yes "unviable a.rs:1:1: replace f with g"
 if [ "$(summary "$t" 2)" = 1 ] && grep -q '| cargo-mutants | 0 | 1 | 0 | 0 |' "$work/summary.out" &&
-  grep -qF -- '- `a.rs:1:1: replace f with g`' "$work/summary.out"; then
+  grep -qF -- "- \`a.rs:1:1: replace f with g\`" "$work/summary.out"; then
   pass "a missed mutant fails the run and is named"
 else
   fail "a missed mutant should fail the run"; cat "$work/summary.out"
@@ -70,7 +70,7 @@ fi
 t=$work/timeout
 shard "$t" linux-0 yes "timeout a.rs:1:1: replace f with g"
 if [ "$(summary "$t" 1)" = 1 ] && grep -q '| cargo-mutants | 0 | 0 | 1 | 0 |' "$work/summary.out" &&
-  grep -qF -- '- `a.rs:1:1: replace f with g`' "$work/summary.out"; then
+  grep -qF -- "- \`a.rs:1:1: replace f with g\`" "$work/summary.out"; then
   pass "a mutant that only timed out fails the run and is named"
 else
   fail "a mutant that only timed out should fail the run"; cat "$work/summary.out"
@@ -97,7 +97,7 @@ fi
 
 t=$work/unviable-patch
 shard "$t" linux-0 yes "caught patch keep-attr" "unviable patch broken-patch"
-if [ "$(summary "$t" 1)" = 1 ] && grep -qF -- '- `patch broken-patch`' "$work/summary.out"; then
+if [ "$(summary "$t" 1)" = 1 ] && grep -qF -- "- \`patch broken-patch\`" "$work/summary.out"; then
   pass "a hand-made mutation that does not build fails the run and is named"
 else
   fail "a hand-made mutation that does not build should fail the run"; cat "$work/summary.out"
@@ -371,7 +371,7 @@ fi
 # that checks out the pull request needs that job.
 prepare=$(sed -n '/^  prepare:$/,/^  [a-z]*:$/p' "$workflow")
 first_step=$(awk '/^    steps:$/ { on = 1; next } on && /^      - / { n++ } on && n == 1' <<< "$prepare")
-if grep -qF 'if [[ $GITHUB_REF != refs/heads/test/mut-* ]]; then' <<< "$first_step" &&
+if grep -qF "if [[ \$GITHUB_REF != refs/heads/test/mut-* ]]; then" <<< "$first_step" &&
   grep -q 'exit 1' <<< "$first_step" && ! grep -q 'uses:' <<< "$first_step" &&
   [ "$(sed -n '/^  mutants:$/,/^  [a-z]*:$/p' "$workflow" | grep -c '^    needs: prepare$')" = 1 ]; then
   pass "only a test/mut-* branch can start it"
@@ -381,11 +381,16 @@ fi
 
 # A timeout is not a catch: only caught.txt takes a mutant out of the later
 # runs, and the runs over the whole workspace get a longer test time limit.
+# shellcheck disable=SC2016 # the script's own text, not to be expanded
 filter=$(grep -B 2 '"$remaining" > "$remaining.next"' "$here/shard.sh")
+# shellcheck disable=SC2016 # the script's own text, not to be expanded
+drops_caught='awk -v caught="$dir/mutants.out/caught.txt"'
+# shellcheck disable=SC2016 # the script's own text, not to be expanded
+takes_slow='"${slow[@]}"'
 if [ "$(grep -c 'remaining.next"$' "$here/shard.sh")" = 1 ] &&
-  grep -qF 'awk -v caught="$dir/mutants.out/caught.txt"' <<< "$filter" &&
+  grep -qF "$drops_caught" <<< "$filter" &&
   ! grep -qE 'timeout|missed|unviable' <<< "$filter" &&
-  [ "$(grep -F -- '--test-workspace=true' "$here/shard.sh" | grep -cF '"${slow[@]}"')" = 2 ] &&
+  [ "$(grep -F -- '--test-workspace=true' "$here/shard.sh" | grep -cF "$takes_slow")" = 2 ] &&
   [ "$(grep -cF -- '--test-workspace=true' "$here/shard.sh")" = 2 ] &&
   grep -q '^slow=(--minimum-test-timeout=[0-9]*)$' "$here/shard.sh"; then
   pass "timed-out mutants go on to the later runs, and workspace runs have a longer limit"
@@ -397,7 +402,7 @@ fi
 # each OS's jobs name it as the scripts know it.
 oses=$(sed -n 's/^        os: \[\(.*\)\]$/\1/p' "$workflow" | tr -d ' ' | tr ',' '\n')
 if [ "$oses" = "$(printf '%s\n' ubuntu-24.04 windows-latest macos-latest)" ] &&
-  grep -qF 'bash tools/.github/mutants/summary.sh reports $((SHARDS * 3))' "$workflow" &&
+  grep -qF "bash tools/.github/mutants/summary.sh reports \$((SHARDS * 3))" "$workflow" &&
   grep -qF "MUTANTS_OS: \${{ matrix.os == 'windows-latest' && 'windows' || matrix.os == 'macos-latest' && 'macos' || 'linux' }}" "$workflow"; then
   pass "Linux, Windows and macOS shards, each named for the scripts, and all counted by the summary"
 else

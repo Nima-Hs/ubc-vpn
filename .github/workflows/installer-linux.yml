@@ -134,7 +134,8 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/packages" "$RUNNER_TEMP/tools"
           bash native/linux/test-packages.sh "$RUNNER_TEMP/packages" pkg-config libdbus-1-dev rpm
-          bash native/linux/test-packages.sh "$RUNNER_TEMP/tools" $PACKAGING_TOOLS
+          read -ra tools <<< "$PACKAGING_TOOLS"
+          bash native/linux/test-packages.sh "$RUNNER_TEMP/tools" "${tools[@]}"
           rpmbuild --version
       - name: Save the pinned packages
         if: steps.packages.outputs.cache-hit != 'true'
@@ -180,7 +181,9 @@ jobs:
       # this version of it carries. fpm must find the pinned tools, with
       # the PATH pnpm gives it.
       - name: fpm finds the pinned ar, tar and xz
-        run: pnpm exec bash ../packaging/linux/check-tools.sh $PACKAGING_TOOLS
+        run: |
+          read -ra tools <<< "$PACKAGING_TOOLS"
+          pnpm exec bash ../packaging/linux/check-tools.sh "${tools[@]}"
       - name: Build the .deb and the .rpm
         run: pnpm package:linux
       - name: The app is fused and licensed, the packages are as they should be, and there is no updater
@@ -195,6 +198,7 @@ jobs:
           rpm --query --info --package ubc-vpn-*.x86_64.rpm
           for sum in ubc-vpn.deb.sha256 ubc-vpn.rpm.sha256; do
             read -r hash file < "$sum"
+            # shellcheck disable=SC2016 # backquotes are Markdown here
             printf '### %s\n\nSHA-256: `%s`\n\n' "$file" "$hash" >> "$GITHUB_STEP_SUMMARY"
           done
 

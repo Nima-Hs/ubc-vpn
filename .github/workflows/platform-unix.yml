@@ -131,7 +131,7 @@ jobs:
       # built once here and the same program is then run as each user.
       - name: Build the tests
         run: |
-          cargo test --locked -p ubc-vpn-platform --features dev-mode $PROFILE \
+          cargo test --locked -p ubc-vpn-platform --features dev-mode ${PROFILE:+"$PROFILE"} \
             --no-run --message-format=json > build.json
           tests=$(jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' build.json)
           test -x "$tests"

@@ -109,8 +109,8 @@ jobs:
       # neither is given features only the other asked for.
       - name: Build the service and the client in dev mode
         run: |
-          cargo build --locked -p ubc-vpn-service --features dev-mode $PROFILE
-          cargo test --locked -p ubc-vpn-cli --features dev-mode $PROFILE --test system --test interrupts --test service_stop --no-run
+          cargo build --locked -p ubc-vpn-service --features dev-mode ${PROFILE:+"$PROFILE"}
+          cargo test --locked -p ubc-vpn-cli --features dev-mode ${PROFILE:+"$PROFILE"} --test system --test interrupts --test service_stop --no-run
       - name: Run them together
         run: |
           # The workspace's path as this OS writes it, for the test to start.
@@ -118,7 +118,7 @@ jobs:
           [ "$RUNNER_OS" = Windows ] && service="$service.exe"
           test -x "$service"
           UBC_VPN_SYSTEM_SERVICE="$service" \
-            cargo test --locked -p ubc-vpn-cli --features dev-mode $PROFILE --test system \
+            cargo test --locked -p ubc-vpn-cli --features dev-mode ${PROFILE:+"$PROFILE"} --test system \
             -- --nocapture 2>&1 | tee system.log
       # A test that is skipped passes, so prove from the log that it ran.
       - name: The test ran and was not skipped
@@ -135,7 +135,7 @@ jobs:
         run: |
           service="$GITHUB_WORKSPACE/target/${{ matrix.profile }}/ubc-vpn-service"
           UBC_VPN_SYSTEM_SERVICE="$service" \
-            cargo test --locked -p ubc-vpn-cli --features dev-mode $PROFILE --test interrupts \
+            cargo test --locked -p ubc-vpn-cli --features dev-mode ${PROFILE:+"$PROFILE"} --test interrupts \
             -- --nocapture 2>&1 | tee interrupts.log
           if grep "SKIPPED:" interrupts.log; then
             echo "The interrupt test was skipped."
@@ -150,7 +150,7 @@ jobs:
         run: |
           service="$GITHUB_WORKSPACE/target/${{ matrix.profile }}/ubc-vpn-service"
           UBC_VPN_SYSTEM_SERVICE="$service" \
-            cargo test --locked -p ubc-vpn-cli --features dev-mode $PROFILE --test service_stop \
+            cargo test --locked -p ubc-vpn-cli --features dev-mode ${PROFILE:+"$PROFILE"} --test service_stop \
             -- --nocapture 2>&1 | tee service-stop.log
           if grep "SKIPPED:" service-stop.log; then
             echo "The service stop test was skipped."
