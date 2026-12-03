@@ -1,25 +1,58 @@
-// Signed update lists for tests, made with a throwaway key generated here.
+// Signed update lists for tests, made with throwaway keys generated here.
 // No real key is in the repository; these keys live only while a test runs.
 
-import { createHash, generateKeyPairSync, type KeyObject, sign } from "node:crypto";
-import type { TrustedKey } from "../src/main/update/keys";
-import { APP_ID, keyId, LIST_FORMAT, SIGNING_CONTEXT } from "../src/main/update/list";
+import {
+    createHash,
+    createPublicKey,
+    generateKeyPairSync,
+    type KeyObject,
+    sign,
+} from "node:crypto";
+import type { TrustedKeyPair } from "../src/main/update/keys";
+import {
+    APP_ID,
+    keyPairId,
+    LIST_FORMAT,
+    SIGNING_CONTEXT,
+    signedMessage,
+} from "../src/main/update/list";
 
+/** A throwaway pair: both private keys, and what the app would trust. */
 export interface TestKey {
-    privateKey: KeyObject;
-    trusted: TrustedKey;
+    ed25519: KeyObject;
+    mlDsa87: KeyObject;
+    trusted: TrustedKeyPair;
     id: string;
 }
 
+/** Makes a new pair. */
 export function makeKey(): TestKey {
-    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-    const x = publicKey.export({ format: "jwk" }).x as string;
-    const raw = Buffer.from(x, "base64url");
+    return pairOf(
+        generateKeyPairSync("ed25519").privateKey,
+        generateKeyPairSync("ml-dsa-87").privateKey,
+    );
+}
+
+/** Puts two private keys together as one pair. */
+export function pairOf(ed25519: KeyObject, mlDsa87: KeyObject): TestKey {
+    const rawPublic = (key: KeyObject, part: "x" | "pub") =>
+        Buffer.from(String(createPublicKey(key).export({ format: "jwk" })[part]), "base64url");
+    const raw = { ed25519: rawPublic(ed25519, "x"), mlDsa87: rawPublic(mlDsa87, "pub") };
     return {
-        privateKey,
-        trusted: { label: "test key", publicKey: raw.toString("base64") },
-        id: keyId(raw),
+        ed25519,
+        mlDsa87,
+        trusted: {
+            label: "test keys",
+            ed25519: raw.ed25519.toString("base64"),
+            mlDsa87: raw.mlDsa87.toString("base64"),
+        },
+        id: keyPairId(raw),
     };
+}
+
+/** Gives a private key in PEM, as sign.mjs reads it. */
+export function pemOf(key: KeyObject): string {
+    return key.export({ format: "pem", type: "pkcs8" }).toString();
 }
 
 export function sha256(bytes: Uint8Array): string {
@@ -47,16 +80,34 @@ export function listBody(version: string, installer: Uint8Array): Record<string,
 export function signList(
     body: unknown,
     key: TestKey,
-    options: { context?: string; keyId?: string; envelope?: Record<string, unknown> } = {},
+    options: {
+        /** Another text in front of what both keys sign. */
+        context?: string;
+        /** Another ML-DSA context string. */
+        mlDsaContext?: string;
+        /** The pair the list claims and signs for, in place of `key`. */
+        keyId?: string;
+        signatures?: Record<string, unknown>;
+        envelope?: Record<string, unknown>;
+    } = {},
 ): Buffer {
     const list = Buffer.from(typeof body === "string" ? body : JSON.stringify(body), "utf8");
-    const message = Buffer.concat([Buffer.from(options.context ?? SIGNING_CONTEXT, "utf8"), list]);
+    let message = signedMessage(options.keyId ?? key.id, list);
+    if (options.context !== undefined) {
+        const rest = message.subarray(Buffer.byteLength(SIGNING_CONTEXT));
+        message = Buffer.concat([Buffer.from(options.context, "utf8"), rest]);
+    }
+    const context = Buffer.from(options.mlDsaContext ?? SIGNING_CONTEXT, "utf8");
     return Buffer.from(
         JSON.stringify({
             format: LIST_FORMAT,
             key: options.keyId ?? key.id,
             list: list.toString("base64"),
-            signature: sign(null, message, key.privateKey).toString("base64"),
+            signatures: {
+                ed25519: sign(null, message, key.ed25519).toString("base64"),
+                "ml-dsa-87": sign(null, message, { key: key.mlDsa87, context }).toString("base64"),
+                ...options.signatures,
+            },
             ...options.envelope,
         }),
         "utf8",

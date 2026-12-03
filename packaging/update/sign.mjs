@@ -1,37 +1,45 @@
-// Writes the signed update list for a release, for the release workflow:
+// Writes the signed update list for a release, for the release workflow.
+//
+// Usage:
 //
 //   node packaging/update/sign.mjs --version <version> \
 //     --file <platform>=<installer> [--file <platform>=<installer> ...] \
-//     [--key-fd <fd>] [--out <list.json>] < private-key.pem
+//     [--key-fd <fd>] [--out <list.json>] < private-keys.pem
 //
 // The list says which installers belong to the version, by file name, size
 // and SHA-256, which this script works out from the files themselves. The
-// app trusts an installer only if it matches a list signed with a key it
-// carries. The format is in docs/architecture.md, "Updates"; the app's
-// reader is app/src/main/update/list.ts, and app/tests/update-sign.test.ts
-// checks that the two agree.
+// app trusts an installer only if it matches a list signed with both keys
+// of a pair it carries. The format is in docs/architecture.md, "Updates";
+// the app's reader is app/src/main/update/list.ts, and
+// app/tests/update-sign.test.ts and update-electron.test.ts check that the
+// two agree.
 //
-// The private key is an Ed25519 key in PKCS#8 PEM. It is read from standard
+// The private keys are an Ed25519 key and an ML-DSA-87 key, one after the
+// other in either order, each in PKCS#8 PEM. They are read from standard
 // input, or from the open file descriptor --key-fd names, never from an
-// argument or a file name, so it never appears in a command line or a
-// process list. Nothing this script prints holds it, or any part of it: it
-// prints the list's contents and the public key's id, which are public.
+// argument or a file name, so they never appear in a command line or a
+// process list. Nothing this script prints holds them, or any part of them:
+// it prints the list's contents and the pair's id, which are public.
 //
-// It checks what it writes with the app's own limits, so it never writes a
-// list the app would refuse. It stops with exit code 1 on a problem with
-// the files or the key, and 2 on a wrong command line. Messages name the
-// platform and file name of an installer, but never repeat the key, an
+// Run it with the Node version in app/.node-version. Before 24.8, Node does
+// not sign with ML-DSA and a context.
+//
+// It holds what it writes to the app's limits, and checks both signatures
+// with their public keys before writing anything, so a Node or a key that
+// signs wrongly gives no list. It stops with exit code 1 on a problem with
+// the files or the keys, and 2 on a wrong command line. Messages name the
+// platform and file name of an installer, but never repeat a key, an
 // option or a value it does not take, so a key pasted into the wrong place
 // is not echoed.
 
-import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 
 // Must match app/src/main/update/list.ts.
 const APP_ID = 'io.github.nima-hs.ubc-vpn';
-const LIST_FORMAT = 1;
-const SIGNING_CONTEXT = 'ubc-vpn update list v1\n';
+const LIST_FORMAT = 2;
+const SIGNING_CONTEXT = 'ubc-vpn update list v2\n';
 const MAX_INSTALLER_BYTES = 512 * 1024 * 1024;
 const MAX_FILES = 16;
 const MAX_PLATFORM_LENGTH = 32;
@@ -46,16 +54,16 @@ const VERSION = new RegExp(
 );
 
 function usage(problem) {
-  console.error(`sign.mjs: ${problem}`);
+  console.error(`error: ${problem}`);
   console.error(
     'usage: node sign.mjs --version <version> --file <platform>=<installer> ... ' +
-      '[--key-fd <fd>] [--out <list.json>] < private-key.pem',
+      '[--key-fd <fd>] [--out <list.json>] < private-keys.pem',
   );
   process.exit(2);
 }
 
 function fail(problem) {
-  console.error(`sign.mjs: ${problem}`);
+  console.error(`error: ${problem}`);
   process.exit(1);
 }
 
@@ -96,20 +104,31 @@ if (files.length === 0 || files.length > MAX_FILES) {
   usage(`name from 1 to ${MAX_FILES} installers with --file`);
 }
 
-let key;
+const PEM_KEY = /-----BEGIN PRIVATE KEY-----[^-]*-----END PRIVATE KEY-----/g;
+let keys;
 try {
   if (keyFd === 0 && process.stdin.isTTY) {
-    fail('the private key is read from standard input; pipe it in');
+    fail('the private keys are read from standard input; pipe them in');
   }
-  key = createPrivateKey(readFileSync(keyFd));
+  const input = readFileSync(keyFd, 'utf8');
+  if (input.replace(PEM_KEY, '').trim() !== '') {
+    fail('the key input holds something other than private keys in PEM');
+  }
+  keys = (input.match(PEM_KEY) ?? []).map((pem) => createPrivateKey(pem));
 } catch {
-  fail('could not read an Ed25519 private key in PEM from the key input');
+  fail('could not read the private keys in PEM from the key input');
 }
-if (key.asymmetricKeyType !== 'ed25519') {
-  fail('the key is not an Ed25519 private key');
+const ed25519 = keys.find((key) => key.asymmetricKeyType === 'ed25519');
+const mlDsa87 = keys.find((key) => key.asymmetricKeyType === 'ml-dsa-87');
+if (keys.length !== 2 || ed25519 === undefined || mlDsa87 === undefined) {
+  fail('the key input must hold one Ed25519 and one ML-DSA-87 private key, and nothing else');
 }
-const raw = Buffer.from(createPublicKey(key).export({ format: 'jwk' }).x, 'base64url');
-const keyId = createHash('sha256').update(raw).digest('hex').slice(0, 16);
+const rawPublic = (key, part) =>
+  Buffer.from(createPublicKey(key).export({ format: 'jwk' })[part], 'base64url');
+const pairId = createHash('sha256')
+  .update(rawPublic(ed25519, 'x'))
+  .update(rawPublic(mlDsa87, 'pub'))
+  .digest('hex');
 
 // The size and the SHA-256 from one read of one open file, so they are of
 // the same bytes. Stops past the largest size the app accepts.
@@ -168,13 +187,34 @@ const list = Buffer.from(
   `${JSON.stringify({ format: LIST_FORMAT, app: APP_ID, version, files: entries }, null, 2)}\n`,
   'utf8',
 );
-const signature = sign(null, Buffer.concat([Buffer.from(SIGNING_CONTEXT, 'utf8'), list]), key);
+const message = Buffer.concat([Buffer.from(`${SIGNING_CONTEXT}${pairId}\n`, 'utf8'), list]);
+const context = Buffer.from(SIGNING_CONTEXT, 'utf8');
+const signatures = {
+  ed25519: sign(null, message, ed25519),
+  mlDsa87: sign(null, message, { key: mlDsa87, context }),
+};
+
+// A Node too old for the context leaves it out of signing and checking alike,
+// so the signature must also fail to verify without it.
+const edPublic = createPublicKey(ed25519);
+const mlPublic = createPublicKey(mlDsa87);
+if (
+  !verify(null, message, edPublic, signatures.ed25519) ||
+  !verify(null, message, { key: mlPublic, context }, signatures.mlDsa87) ||
+  verify(null, message, mlPublic, signatures.mlDsa87)
+) {
+  fail('a signature does not verify; use the Node version in app/.node-version and whole keys');
+}
+
 const envelope = `${JSON.stringify(
   {
     format: LIST_FORMAT,
-    key: keyId,
+    key: pairId,
     list: list.toString('base64'),
-    signature: signature.toString('base64'),
+    signatures: {
+      ed25519: signatures.ed25519.toString('base64'),
+      'ml-dsa-87': signatures.mlDsa87.toString('base64'),
+    },
   },
   null,
   2,
@@ -185,7 +225,7 @@ if (out === null) {
 } else {
   writeFileSync(out, envelope);
 }
-console.error(`signed the list for ${version} with key ${keyId}:`);
+console.error(`signed the list for ${version} with key pair ${pairId}:`);
 for (const entry of entries) {
   console.error(`  ${entry.platform}  ${entry.name}  ${entry.size} bytes  sha256 ${entry.sha256}`);
 }

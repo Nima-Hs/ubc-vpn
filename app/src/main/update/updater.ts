@@ -21,7 +21,7 @@ import {
     readLimited,
     Stalled,
 } from "./github";
-import { releaseKeyProblems, type TrustedKey } from "./keys";
+import { releaseKeyProblems, type TrustedKeyPair } from "./keys";
 import {
     chooseUpdate,
     MAX_LIST_BYTES,
@@ -53,7 +53,7 @@ export interface UpdaterOptions {
     platform: string | null;
     /** From `updatesFolder`. */
     folder: string | null;
-    keys: readonly TrustedKey[];
+    keys: readonly TrustedKeyPair[];
     /** Only an installed app updates itself. */
     packaged: boolean;
     now: () => number;

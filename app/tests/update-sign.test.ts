@@ -1,34 +1,46 @@
 // packaging/update/sign.mjs, which the release workflow will run, checked
-// against the app's own reader with a throwaway key made here.
+// against the app's own reader with throwaway keys made here.
 
 import { spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { verifyUpdateList } from "../src/main/update/list";
-import { makeKey, sha256 } from "./update-harness";
+import { MAX_LIST_BYTES, verifyUpdateList } from "../src/main/update/list";
+import { makeKey, pemOf, sha256 } from "./update-harness";
 
 const SCRIPT = resolve(__dirname, "../../packaging/update/sign.mjs");
 const key = makeKey();
-const pem = key.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
-// The secret part of the key, as it would appear if printed in any form.
-const secretX = key.privateKey.export({ format: "jwk" }).d as string;
+const ed25519Pem = pemOf(key.ed25519);
+const mlDsa87Pem = pemOf(key.mlDsa87);
+const pem = ed25519Pem + mlDsa87Pem;
+// The secret parts of the keys, as they would appear if printed in any form.
+const secrets = [
+    String(key.ed25519.export({ format: "jwk" }).d),
+    String(key.mlDsa87.export({ format: "jwk" }).priv),
+];
 const secretForms = [
-    pem.split("\n")[1] as string,
-    secretX,
-    Buffer.from(secretX, "base64url").toString("base64"),
+    ...pem.split("\n").filter((line) => line !== "" && !line.startsWith("-----")),
+    ...secrets.flatMap((secret) => {
+        const bytes = Buffer.from(secret, "base64url");
+        return [secret, bytes.toString("base64"), bytes.toString("hex")];
+    }),
 ];
 const installer = Buffer.from("a stand-in for the Windows setup program");
 
 let folder: string;
 let installerPath: string;
+/** An installer with the longest name a list may give. */
+let longestPath: string;
 
 beforeAll(async () => {
     folder = await mkdtemp(join(tmpdir(), "upd-sign-"));
     installerPath = join(folder, "ubc-vpn-setup-0.2.0-x64.exe");
     await writeFile(installerPath, installer);
+    longestPath = join(folder, "n".repeat(128));
+    await writeFile(longestPath, installer);
 });
 afterAll(async () => {
     await rm(folder, { recursive: true, force: true });
@@ -101,12 +113,93 @@ describe("signing an update list", () => {
         expectNoSecret(result.stdout + result.stderr);
     });
 
-    it("refuses a key that is not Ed25519, or no key", () => {
-        const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-        const ec = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    it("takes the two keys in either order", () => {
         const args = ["--version", "0.2.0", "--file", `windows-x64=${installerPath}`];
-        expect(run(args, ec).status).toBe(1);
-        expect(run(args, "").status).toBe(1);
+        const result = run(args, mlDsa87Pem + ed25519Pem);
+        expect(result.status, result.stderr).toBe(0);
+        const list = verifyUpdateList(Buffer.from(result.stdout), [key.trusted]);
+        expect(list.version).toBe("0.2.0");
+    });
+
+    it("refuses anything but one key of each kind, and repeats none of it", () => {
+        const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+        const ec = pemOf(privateKey);
+        const level3 = pemOf(generateKeyPairSync("ml-dsa-65").privateKey);
+        const args = ["--version", "0.2.0", "--file", `windows-x64=${installerPath}`];
+        const broken = ed25519Pem.replace("MC4C", "AAAA");
+        expect(broken).not.toBe(ed25519Pem);
+        for (const input of [
+            "",
+            ec,
+            ed25519Pem,
+            mlDsa87Pem,
+            ed25519Pem + ed25519Pem,
+            mlDsa87Pem + mlDsa87Pem,
+            ed25519Pem + level3,
+            ec + mlDsa87Pem,
+            pem + ed25519Pem,
+            pem + ec,
+            `${pem}trailing`,
+            `leading${pem}`,
+            broken + mlDsa87Pem,
+            ed25519Pem + mlDsa87Pem.slice(0, -30),
+        ]) {
+            const result = run(args, input);
+            expect(result.status, result.stderr).toBe(1);
+            expect(result.stdout).toBe("");
+            expectNoSecret(result.stderr);
+        }
+    });
+
+    it("writes nothing when a signature is wrong, or was made without the context", async () => {
+        const out = join(folder, "upd-unwritten.json");
+        const patch = join(folder, "upd-patch.cjs");
+        const args = ["--version", "0.2.0", "--file", `windows-x64=${installerPath}`];
+        const runPatched = async (body: string) => {
+            await writeFile(
+                patch,
+                `const crypto = require("node:crypto");
+                const { sign, verify } = crypto;
+                ${body}
+                require("node:module").syncBuiltinESMExports();`,
+            );
+            return spawnSync(
+                process.execPath,
+                ["--require", patch, SCRIPT, ...args, "--out", out],
+                { input: pem, encoding: "utf8" },
+            );
+        };
+        const flip = (kind: string) => `crypto.sign = (hash, message, key) => {
+            const signature = sign(hash, message, key);
+            if ((key.key ?? key).asymmetricKeyType === "${kind}") signature[0] ^= 1;
+            return signature;
+        };`;
+        // What Node before 24.8 does: the context is not used, and no one says so.
+        const noContext = `crypto.sign = (hash, message, key) => sign(hash, message, key.key ?? key);
+        crypto.verify = (hash, message, key, signature) =>
+            verify(hash, message, key.key ?? key, signature);`;
+        for (const body of [flip("ed25519"), flip("ml-dsa-87"), noContext]) {
+            const result = await runPatched(body);
+            expect(result.status, result.stderr).toBe(1);
+            expect(result.stderr).toMatch(/does not verify/);
+            expectNoSecret(result.stdout + result.stderr);
+            expect(existsSync(out)).toBe(false);
+        }
+        // The same run with nothing changed works, so the patches are what it stopped on.
+        expect((await runPatched("")).status).toBe(0);
+        expect(existsSync(out)).toBe(true);
+    });
+
+    it("stays well inside the app's limit with as many installers as a list may hold", () => {
+        const args = ["--version", `0.2.0-${"a".repeat(58)}`];
+        for (let at = 0; at < 16; at++) {
+            args.push("--file", `${String(at).padStart(2, "0")}${"p".repeat(30)}=${longestPath}`);
+        }
+        const result = run(args, pem);
+        expect(result.status, result.stderr).toBe(0);
+        const bytes = Buffer.from(result.stdout);
+        expect(verifyUpdateList(bytes, [key.trusted]).files).toHaveLength(16);
+        expect(bytes.length).toBeLessThan(MAX_LIST_BYTES / 2);
     });
 
     it("keeps to the app's limits on the version and the number of installers", async () => {
