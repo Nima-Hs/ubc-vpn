@@ -23,7 +23,7 @@ Not taken from the shell guide: 80 columns, rewriting a script over 100 lines (b
 - `#!/usr/bin/env bash` and `set -euo pipefail`. Exempt: a file that is sourced, which says "Source it; do not run it", and package scripts.
 - Quote expansions. Use `$(...)`, arrays for argument lists, and `local` in functions.
 - Functions and variables are `lower_case`; constants and exported variables are `UPPER_CASE`. A function that is not short and obvious has a comment with its arguments and output.
-- If you run ShellCheck, silence with `# shellcheck disable=SC1234 # reason`, before one command.
+- If you run ShellCheck, silence with `# shellcheck disable=SC1234 # reason`, before one command or function.
 - Versions and checksums are in a file of their own (`*.lock`, `*.pin`) where more than one script needs them.
 
 ## PowerShell, NSIS, Python and Node
