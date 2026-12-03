@@ -19,7 +19,7 @@ import { listBody, makeKey, pemOf, signList } from "./update-harness";
 const SCRIPT = resolve(__dirname, "../../packaging/update/sign.mjs");
 const LIST = resolve(__dirname, "../src/main/update/list.ts");
 // The electron package's main export is the path of its program.
-const electron = createRequire(__filename)("electron") as string;
+const electron = String(createRequire(__filename)("electron"));
 const key = makeKey();
 const body = listBody("0.2.0", Buffer.from("not really an installer"));
 
@@ -33,7 +33,7 @@ process.stdin.on("end", () => {
         try {
             return verifyUpdateList(Buffer.from(list, "base64"), pairs).version;
         } catch (error) {
-            return error.name + ": " + error.message;
+            return String(error);
         }
     });
     console.log(JSON.stringify({ electron: process.versions.electron, results }));
@@ -107,7 +107,7 @@ it("refuses in Electron what it refuses in plain Node", () => {
         try {
             return verifyUpdateList(list, pairs).version;
         } catch (error) {
-            return `${(error as Error).name}: ${(error as Error).message}`;
+            return String(error);
         }
     });
     expect(here.every((result) => result.startsWith("UpdateRefused: "))).toBe(true);

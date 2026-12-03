@@ -3,6 +3,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,13 +13,14 @@ import { makeKey, pemOf, sha256 } from "./update-harness";
 
 const SCRIPT = resolve(__dirname, "../../packaging/update/sign.mjs");
 const key = makeKey();
-const pems = [pemOf(key.ed25519), pemOf(key.mlDsa87)];
-const pem = pems.join("");
+const ed25519Pem = pemOf(key.ed25519);
+const mlDsa87Pem = pemOf(key.mlDsa87);
+const pem = ed25519Pem + mlDsa87Pem;
 // The secret parts of the keys, as they would appear if printed in any form.
 const secrets = [
-    key.ed25519.export({ format: "jwk" }).d,
-    key.mlDsa87.export({ format: "jwk" }).priv,
-] as string[];
+    String(key.ed25519.export({ format: "jwk" }).d),
+    String(key.mlDsa87.export({ format: "jwk" }).priv),
+];
 const secretForms = [
     ...pem.split("\n").filter((line) => line !== "" && !line.startsWith("-----")),
     ...secrets.flatMap((secret) => {
@@ -113,7 +115,7 @@ describe("signing an update list", () => {
 
     it("takes the two keys in either order", () => {
         const args = ["--version", "0.2.0", "--file", `windows-x64=${installerPath}`];
-        const result = run(args, [...pems].reverse().join(""));
+        const result = run(args, mlDsa87Pem + ed25519Pem);
         expect(result.status, result.stderr).toBe(0);
         const list = verifyUpdateList(Buffer.from(result.stdout), [key.trusted]);
         expect(list.version).toBe("0.2.0");
@@ -123,31 +125,69 @@ describe("signing an update list", () => {
         const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
         const ec = pemOf(privateKey);
         const level3 = pemOf(generateKeyPairSync("ml-dsa-65").privateKey);
-        const [ed25519, mlDsa87] = pems as [string, string];
         const args = ["--version", "0.2.0", "--file", `windows-x64=${installerPath}`];
-        const broken = ed25519.replace("MC4C", "AAAA");
-        expect(broken).not.toBe(ed25519);
+        const broken = ed25519Pem.replace("MC4C", "AAAA");
+        expect(broken).not.toBe(ed25519Pem);
         for (const input of [
             "",
             ec,
-            ed25519,
-            mlDsa87,
-            ed25519 + ed25519,
-            mlDsa87 + mlDsa87,
-            ed25519 + level3,
-            ec + mlDsa87,
-            pem + ed25519,
+            ed25519Pem,
+            mlDsa87Pem,
+            ed25519Pem + ed25519Pem,
+            mlDsa87Pem + mlDsa87Pem,
+            ed25519Pem + level3,
+            ec + mlDsa87Pem,
+            pem + ed25519Pem,
             pem + ec,
             `${pem}trailing`,
             `leading${pem}`,
-            broken + mlDsa87,
-            ed25519 + mlDsa87.slice(0, -30),
+            broken + mlDsa87Pem,
+            ed25519Pem + mlDsa87Pem.slice(0, -30),
         ]) {
             const result = run(args, input);
             expect(result.status, result.stderr).toBe(1);
             expect(result.stdout).toBe("");
             expectNoSecret(result.stderr);
         }
+    });
+
+    it("writes nothing when a signature is wrong, or was made without the context", async () => {
+        const out = join(folder, "upd-unwritten.json");
+        const patch = join(folder, "upd-patch.cjs");
+        const args = ["--version", "0.2.0", "--file", `windows-x64=${installerPath}`];
+        const runPatched = async (body: string) => {
+            await writeFile(
+                patch,
+                `const crypto = require("node:crypto");
+                const { sign, verify } = crypto;
+                ${body}
+                require("node:module").syncBuiltinESMExports();`,
+            );
+            return spawnSync(
+                process.execPath,
+                ["--require", patch, SCRIPT, ...args, "--out", out],
+                { input: pem, encoding: "utf8" },
+            );
+        };
+        const flip = (kind: string) => `crypto.sign = (hash, message, key) => {
+            const signature = sign(hash, message, key);
+            if ((key.key ?? key).asymmetricKeyType === "${kind}") signature[0] ^= 1;
+            return signature;
+        };`;
+        // What Node before 24.8 does: the context is not used, and no one says so.
+        const noContext = `crypto.sign = (hash, message, key) => sign(hash, message, key.key ?? key);
+        crypto.verify = (hash, message, key, signature) =>
+            verify(hash, message, key.key ?? key, signature);`;
+        for (const body of [flip("ed25519"), flip("ml-dsa-87"), noContext]) {
+            const result = await runPatched(body);
+            expect(result.status, result.stderr).toBe(1);
+            expect(result.stderr).toMatch(/does not verify/);
+            expectNoSecret(result.stdout + result.stderr);
+            expect(existsSync(out)).toBe(false);
+        }
+        // The same run with nothing changed works, so the patches are what it stopped on.
+        expect((await runPatched("")).status).toBe(0);
+        expect(existsSync(out)).toBe(true);
     });
 
     it("stays well inside the app's limit with as many installers as a list may hold", () => {

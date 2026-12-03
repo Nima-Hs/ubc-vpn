@@ -1,7 +1,7 @@
 // Fails while the app trusts no real pair of update keys: the placeholder
-// in either half in src/main/update/keys.ts, a malformed key, or none. A build that ships
-// with the placeholder can never install an update, so the release
-// workflow runs this (`pnpm check:release`) before it builds anything.
+// in either half in src/main/update/keys.ts, a malformed key, or none. A
+// build that ships with the placeholder can never install an update, so the
+// release workflow runs this (`pnpm check:release`) before it builds anything.
 // Test and development builds keep the placeholder and do not run it.
 //
 // keys.ts imports nothing, so Node loads it as it is, stripping its types.

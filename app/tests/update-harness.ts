@@ -17,6 +17,7 @@ import {
     signedMessage,
 } from "../src/main/update/list";
 
+/** A throwaway pair: both private keys, and what the app would trust. */
 export interface TestKey {
     ed25519: KeyObject;
     mlDsa87: KeyObject;
@@ -24,6 +25,7 @@ export interface TestKey {
     id: string;
 }
 
+/** Makes a new pair. */
 export function makeKey(): TestKey {
     return pairOf(
         generateKeyPairSync("ed25519").privateKey,
@@ -31,10 +33,10 @@ export function makeKey(): TestKey {
     );
 }
 
-/** The two private keys as one pair. */
+/** Puts two private keys together as one pair. */
 export function pairOf(ed25519: KeyObject, mlDsa87: KeyObject): TestKey {
     const rawPublic = (key: KeyObject, part: "x" | "pub") =>
-        Buffer.from(createPublicKey(key).export({ format: "jwk" })[part] as string, "base64url");
+        Buffer.from(String(createPublicKey(key).export({ format: "jwk" })[part]), "base64url");
     const raw = { ed25519: rawPublic(ed25519, "x"), mlDsa87: rawPublic(mlDsa87, "pub") };
     return {
         ed25519,
@@ -48,7 +50,7 @@ export function pairOf(ed25519: KeyObject, mlDsa87: KeyObject): TestKey {
     };
 }
 
-/** A private key in PEM, as sign.mjs reads it. */
+/** Gives a private key in PEM, as sign.mjs reads it. */
 export function pemOf(key: KeyObject): string {
     return key.export({ format: "pem", type: "pkcs8" }).toString();
 }

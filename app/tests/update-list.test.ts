@@ -36,8 +36,9 @@ function refusal(run: () => unknown): string {
 }
 
 /**
- * The same bytes in base64 that is not canonical: the unused bits of the last
- * digit set, or a line break after it when it has none.
+ * Gives the same bytes in base64 that is not canonical.
+ *
+ * The unused bits of the last digit are set, or a line break follows when it has none.
  */
 function nonCanonical(canonical: string): string {
     const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -50,7 +51,7 @@ function nonCanonical(canonical: string): string {
     return `${canonical.slice(0, last)}${digits.charAt(digit | 1)}${"=".repeat(padding)}`;
 }
 
-/** What each half signs for one body, so tests can take a list apart. */
+/** Gives a list's two signatures, so tests can take it apart. */
 function signaturesOf(list: Buffer): { ed25519: string; "ml-dsa-87": string } {
     return JSON.parse(list.toString()).signatures;
 }
@@ -212,6 +213,49 @@ describe("trusting an update list", () => {
         }
     });
 
+    it("refuses a correctly signed list that is not canonical base64", () => {
+        const body = listBody("0.2.0", installer);
+        for (const note of ["", "a", "aa"]) {
+            const good = JSON.parse(signList({ ...body, note }, key).toString());
+            const odd = nonCanonical(good.list);
+            expect(Buffer.from(odd, "base64")).toEqual(Buffer.from(good.list, "base64"));
+            const carried = Buffer.from(JSON.stringify({ ...good, list: odd }));
+            expect(refusal(() => verifyUpdateList(carried, [key.trusted]))).toMatch(
+                /expected form/,
+            );
+        }
+    });
+
+    it("checks the signatures over the exact bytes, not the text they decode to", () => {
+        const good = JSON.parse(
+            signList({ ...listBody("0.2.0", installer), note: "\u{FFFD}" }, key).toString(),
+        );
+        const signed = Buffer.from(good.list, "base64");
+        const at = signed.indexOf("\u{FFFD}");
+        const changed = Buffer.concat([
+            signed.subarray(0, at),
+            Buffer.from([0xff]),
+            signed.subarray(at + Buffer.byteLength("\u{FFFD}")),
+        ]);
+        expect(changed.toString("utf8")).toBe(signed.toString("utf8"));
+        const carried = Buffer.from(JSON.stringify({ ...good, list: changed.toString("base64") }));
+        expect(refusal(() => verifyUpdateList(carried, [key.trusted]))).toMatch(/not valid/);
+    });
+
+    it("takes the format only as the number, in the envelope and in the signed body", () => {
+        const body = listBody("0.2.0", installer);
+        for (const format of ["2", [2], undefined]) {
+            for (const signed of [
+                signList(body, key, { envelope: { format } }),
+                signList({ ...body, format }, key),
+            ]) {
+                expect(refusal(() => verifyUpdateList(signed, [key.trusted]))).toMatch(
+                    /format this app reads/,
+                );
+            }
+        }
+    });
+
     it("refuses the signatures the other way round", () => {
         const body = listBody("0.2.0", installer);
         const good = signaturesOf(signList(body, key));
@@ -284,7 +328,7 @@ describe("trusting an update list", () => {
                 Buffer.concat([raw, Buffer.from([0])]).toString("base64"),
                 raw.subarray(1).toString("base64"),
                 Buffer.alloc(raw.length).toString("base64"),
-                Buffer.from(other.pub as string, "base64url").toString("base64"),
+                Buffer.from(String(other.pub), "base64url").toString("base64"),
                 PLACEHOLDER_KEY,
                 "",
             ]) {

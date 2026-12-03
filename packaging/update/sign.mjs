@@ -1,4 +1,6 @@
-// Writes the signed update list for a release, for the release workflow:
+// Writes the signed update list for a release, for the release workflow.
+//
+// Usage:
 //
 //   node packaging/update/sign.mjs --version <version> \
 //     --file <platform>=<installer> [--file <platform>=<installer> ...] \
@@ -20,16 +22,17 @@
 // it prints the list's contents and the pair's id, which are public.
 //
 // Run it with the Node version in app/.node-version. Before 24.8, Node does
-// not sign with ML-DSA and a context, and the app refuses the list.
+// not sign with ML-DSA and a context.
 //
-// It checks what it writes with the app's own limits, so it never writes a
-// list the app would refuse. It stops with exit code 1 on a problem with
+// It holds what it writes to the app's limits, and checks both signatures
+// with their public keys before writing anything, so a Node or a key that
+// signs wrongly gives no list. It stops with exit code 1 on a problem with
 // the files or the keys, and 2 on a wrong command line. Messages name the
 // platform and file name of an installer, but never repeat a key, an
 // option or a value it does not take, so a key pasted into the wrong place
 // is not echoed.
 
-import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 
@@ -51,7 +54,7 @@ const VERSION = new RegExp(
 );
 
 function usage(problem) {
-  console.error(`sign.mjs: ${problem}`);
+  console.error(`error: ${problem}`);
   console.error(
     'usage: node sign.mjs --version <version> --file <platform>=<installer> ... ' +
       '[--key-fd <fd>] [--out <list.json>] < private-keys.pem',
@@ -60,7 +63,7 @@ function usage(problem) {
 }
 
 function fail(problem) {
-  console.error(`sign.mjs: ${problem}`);
+  console.error(`error: ${problem}`);
   process.exit(1);
 }
 
@@ -186,14 +189,31 @@ const list = Buffer.from(
 );
 const message = Buffer.concat([Buffer.from(`${SIGNING_CONTEXT}${pairId}\n`, 'utf8'), list]);
 const context = Buffer.from(SIGNING_CONTEXT, 'utf8');
+const signatures = {
+  ed25519: sign(null, message, ed25519),
+  mlDsa87: sign(null, message, { key: mlDsa87, context }),
+};
+
+// A Node too old for the context leaves it out of signing and checking alike,
+// so the signature must also fail to verify without it.
+const edPublic = createPublicKey(ed25519);
+const mlPublic = createPublicKey(mlDsa87);
+if (
+  !verify(null, message, edPublic, signatures.ed25519) ||
+  !verify(null, message, { key: mlPublic, context }, signatures.mlDsa87) ||
+  verify(null, message, mlPublic, signatures.mlDsa87)
+) {
+  fail('a signature does not verify; use the Node version in app/.node-version and whole keys');
+}
+
 const envelope = `${JSON.stringify(
   {
     format: LIST_FORMAT,
     key: pairId,
     list: list.toString('base64'),
     signatures: {
-      ed25519: sign(null, message, ed25519).toString('base64'),
-      'ml-dsa-87': sign(null, message, { key: mlDsa87, context }).toString('base64'),
+      ed25519: signatures.ed25519.toString('base64'),
+      'ml-dsa-87': signatures.mlDsa87.toString('base64'),
     },
   },
   null,

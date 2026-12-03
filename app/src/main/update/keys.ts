@@ -7,8 +7,9 @@
 // it with Node alone.
 
 /**
- * Two keys trusted together, and only together: a list counts only if both
- * have signed it. Each is its raw public key bytes in base64, which is the
+ * Two public keys trusted together, and only together.
+ *
+ * A list counts only if both have signed it. Each is its raw public key bytes in base64, which is the
  * key's JWK `x` (Ed25519) or `pub` (ML-DSA-87) in plain base64.
  */
 export interface TrustedKeyPair {
@@ -19,13 +20,16 @@ export interface TrustedKeyPair {
 }
 
 /**
- * Stands in for both halves of the real pair until the owner adds them. It
- * is not a key: the verifier trusts nothing with it, and `pnpm check:release`
+ * Stands in for both halves of the real pair until the owner adds them.
+ *
+ * It is not a key: the verifier trusts nothing with it, and `pnpm check:release`
  * fails while it is here, so a release cannot ship it.
  */
 export const PLACEHOLDER_KEY = "PLACEHOLDER-NOT-A-KEY-REPLACE-BEFORE-RELEASE";
 
 /**
+ * The pairs this app trusts.
+ *
  * To rotate, add a new pair here, both halves new, and release; once that
  * version is out, sign with the new pair; later, remove the old one. A half
  * is never replaced alone or moved to another pair.
@@ -42,8 +46,9 @@ const ED25519_KEY_BYTES = 32;
 const ML_DSA_87_KEY_BYTES = 2592;
 
 /**
- * A key's raw bytes, or `null` unless the text is exactly their base64:
- * re-encoding the bytes must give the same text back. One byte repeated,
+ * Gives a key's raw bytes, or `null` unless the text is exactly their base64.
+ *
+ * Re-encoding the bytes must give the same text back. One byte repeated,
  * such as all zeros, is filler, not a key.
  */
 function rawKey(text: string, length: number): Buffer | null {
@@ -55,7 +60,9 @@ function rawKey(text: string, length: number): Buffer | null {
 }
 
 /**
- * The raw bytes of both halves, or `null` unless both are keys. The verifier
+ * Gives the raw bytes of both halves, or `null` unless both are keys.
+ *
+ * The verifier
  * and the release check use the same rule, so a pair the check passes is one
  * the app trusts. One with the placeholder in either half is never one.
  */
@@ -66,9 +73,11 @@ export function rawKeyPair(pair: TrustedKeyPair): { ed25519: Buffer; mlDsa87: Bu
 }
 
 /**
- * What stops a release from shipping these pairs: a half that is the
- * placeholder, or not a key of its kind in base64; a half listed twice, even
- * in two different pairs; or no pair at all. Empty when they can ship.
+ * Lists what stops a release from shipping these pairs. Empty when they can ship.
+ *
+ * A problem is a half that is the placeholder, or not a key of its kind in
+ * base64; a half listed twice, even in two different pairs; or no pair at
+ * all.
  */
 export function releaseKeyProblems(pairs: readonly TrustedKeyPair[]): string[] {
     const problems: string[] = [];
