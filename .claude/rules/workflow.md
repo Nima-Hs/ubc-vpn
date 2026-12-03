@@ -7,7 +7,7 @@ Trunk-based development with Conventional Commits. `main` is the only long-lived
 - Never commit directly to `main`. Start every piece of work on a new branch from an up-to-date `main`.
 - Name branches `<type>/<short-description>` or `<type>/<issue-number>-<short-description>`: lowercase kebab-case, 50 characters or fewer. Examples: `feat/split-tunnel`, `fix/12-dns-leak-on-reconnect`.
 - Keep branches short-lived and focused on one change. Rebase on `main`; do not merge `main` into the branch.
-- Integrate through a squash-merged pull request, then delete the branch. No `develop` or release branches.
+- Integrate through a squash-merged pull request, then delete the branch and its worktree, here and on GitHub. No `develop` or release branches.
 - Branches created by bots (for example `dependabot/*`) are exempt from the naming format.
 
 ## Commits and PR titles
@@ -18,7 +18,7 @@ Follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.
 - Description: imperative mood, lowercase, no trailing period, 72 characters or fewer.
 - The body explains what and why, not how. Reference issues in footers: `Closes: #12`.
 - Breaking changes: add `!` before the colon and a `BREAKING CHANGE: <description>` footer.
-- One logical change per commit.
+- One logical change per commit, whole: its code, tests and documents together.
 - A PR title uses the same format. It becomes the commit on `main` and a changelog line, so describe the effect for users, not the implementation.
 
 ## Versions and changelog

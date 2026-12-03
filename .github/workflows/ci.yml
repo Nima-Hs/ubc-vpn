@@ -287,17 +287,29 @@ jobs:
           bash .github/help/compare.sh "$RUNNER_TEMP/help/Windows.txt" \
             "$RUNNER_TEMP/help/macOS.txt" "$RUNNER_TEMP/help/Linux.txt"
 
+  # Every shell script and workflow, with the pinned ShellCheck and actionlint.
+  lint-scripts:
+    name: Scripts and workflows lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash .github/lint/lint.sh
+
   # The single required check. It keeps one stable name while the jobs behind
   # it change, and fails if any of them failed or was skipped.
   check:
     if: always()
-    needs: [test, mutants-tools, help-text]
+    needs: [test, mutants-tools, help-text, lint-scripts]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - run: test "${{ needs.test.result }}" = "success"
       - run: test "${{ needs.mutants-tools.result }}" = "success"
       - run: test "${{ needs.help-text.result }}" = "success"
+      - run: test "${{ needs.lint-scripts.result }}" = "success"
 
   deny:
     name: Licences and advisories
