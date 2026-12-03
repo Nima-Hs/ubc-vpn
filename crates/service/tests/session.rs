@@ -3,12 +3,15 @@
 
 mod harness;
 
+use std::net::Ipv4Addr;
+
 use harness::*;
 use ubc_vpn_core::policy::Policy;
 use ubc_vpn_core::protocol::LogLevel;
+use ubc_vpn_core::routes::{Ipv4Net, RouteSet};
 use ubc_vpn_engine::{CloseMode, Gateway};
-use ubc_vpn_platform::SplitDns;
 use ubc_vpn_platform::fake::PHYSICAL_INTERFACE;
+use ubc_vpn_platform::{Routes, SplitDns, Verified};
 use ubc_vpn_service::DNS_UNCONFIRMED;
 
 const ACCEPTED: Result<ResponseBody, ErrorCode> = Ok(ResponseBody::Accepted);
@@ -876,9 +879,9 @@ fn on_local(own: &[[u8; 4]], on_link: &[&str], subnets: &[&str]) -> (Rig, ConnSt
 fn a_route_into_a_local_network_is_refused_before_the_gateway_is_contacted() {
     let home = ["192.168.0.0/24"];
     let refused: [(&[&str], &[&str]); 4] = [
-        // The home network itself, and a part of it.
+        // The home network itself, and the part with its router.
         (&home, &["10.255.0.0/24", "192.168.0.0/24"]),
-        (&home, &["192.168.0.128/25"]),
+        (&home, &["192.168.0.0/25"]),
         // The router, when no network the machine is on holds it.
         (&[], &["192.168.0.0/16"]),
         // The gateway's own address.
@@ -893,6 +896,363 @@ fn a_route_into_a_local_network_is_refused_before_the_gateway_is_contacted() {
             "the gateway was contacted: {why}"
         );
         assert!(rig.is_clean(), "{why}");
+    }
+}
+
+/// A rig on a made-up public Wi-Fi that is all of 10.0.0.0/8.
+fn on_wifi() -> Rig {
+    on_wifi_with(|_| {})
+}
+
+fn on_wifi_with(edit: impl FnOnce(&mut Script)) -> Rig {
+    let mut rig = Rig::scripted(policy('A', ""), edit);
+    rig.start().unwrap();
+    rig.fake
+        .set_local(&[[10, 1, 2, 3].into()], &["10.0.0.0/8".parse().unwrap()]);
+    rig.fake.set_router([10, 9, 9, 9].into());
+    rig.fake.set_dns_servers(Some(&[[10, 8, 8, 8].into()]));
+    rig
+}
+
+// The bug: on a Wi-Fi that is all of 10.0.0.0/8, every campus subnet in it
+// was refused. It connects, the rest of the Wi-Fi stays direct, and a route
+// change, judged by the same rule, adds another and drops the first.
+#[test]
+fn a_route_inside_a_wide_local_network_connects() {
+    let rig = on_wifi();
+    let mut alice = rig.owner();
+    let state = alice.connect_ends(connect(COOKIE, GATEWAY, &["10.200.7.0/24"], &[]));
+    assert!(matches!(state, ConnState::Connected { .. }), "{state:?}");
+    let tunnel = |addr: [u8; 4]| rig.fake.uses_interface(addr.into(), "fake0");
+    assert_eq!(tunnel([10, 200, 7, 9]), Verified::Yes);
+    for direct in [[10, 200, 8, 9], [10, 9, 9, 9], [10, 8, 8, 8]] {
+        assert_eq!(tunnel(direct), Verified::No, "{direct:?}");
+    }
+    let change = |subnet: &str| {
+        RequestBody::UpdateRoutes(RouteSet {
+            subnets: vec![subnet.parse().unwrap()],
+            dns_domains: vec![],
+        })
+    };
+    for needed in ["10.9.9.0/24", "10.8.8.0/24", "10.1.2.0/24", "10.0.0.0/8"] {
+        let refused = alice.ask(change(needed));
+        assert_eq!(refused, Err(ErrorCode::RouteRefused), "{needed}");
+    }
+    assert_eq!(alice.ask(change("10.200.8.0/24")), ACCEPTED);
+    let state = alice.state();
+    assert!(matches!(state, ConnState::Connected { .. }), "{state:?}");
+    assert_eq!(tunnel([10, 200, 8, 9]), Verified::Yes);
+    assert_eq!(tunnel([10, 200, 7, 9]), Verified::No);
+}
+
+// Security rule: what the machine needs on that Wi-Fi refuses the subnet
+// before the gateway is contacted, and so does not knowing its DNS servers.
+#[test]
+fn a_route_that_takes_what_the_machine_needs_is_refused() {
+    let needed = ["10.9.9.0/24", "10.8.8.0/24", "10.1.2.0/24", "10.0.0.0/8"];
+    let refused = |rig: Rig, subnet: &str| {
+        let request = connect(COOKIE, GATEWAY, &[subnet], &[]);
+        let state = rig.owner().connect_ends(request);
+        assert!(failed_with(&state, ErrorCode::RouteRefused), "{subnet}");
+        assert!(rig.spy.opens().is_empty(), "the gateway was contacted");
+        assert!(rig.is_clean());
+    };
+    for subnet in needed {
+        refused(on_wifi(), subnet);
+    }
+    let unknown = on_wifi();
+    unknown.fake.set_dns_servers(None);
+    refused(unknown, "10.200.7.0/24");
+}
+
+// Security rule: the gateway may not take an address of that Wi-Fi: not with
+// a DNS server of its own, at connect or on a later change that first needs
+// one, nor with a tunnel address that is the DNS server the machine uses.
+#[test]
+fn what_the_gateway_assigns_may_not_take_a_local_address() {
+    for (dns, address) in [
+        ([10, 200, 7, 53], [10, 254, 0, 9]),
+        ([198, 51, 100, 53], [10, 8, 8, 8]),
+    ] {
+        let rig = on_wifi_with(|s| {
+            s.assigned.dns = vec![dns.into()];
+            s.assigned.address = address.into();
+        });
+        let request = connect(COOKIE, GATEWAY, &["10.200.7.0/24"], &["dept.example.test"]);
+        let state = rig.owner().connect_ends(request);
+        assert!(failed_with(&state, ErrorCode::EngineFailed), "{state:?}");
+        assert!(rig.is_clean());
+    }
+}
+
+// Security rule: the same on a live connection that used none of the
+// gateway's DNS servers: a first DNS domain, and full mode, each need them,
+// and are refused with the connection kept as it was.
+#[test]
+fn a_gateway_dns_server_on_the_local_network_refuses_the_change_that_needs_it() {
+    let rig = on_wifi_with(|s| s.assigned.dns = vec![[10, 200, 9, 53].into()]);
+    let mut alice = rig.owner();
+    let state = alice.connect_ends(connect(COOKIE, GATEWAY, &["10.200.7.0/24"], &[]));
+    assert!(matches!(state, ConnState::Connected { .. }), "{state:?}");
+    let domains = RequestBody::UpdateRoutes(RouteSet {
+        subnets: vec!["10.200.7.0/24".parse().unwrap()],
+        dns_domains: vec!["dept.example.test".to_string()],
+    });
+    let full = RequestBody::SetTunnel(SetTunnelParams {
+        mode: TunnelMode::Full,
+    });
+    for request in [domains, full] {
+        assert_eq!(alice.ask(request), Err(ErrorCode::RouteRefused));
+    }
+    let server = [10, 200, 9, 53].into();
+    assert_eq!(rig.fake.uses_interface(server, "fake0"), Verified::No);
+}
+
+// Local networks of several sizes, with the router and the DNS server apart
+// or one, and one subnet inside each among others elsewhere: split and full,
+// through connect, a switch there and back, a change of routes and a
+// disconnect.
+#[test]
+fn one_subnet_of_a_local_network_among_others_works_in_both_modes() {
+    // The network, the machine, the router, the DNS server, the subnet, the
+    // one it is changed to, and a neighbour in neither.
+    type Network = (&'static str, [[u8; 4]; 3], [&'static str; 2], [u8; 4]);
+    let networks: [Network; 3] = [
+        (
+            "10.0.0.0/8",
+            [[10, 1, 2, 3], [10, 9, 9, 9], [10, 8, 8, 8]],
+            ["10.200.7.0/24", "10.200.8.0/24"],
+            [10, 200, 9, 9],
+        ),
+        (
+            "172.20.0.0/14",
+            [[172, 21, 0, 4], [172, 20, 0, 1], [172, 20, 0, 1]],
+            ["172.23.64.0/20", "172.23.128.0/20"],
+            [172, 23, 0, 9],
+        ),
+        (
+            "192.168.40.0/22",
+            [[192, 168, 40, 5], [192, 168, 40, 1], [192, 168, 41, 2]],
+            ["192.168.42.0/25", "192.168.43.0/25"],
+            [192, 168, 42, 200],
+        ),
+    ];
+    let net = |text: &str| text.parse::<Ipv4Net>().unwrap();
+    let inside = |text: &str| Ipv4Addr::from(u32::from(net(text).addr()) + 9);
+    for (local, [own, router, dns], [first, second], neighbour) in networks {
+        for start in [TunnelMode::Split, TunnelMode::Full] {
+            let mut rig = Rig::scripted(policy('A', ""), |s| {
+                s.assigned.dns = vec![[198, 51, 100, 53].into()];
+            });
+            rig.start().unwrap();
+            rig.fake.set_local(&[own.into()], &[net(local)]);
+            rig.fake.set_router(router.into());
+            rig.fake.set_dns_servers(Some(&[dns.into()]));
+            let mut alice = rig.owner();
+            let others = ["203.0.113.0/25", "203.0.113.128/25", "198.51.100.64/26"];
+            let with = |one| [&others[..], &[one]].concat();
+            let domains = ["dept.example.test"];
+            let request = match start {
+                TunnelMode::Split => connect(COOKIE, GATEWAY, &with(first), &domains),
+                TunnelMode::Full => full(&with(first), &domains),
+            };
+            let state = alice.connect_ends(request);
+            assert!(matches!(state, ConnState::Connected { .. }), "{state:?}");
+            let change = RequestBody::UpdateRoutes(RouteSet {
+                subnets: with(second).into_iter().map(net).collect(),
+                dns_domains: vec![domains[0].to_string()],
+            });
+            let other = match start {
+                TunnelMode::Split => TunnelMode::Full,
+                TunnelMode::Full => TunnelMode::Split,
+            };
+            let tunnel = |addr: Ipv4Addr| rig.fake.uses_interface(addr, "fake0");
+            let mut carried = first;
+            for request in [set_tunnel(other), change, set_tunnel(start)] {
+                if matches!(request, RequestBody::UpdateRoutes(_)) {
+                    carried = second;
+                }
+                assert_eq!(alice.ask(request), ACCEPTED);
+                let state = alice.state();
+                assert!(matches!(state, ConnState::Connected { .. }), "{state:?}");
+                for carried in [carried, others[0], others[1]] {
+                    assert_eq!(tunnel(inside(carried)), Verified::Yes, "{carried}");
+                }
+                for direct in [own, router, dns, neighbour] {
+                    let way = tunnel(direct.into());
+                    assert_eq!(way, Verified::No, "{direct:?} of {local}");
+                }
+            }
+            assert_eq!(tunnel(inside(first)), Verified::No, "dropped");
+            assert_eq!(alice.ask(RequestBody::Disconnect), ACCEPTED);
+            assert_eq!(alice.state(), ConnState::Disconnecting);
+            assert_eq!(alice.state(), ConnState::Disconnected);
+            assert!(rig.is_clean());
+        }
+    }
+}
+
+// Security rule: a change of routes is judged by the DNS servers of now, not
+// those of the connect, which may be hours old: one that would take the new
+// server, or whose servers are not known, is refused, and the connection goes
+// on as it was.
+#[test]
+fn a_route_change_is_judged_by_the_dns_servers_of_now() {
+    let rig = on_wifi();
+    let mut alice = rig.owner();
+    // No part of the Wi-Fi, so nothing has looked at its servers since.
+    let state = alice.connect_ends(connect(COOKIE, GATEWAY, &["192.0.2.0/24"], &[]));
+    assert!(matches!(state, ConnState::Connected { .. }), "{state:?}");
+    let change = || {
+        RequestBody::UpdateRoutes(RouteSet {
+            subnets: vec!["10.200.8.0/24".parse().unwrap()],
+            dns_domains: vec![],
+        })
+    };
+    let server: Ipv4Addr = [10, 200, 8, 53].into();
+    for now in [Some(&[server][..]), None] {
+        rig.fake.set_dns_servers(now);
+        assert_eq!(alice.ask(change()), Err(ErrorCode::RouteRefused), "{now:?}");
+        assert!(!rig.is_clean(), "the connection was closed");
+        assert_eq!(rig.fake.uses_interface(server, "fake0"), Verified::No);
+    }
+    rig.fake.set_dns_servers(Some(&[[10, 8, 8, 8].into()]));
+    assert_eq!(alice.ask(change()), ACCEPTED);
+    let state = alice.state();
+    assert!(matches!(state, ConnState::Connected { .. }), "{state:?}");
+}
+
+/// A connection on that Wi-Fi with `subnet`, which looks at its DNS servers
+/// often.
+fn looking(subnet: &str) -> (Rig, Peer) {
+    looking_every(50, subnet)
+}
+
+/// The same, with the time between two looks in milliseconds.
+fn looking_every(millis: u64, subnet: &str) -> (Rig, Peer) {
+    let mut rig = Rig::scripted(policy('A', ""), |_| {});
+    rig.timeouts.dns_look = std::time::Duration::from_millis(millis);
+    rig.start().unwrap();
+    rig.fake
+        .set_local(&[[10, 1, 2, 3].into()], &["10.0.0.0/8".parse().unwrap()]);
+    rig.fake.set_router([10, 9, 9, 9].into());
+    rig.fake.set_dns_servers(Some(&[[10, 8, 8, 8].into()]));
+    let mut alice = rig.owner();
+    let state = alice.connect_ends(connect(COOKIE, GATEWAY, &[subnet], &[]));
+    assert!(matches!(state, ConnState::Connected { .. }), "{state:?}");
+    (rig, alice)
+}
+
+// Security rule: a DNS server that moves into a subnet of the local network
+// while the tunnel carries it, as a renewal can make it, closes the
+// connection; so do servers that are no longer known. Nothing is left.
+#[test]
+fn a_dns_server_that_moves_into_the_tunnel_closes_the_connection() {
+    let moved: [Option<&[Ipv4Addr]>; 2] = [Some(&[Ipv4Addr::new(10, 200, 7, 53)]), None];
+    for servers in moved {
+        let (rig, mut alice) = looking("10.200.7.0/24");
+        rig.fake.set_dns_servers(servers);
+        soon("the connection was closed", || rig.is_clean());
+        let state = alice.state();
+        let why = format!("{servers:?}: {state:?}");
+        assert!(failed_with(&state, ErrorCode::VerificationFailed), "{why}");
+        assert!(rig.is_clean(), "{why}");
+        // And the next connect is judged afresh, not refused as busy.
+        let again = connect(COOKIE, GATEWAY, &["10.200.7.0/24"], &[]);
+        let state = alice.connect_ends(again);
+        assert!(failed_with(&state, ErrorCode::RouteRefused), "{state:?}");
+    }
+}
+
+// One look that could not tell is forgotten once the tunnel carries no part of
+// a local network: one more, when it does again, is still the first.
+#[test]
+fn a_look_that_could_not_tell_is_forgotten_with_its_subnet() {
+    let (rig, mut alice) = looking_every(700, "10.200.7.0/24");
+    let change = |alice: &mut Peer, subnet: &str| {
+        let request = RequestBody::UpdateRoutes(RouteSet {
+            subnets: vec![subnet.parse().unwrap()],
+            dns_domains: vec![],
+        });
+        assert_eq!(alice.ask(request), ACCEPTED);
+        let state = alice.state();
+        assert!(matches!(state, ConnState::Connected { .. }), "{state:?}");
+    };
+    let lost = |rig: &Rig| {
+        let before = rig.fake.dns_reads();
+        rig.fake.lose_dns_servers(1);
+        soon("a look", || rig.fake.dns_reads() > before);
+    };
+    lost(&rig);
+    change(&mut alice, "192.0.2.0/24");
+    change(&mut alice, "10.200.7.0/24");
+    lost(&rig);
+    let before = rig.fake.dns_reads();
+    soon("another look", || rig.fake.dns_reads() > before);
+    let carried: Ipv4Addr = [10, 200, 7, 9].into();
+    assert_eq!(rig.fake.uses_interface(carried, "fake0"), Verified::Yes);
+}
+
+// What breaks no rule keeps the connection: another server elsewhere, one
+// that is not known for a moment, and any change at all while the tunnel
+// carries no part of a local network.
+#[test]
+fn a_dns_server_that_breaks_no_rule_keeps_the_connection() {
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(400));
+    let up = |alice: &mut Peer, rig: &Rig| {
+        assert!(!rig.is_clean());
+        assert_eq!(alice.ask(RequestBody::Disconnect), ACCEPTED);
+        assert_eq!(alice.state(), ConnState::Disconnecting);
+        assert_eq!(alice.state(), ConnState::Disconnected);
+    };
+    let (rig, mut alice) = looking("10.200.7.0/24");
+    rig.fake
+        .set_dns_servers(Some(&[Ipv4Addr::new(10, 8, 4, 4)]));
+    wait();
+    let before = rig.fake.dns_reads();
+    rig.fake.lose_dns_servers(1);
+    soon("three more looks", || rig.fake.dns_reads() >= before + 3);
+    up(&mut alice, &rig);
+
+    let (rig, mut alice) = looking("192.0.2.0/24");
+    let before = rig.fake.dns_reads();
+    rig.fake.set_dns_servers(None);
+    wait();
+    assert_eq!(rig.fake.dns_reads(), before, "looked for nothing");
+    up(&mut alice, &rig);
+}
+
+// Full mode on that Wi-Fi: the subnet goes through the tunnel and the rest
+// of the Wi-Fi stays direct, switching to full and back. A subnet dropped in
+// full mode goes direct again, not by the halves.
+#[test]
+fn a_route_inside_a_wide_local_network_switches_to_full_and_back() {
+    let rig = on_wifi_with(|s| s.assigned.dns = vec![[198, 51, 100, 53].into()]);
+    let mut alice = rig.owner();
+    let tunnel = |addr: [u8; 4]| rig.fake.uses_interface(addr.into(), "fake0");
+    let subnets = ["10.200.7.0/24", "10.200.8.0/24"];
+    let state = alice.connect_ends(connect(COOKIE, GATEWAY, &subnets, &[]));
+    assert!(matches!(state, ConnState::Connected { .. }), "{state:?}");
+    let switch = |mode| RequestBody::SetTunnel(SetTunnelParams { mode });
+    let keep_one = RequestBody::UpdateRoutes(RouteSet {
+        subnets: vec!["10.200.7.0/24".parse().unwrap()],
+        dns_domains: vec![],
+    });
+    let (yes, no) = (Verified::Yes, Verified::No);
+    for (request, second, away) in [
+        (switch(TunnelMode::Full), yes, yes),
+        (keep_one, no, yes),
+        (switch(TunnelMode::Split), no, no),
+    ] {
+        assert_eq!(alice.ask(request), ACCEPTED);
+        let state = alice.state();
+        assert!(matches!(state, ConnState::Connected { .. }), "{state:?}");
+        assert_eq!(tunnel([10, 200, 7, 9]), yes);
+        assert_eq!(tunnel([10, 200, 8, 9]), second);
+        assert_eq!(tunnel([203, 0, 113, 9]), away);
+        for direct in [[10, 200, 9, 9], [10, 9, 9, 9], [10, 8, 8, 8]] {
+            assert_eq!(tunnel(direct), no, "{direct:?}");
+        }
     }
 }
 

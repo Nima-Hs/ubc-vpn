@@ -17,7 +17,10 @@
 //!   for a moment, and the kernel deletes one by itself when a route is
 //!   added in its place. Neighbour entries, the link-layer addresses of
 //!   machines on the local network that ARP learnt, are clones too, so they
-//!   are left out with them.
+//!   are left out with them. When a route is added, the kernel deletes the
+//!   clones of wider routes it covers. A neighbour heard from afterwards,
+//!   and a program bound to the physical interface, do not bring one back
+//!   that other programs' traffic would use: a test shows both.
 //!
 //! `RTF_LLINFO` alone does not leave a route out. The kernel sets it on
 //! every host route straight onto an Ethernet-like interface, also one

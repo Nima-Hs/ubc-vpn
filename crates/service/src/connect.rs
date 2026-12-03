@@ -5,7 +5,7 @@ use std::sync::mpsc;
 
 use std::net::Ipv4Addr;
 use ubc_vpn_core::protocol::{CERTIFICATE_CHANGED, ConnectParams, ErrorCode, LogLevel};
-use ubc_vpn_core::routes::{Ipv4Net, LocalConflict, LocalNetworks, check_against_local};
+use ubc_vpn_core::routes::{Ipv4Net, LocalConflict, check_against_local, check_assigned_servers};
 use ubc_vpn_core::state::{TunnelInfo, TunnelMode};
 use ubc_vpn_engine::{Assigned, Cancel, Session, TunnelError};
 
@@ -49,11 +49,7 @@ impl Machine {
         self.applied.physical = Some(physical.clone());
         // Judged against the network the machine is on before the gateway
         // is contacted, so a refused connect sends no cookie anywhere.
-        let local = LocalNetworks {
-            own_addresses: physical.own_addresses(),
-            on_link: physical.on_link(),
-            next_hop: physical.next_hop(),
-        };
+        let local = physical.local();
         check_against_local(&chosen.subnets, gateway_addr, &local).map_err(refused_here)?;
         // What full mode needs of this network, also before the gateway is
         // contacted. The rest needs the tunnel.
@@ -117,7 +113,7 @@ impl Machine {
             let why = format!("The gateway assigned a DNS server that cannot be used: {conflict}.");
             (ErrorCode::EngineFailed, why)
         };
-        check_against_local(&servers, gateway_addr, &local).map_err(unusable)?;
+        check_assigned_servers(&servers, gateway_addr, &local).map_err(unusable)?;
         // What full mode needs of the tunnel, before anything is applied.
         if full {
             let refused = full::refuse_on(&assigned.interface, &servers, &*self.routes);
@@ -225,16 +221,12 @@ impl Machine {
         let physical = self.applied.physical.clone().ok_or_else(lost)?;
         let gateway = self.applied.gateway_route.ok_or_else(lost)?;
         let servers = dns_servers(&assigned.dns, gateway, &physical)?;
-        let local = LocalNetworks {
-            own_addresses: physical.own_addresses(),
-            on_link: physical.on_link(),
-            next_hop: physical.next_hop(),
-        };
+        let local = physical.local();
         let unusable = |conflict| {
             let why = format!("The gateway assigned a DNS server that cannot be used: {conflict}.");
             (ErrorCode::EngineFailed, why)
         };
-        check_against_local(&servers, gateway, &local).map_err(unusable)?;
+        check_assigned_servers(&servers, gateway, &local).map_err(unusable)?;
         // Known before they are added, so teardown removes them.
         self.applied.routes.extend(&servers);
         self.applied.dns_servers.clone_from(&servers);
@@ -268,6 +260,7 @@ impl Machine {
             tunnel: &tunnel.assigned().interface,
             physical,
             gateway,
+            address: tunnel.assigned().address,
             subnets: &applied.subnets,
             dns: dns.as_ref(),
             dns_servers: &servers,
@@ -342,7 +335,8 @@ fn refused_here(conflict: LocalConflict) -> Failure {
 
 /// Checks the tunnel's packet size and this machine's address inside it,
 /// which are set on the device with admin rights. The address must not be
-/// reserved, nor this machine's own, the gateway's or the router's.
+/// reserved, nor this machine's own, the gateway's, the router's, or that of
+/// a DNS server the machine uses.
 fn check_assigned(
     assigned: &Assigned,
     gateway: Ipv4Addr,
@@ -359,6 +353,7 @@ fn check_assigned(
     let reserved = Ipv4Net::new(addr, 32).map_or(true, |host| host.is_reserved());
     let taken = addr == gateway
         || Some(addr) == physical.next_hop()
+        || physical.dns_servers().is_some_and(|s| s.contains(&addr))
         || physical.own_addresses().contains(&addr);
     if reserved || taken {
         return refuse(format!(

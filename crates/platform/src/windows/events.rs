@@ -8,7 +8,7 @@
 //! that the connection relies on differs from what it was:
 //!
 //! - the interface is gone, or no longer up;
-//! - its IPv4 addresses changed;
+//! - its IPv4 addresses, or the lengths of their networks, changed;
 //! - the router of its default route changed.
 //!
 //! IPv4 and IPv6 changes are both watched. The worker sends `Ipv6Changed`
@@ -69,7 +69,8 @@ use crate::{Error, NetworkEvent, NetworkEvents, PhysicalNetwork, Result, Subscri
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Snapshot {
     pub(super) up: bool,
-    pub(super) addresses: Vec<Ipv4Addr>,
+    /// Each with the length of the network it is on.
+    pub(super) addresses: Vec<(Ipv4Addr, u8)>,
     pub(super) routers: Vec<Ipv4Addr>,
     /// Where IPv6 could go, on any interface (see [`ipv6_paths`]): in full
     /// mode, a new way out for IPv6 must be checked again.
@@ -94,7 +95,9 @@ pub(super) fn snapshot(luid: u64) -> Result<Snapshot> {
     let on_it = |row_luid: &NET_LUID_LH| value(row_luid) == luid;
     let table = address_table()?;
     let addresses = table.iter().filter(|row| on_it(&row.InterfaceLuid));
-    let mut addresses: Vec<_> = addresses.filter_map(|row| addr_of(&row.Address)).collect();
+    let mut addresses: Vec<_> = addresses
+        .filter_map(|row| Some((addr_of(&row.Address)?, row.OnLinkPrefixLength)))
+        .collect();
     addresses.sort();
     let default =
         |row: &&MIB_IPFORWARD_ROW2| row_dest(row).is_some_and(|dest| dest.prefix_len() == 0);
@@ -124,7 +127,7 @@ pub(super) fn differs_from_capture(now: &Snapshot, captured: &PhysicalNetwork) -
     let new_address = now
         .addresses
         .iter()
-        .any(|addr| !captured.own_addresses.contains(addr));
+        .any(|(addr, _)| !captured.own_addresses.contains(addr));
     let router_moved = captured
         .next_hop
         .is_some_and(|hop| !now.routers.contains(&hop));
@@ -415,7 +418,7 @@ mod tests {
         };
         let same = Snapshot {
             up: true,
-            addresses: vec![Ipv4Addr::new(192, 168, 0, 10)],
+            addresses: vec![(Ipv4Addr::new(192, 168, 0, 10), 24)],
             routers: vec![Ipv4Addr::new(192, 168, 0, 1)],
             ipv6: Vec::new(),
             ipv6_addresses: Vec::new(),
@@ -426,7 +429,7 @@ mod tests {
             ..same.clone()
         };
         let moved = Snapshot {
-            addresses: vec![Ipv4Addr::new(10, 0, 0, 5)],
+            addresses: vec![(Ipv4Addr::new(10, 0, 0, 5), 24)],
             ..same.clone()
         };
         let new_router = Snapshot {
@@ -445,7 +448,7 @@ mod tests {
     fn each_kind_of_change_has_its_own_event() {
         let before = Snapshot {
             up: true,
-            addresses: vec![Ipv4Addr::new(192, 168, 0, 10)],
+            addresses: vec![(Ipv4Addr::new(192, 168, 0, 10), 24)],
             routers: vec![Ipv4Addr::new(192, 168, 0, 1)],
             ipv6: Vec::new(),
             ipv6_addresses: Vec::new(),
@@ -468,6 +471,13 @@ mod tests {
             ipv6_addresses: vec![(7, Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 7))],
             ..before.clone()
         };
+        // The same address on a wider network: which addresses are direct
+        // changed.
+        let resized = Snapshot {
+            addresses: vec![(Ipv4Addr::new(192, 168, 0, 10), 20)],
+            ..before.clone()
+        };
+        assert_eq!(changes(&before, &resized), [NetworkEvent::PhysicalChanged]);
         assert_eq!(changes(&before, &before), []);
         assert_eq!(changes(&before, &ipv6), [NetworkEvent::Ipv6Changed]);
         assert_eq!(changes(&before, &address), [NetworkEvent::Ipv6Changed]);

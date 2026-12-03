@@ -59,6 +59,14 @@ fn full_mode_takes_all_but_the_local_network() {
     assert_eq!(fake.applied(), Applied::default());
 }
 
+#[test]
+fn passes_the_shared_check_of_a_route_inside_a_local_network() {
+    let fake = Fake::new();
+    let local = net("198.18.0.0/16");
+    fake.add_adapter_network("fake-wide0", local);
+    suite::check_route_inside_a_local_network(&fake, TUNNEL, "fake-wide0", local);
+}
+
 // Security rule: IPv6 is blocked in full mode, or there is none to
 // block. What can be done is read first, so a refusal (a tunnel with no
 // IPv6 on a machine with an IPv6 leak path) comes before anything is

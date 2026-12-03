@@ -190,7 +190,13 @@ impl Routes for Fake {
     }
 
     fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
-        self.state().dns_servers.clone()
+        let mut state = self.state();
+        state.dns_reads += 1;
+        if state.dns_unknown > 0 {
+            state.dns_unknown -= 1;
+            return None;
+        }
+        state.dns_servers.clone()
     }
 
     /// Sets the address and nothing more: no network comes with it, so a

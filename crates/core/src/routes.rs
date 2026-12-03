@@ -258,6 +258,18 @@ pub struct LocalNetworks<'a> {
     pub on_link: &'a [Ipv4Net],
     /// The router of the physical network, when it has one.
     pub next_hop: Option<Ipv4Addr>,
+    /// The DNS servers the machine uses without the tunnel, or `None` when
+    /// they are not known.
+    pub dns_servers: Option<&'a [Ipv4Addr]>,
+}
+
+impl LocalNetworks<'_> {
+    /// Whether `subnet` is inside a network the machine is directly on and
+    /// narrower than it, so that its route takes part of that network.
+    pub fn strictly_hold(&self, subnet: &Ipv4Net) -> bool {
+        let mut nets = self.on_link.iter();
+        nets.any(|net| net != subnet && net.contains(subnet))
+    }
 }
 
 /// Why a connection cannot be set up on the network the machine is on.
@@ -265,11 +277,24 @@ pub struct LocalNetworks<'a> {
 pub enum LocalConflict {
     /// The gateway's address is one of this machine's own.
     GatewayIsOwnAddress(Ipv4Addr),
-    /// The route (first) is the same as, or lies inside, a network the
+    /// The route is a network the machine is directly on.
+    IsLocalNetwork(Ipv4Net),
+    /// The DNS server the gateway assigned (first) is in a network the
     /// machine is directly on (second).
     InsideLocalNetwork(Ipv4Net, Ipv4Net),
     /// The route would capture the physical network's router.
     HoldsRouter(Ipv4Net, Ipv4Addr),
+    /// The route is inside a local network and holds an address of this
+    /// machine's.
+    HoldsOwnAddress(Ipv4Net, Ipv4Addr),
+    /// The route is inside a local network and holds the gateway's address.
+    HoldsGateway(Ipv4Net, Ipv4Addr),
+    /// The route is inside a local network and holds a DNS server the
+    /// machine uses.
+    HoldsDnsServer(Ipv4Net, Ipv4Addr),
+    /// The route is inside a local network, and which DNS servers the
+    /// machine uses there is not known.
+    DnsServersUnknown(Ipv4Net),
     /// The route is the gateway's own address, which is routed through the
     /// physical network, never the tunnel.
     IsGateway(Ipv4Net),
@@ -286,12 +311,30 @@ impl fmt::Display for LocalConflict {
             Self::GatewayIsOwnAddress(addr) => {
                 write!(f, "the gateway address {addr} is this computer's own")
             }
+            Self::IsLocalNetwork(net) => {
+                write!(f, "{net} is a network this computer is on")
+            }
             Self::InsideLocalNetwork(net, local) => {
                 write!(f, "{net} is part of {local}, a network this computer is on")
             }
             Self::HoldsRouter(net, router) => {
                 write!(f, "{net} contains {router}, the router of this network")
             }
+            Self::HoldsOwnAddress(net, own) => {
+                write!(f, "{net} contains {own}, this computer's own address")
+            }
+            Self::HoldsGateway(net, gateway) => write!(
+                f,
+                "{net} is part of a network this computer is on and contains {gateway}, the gateway"
+            ),
+            Self::HoldsDnsServer(net, server) => {
+                write!(f, "{net} contains {server}, a DNS server of this network")
+            }
+            Self::DnsServersUnknown(net) => write!(
+                f,
+                "{net} is part of a network this computer is on, and which DNS servers this \
+                 computer uses could not be found"
+            ),
             Self::IsGateway(net) => {
                 write!(f, "{net} is the gateway itself, which cannot be tunnelled")
             }
@@ -305,29 +348,36 @@ impl fmt::Display for LocalConflict {
 
 impl std::error::Error for LocalConflict {}
 
-/// Checks a connection against the network the machine is on. The rule is
-/// the same on every OS; only how `local` is learned differs.
+/// Checks the subnets the user chose against the network the machine is on.
+/// The rule is the same on every OS; only how `local` is learned differs.
 ///
-/// A route sent into the tunnel wins over a local network wherever it is the
-/// more specific of the two, so:
+/// A route is judged by what it takes from the machine, not by where it lies.
+/// The longest prefix wins, so a subnet takes every address it holds, but
+/// those a local network inside it holds too. It is refused when:
 ///
-/// - A subnet that equals an on-link network, or lies inside one, is refused:
-///   it would take the machine's neighbours, and usually its router, away
-///   from the network they are really on.
-/// - A subnet wider than an on-link network is accepted. The local network
-///   stays the more specific route, so `10.0.0.0/8` works from a home network
-///   that is `10.0.0.0/24`. It is checked at an address outside the local
-///   networks ([`probe_address`]). A subnet that local networks cover
-///   entirely between them is refused: the tunnel would carry none of it.
-/// - A subnet that contains the router is refused unless an on-link network
-///   also contains it. That network is then the more specific of the two (a
-///   wider one would have refused the subnet already), so the router stays
-///   where it is. Without it the route to the gateway, which goes through
-///   the router, would lead into the tunnel.
-/// - The gateway's address must not be one of the machine's own.
-/// - A subnet that is the gateway's address alone is refused. The gateway is
-///   always reached through the physical network, by a host route of its
-///   own; a wider subnet that contains it is fine.
+/// - it takes the router: the route to the gateway goes through it;
+/// - it is part of a local network, and takes something the machine reaches
+///   directly there: an address of its own, the gateway, or a DNS server it
+///   uses (or which those are is not known);
+/// - it equals a local network: two routes of one length lead different
+///   ways, and which one wins is not ours to say;
+/// - it takes nothing: local networks and the gateway's own route leave none
+///   of it to the tunnel ([`probe_address`]), so it could not be checked;
+/// - it is the gateway's address alone, which has a host route of its own.
+///
+/// Everything else is accepted, whether it is inside a local network, around
+/// one, or apart from them all. Inside one, neighbours with addresses in the
+/// subnet cannot be reached while connected; the rest of the network stays
+/// direct, which is checked once the route is there.
+///
+/// Outside every local network a subnet may take a DNS server the machine
+/// uses, as it always could: a campus range that holds the campus's public
+/// resolvers is an ordinary choice, and they answer through the tunnel as
+/// well. The gateway has a route of its own there.
+///
+/// A DHCP server is not looked at: none is learned. A renewal sent to one
+/// the subnet takes gets no answer; a client then asks by broadcast, which no
+/// route of ours takes, before its lease ends (RFC 2131, 4.4.5).
 pub fn check_against_local(
     subnets: &[Ipv4Net],
     gateway: Ipv4Addr,
@@ -337,25 +387,63 @@ pub fn check_against_local(
         return Err(LocalConflict::GatewayIsOwnAddress(gateway));
     }
     for subnet in subnets {
+        // Longest prefix wins: the subnet takes an address it holds unless a
+        // local network inside it, and so more specific, holds it too.
+        let takes = |addr: Ipv4Addr| {
+            let mut inside = local.on_link.iter().filter(|net| subnet.contains(net));
+            subnet.contains_addr(addr) && !inside.any(|net| net.contains_addr(addr))
+        };
+        let taken = |addrs: &[Ipv4Addr]| addrs.iter().copied().find(|addr| takes(*addr));
         if subnet.prefix_len() == 32 && subnet.addr() == gateway {
             return Err(LocalConflict::IsGateway(*subnet));
         }
-        if let Some(on_link) = local.on_link.iter().find(|net| net.contains(subnet)) {
-            return Err(LocalConflict::InsideLocalNetwork(*subnet, *on_link));
+        if local.on_link.contains(subnet) {
+            return Err(LocalConflict::IsLocalNetwork(*subnet));
+        }
+        let inside = local.strictly_hold(subnet);
+        if let Some(router) = local.next_hop
+            && takes(router)
+        {
+            return Err(LocalConflict::HoldsRouter(*subnet, router));
+        }
+        if inside {
+            if let Some(own) = taken(local.own_addresses) {
+                return Err(LocalConflict::HoldsOwnAddress(*subnet, own));
+            }
+            if takes(gateway) {
+                return Err(LocalConflict::HoldsGateway(*subnet, gateway));
+            }
+            let Some(servers) = local.dns_servers else {
+                return Err(LocalConflict::DnsServersUnknown(*subnet));
+            };
+            if let Some(server) = taken(servers) {
+                return Err(LocalConflict::HoldsDnsServer(*subnet, server));
+            }
         }
         // Several local networks, none wider than the subnet, may still
         // cover all of it between them.
         if probe_address(subnet, local.on_link, &[gateway], &[]).is_none() {
             return Err(LocalConflict::CoveredByLocalNetworks(*subnet));
         }
-        if let Some(router) = local.next_hop
-            && subnet.contains_addr(router)
-            && !local.on_link.iter().any(|net| net.contains_addr(router))
-        {
-            return Err(LocalConflict::HoldsRouter(*subnet, router));
-        }
     }
     Ok(())
+}
+
+/// Checks the host routes to the DNS servers the gateway assigned. Beyond
+/// [`check_against_local`], none may be in a network the machine is directly
+/// on: the user did not choose them, so the gateway must not be able to take
+/// a neighbour's address into the tunnel.
+pub fn check_assigned_servers(
+    servers: &[Ipv4Net],
+    gateway: Ipv4Addr,
+    local: &LocalNetworks,
+) -> Result<(), LocalConflict> {
+    for server in servers {
+        if let Some(net) = local.on_link.iter().find(|net| net.contains(server)) {
+            return Err(LocalConflict::InsideLocalNetwork(*server, *net));
+        }
+    }
+    check_against_local(servers, gateway, local)
 }
 
 /// An address inside `subnet` that shows whether the route for `subnet` is
@@ -364,9 +452,12 @@ pub fn check_against_local(
 /// A route is tested by asking which way one address inside it goes. The
 /// address must be one the route itself decides:
 ///
-/// - **Never in `local`,** the networks the machine is directly on. Their
-///   routes are more specific than a subnet wider than them, so an address
-///   in one goes to the local network whatever the subnet's route says.
+/// - **Never in one of `local`,** the networks the machine is directly on,
+///   that lies inside the subnet. Its route is more specific, so an address
+///   in it goes to the local network whatever the subnet's route says. A
+///   network that holds the whole subnet decides nothing inside it but its
+///   own first and last address, where an OS keeps routes for broadcasts;
+///   those two are never taken.
 /// - **Never one of `never`,** such as the gateway, which has a host route
 ///   of its own through the physical network.
 /// - **Rather not one of `rather_not`,** such as the DNS servers, whose host
@@ -381,10 +472,18 @@ pub fn probe_address(
     never: &[Ipv4Addr],
     rather_not: &[Ipv4Addr],
 ) -> Option<Ipv4Addr> {
+    let inside = || local.iter().filter(|net| subnet.contains(net));
+    // A network of one or two addresses has none for broadcasts.
+    let broadcast = |addr: Ipv4Addr| {
+        let around = |net: &&Ipv4Net| net.contains(subnet) && net.prefix_len() < 31;
+        let mut around = local.iter().filter(around);
+        around.any(|net| addr == net.addr() || addr == net.last())
+    };
     let usable = |addr: Ipv4Addr| {
         subnet.contains_addr(addr)
             && !never.contains(&addr)
-            && !local.iter().any(|net| net.contains_addr(addr))
+            && !inside().any(|net| net.contains_addr(addr))
+            && !broadcast(addr)
     };
     let first = |avoid: &[Ipv4Addr]| {
         let start = u32::from(subnet.addr());
@@ -397,7 +496,7 @@ pub fn probe_address(
             // Stepping over a whole network is for speed only: the same
             // address would be found one address at a time, but a `/9`
             // network inside a `/8` subnet is millions of steps.
-            if let Some(net) = local.iter().find(|net| net.contains_addr(addr)) {
+            if let Some(net) = inside().find(|net| net.contains_addr(addr)) {
                 at = u32::from(net.last())
                     .checked_add(1)
                     .filter(|next| *next <= end);
@@ -433,6 +532,10 @@ pub(crate) fn is_valid_domain(domain: &str) -> bool {
         .is_some_and(|top| !top.bytes().all(|b| b.is_ascii_digit()));
     domain.len() <= 253 && domain.contains('.') && domain.split('.').all(label_ok) && top_level_ok
 }
+
+#[cfg(test)]
+#[path = "routes_worlds.rs"]
+mod worlds;
 
 #[cfg(test)]
 mod tests {
@@ -661,24 +764,212 @@ mod tests {
             own_addresses: &[Ipv4Addr::new(10, 0, 0, 7), Ipv4Addr::new(172, 17, 0, 1)],
             on_link: &[net("10.0.0.0/24"), net("172.17.0.0/16")],
             next_hop: Some(Ipv4Addr::new(10, 0, 0, 1)),
+            dns_servers: Some(&[]),
         };
         check_against_local(&[net("192.0.2.0/24"), net(subnet)], gateway.into(), &local)
     }
 
     const GATEWAY: [u8; 4] = [198, 51, 100, 1];
 
-    // Security rule: a route may not take the machine's own network, or its
-    // router, into the tunnel.
+    // Security rule: a route may not be a network the machine is on, nor take
+    // the router or the machine's own address out of one.
     #[test]
-    fn refuses_a_route_equal_to_or_inside_a_local_network() {
-        let home = net("10.0.0.0/24");
-        for inside in ["10.0.0.0/24", "10.0.0.0/25", "10.0.0.128/25", "10.0.0.9/32"] {
-            let refused = LocalConflict::InsideLocalNetwork(net(inside), home);
-            assert_eq!(checked(inside, GATEWAY), Err(refused), "{inside}");
+    fn refuses_a_route_equal_to_a_local_network() {
+        for same in ["10.0.0.0/24", "172.17.0.0/16"] {
+            let refused = LocalConflict::IsLocalNetwork(net(same));
+            assert_eq!(checked(same, GATEWAY), Err(refused), "{same}");
         }
-        // A bridge is a network the machine is on, as much as the physical one.
-        let bridge = LocalConflict::InsideLocalNetwork(net("172.17.3.0/24"), net("172.17.0.0/16"));
-        assert_eq!(checked("172.17.3.0/24", GATEWAY), Err(bridge));
+        // A bridge is a network the machine is on, as much as the physical
+        // one: part of it may be taken, but not the machine's address there.
+        assert_eq!(checked("172.17.3.0/24", GATEWAY), Ok(()));
+        let own = Ipv4Addr::new(172, 17, 0, 1);
+        let refused = LocalConflict::HoldsOwnAddress(net("172.17.0.0/24"), own);
+        assert_eq!(checked("172.17.0.0/24", GATEWAY), Err(refused));
+    }
+
+    /// A public Wi-Fi that is all of 10.0.0.0/8, with a host-only network
+    /// and the whole of a smaller network inside it.
+    fn wide_wifi() -> LocalNetworks<'static> {
+        const OWN: [Ipv4Addr; 2] = [Ipv4Addr::new(10, 1, 2, 3), Ipv4Addr::new(172, 31, 130, 1)];
+        const DNS: [Ipv4Addr; 2] = [Ipv4Addr::new(10, 8, 8, 8), Ipv4Addr::new(192, 0, 2, 53)];
+        const ON_LINK: [Ipv4Net; 3] = [
+            Ipv4Net {
+                addr: Ipv4Addr::new(10, 0, 0, 0),
+                prefix_len: 8,
+            },
+            Ipv4Net {
+                addr: Ipv4Addr::new(10, 50, 0, 0),
+                prefix_len: 24,
+            },
+            Ipv4Net {
+                addr: Ipv4Addr::new(172, 31, 130, 0),
+                prefix_len: 24,
+            },
+        ];
+        LocalNetworks {
+            own_addresses: &OWN,
+            on_link: &ON_LINK,
+            next_hop: Some(Ipv4Addr::new(10, 9, 9, 9)),
+            dns_servers: Some(&DNS),
+        }
+    }
+
+    fn on_wifi(subnet: &str, gateway: [u8; 4]) -> Result<(), LocalConflict> {
+        check_against_local(&[net(subnet)], gateway.into(), &wide_wifi())
+    }
+
+    // The bug: every campus subnet in 10.x was refused on a Wi-Fi that is all
+    // of 10.0.0.0/8.
+    #[test]
+    fn accepts_a_route_narrower_than_the_local_network_it_is_inside() {
+        for fine in [
+            "10.200.7.0/24",
+            "10.200.7.9/32",
+            "10.128.0.0/9",
+            // Wider than the smaller network it holds, and inside it.
+            "10.50.0.0/16",
+            "10.50.0.0/25",
+            // Holds the broadcast address, and more.
+            "10.255.255.0/24",
+        ] {
+            assert_eq!(on_wifi(fine, GATEWAY), Ok(()), "{fine}");
+        }
+        assert_eq!(on_wifi("172.31.130.128/25", GATEWAY), Ok(()));
+        // Nothing but a broadcast address: nothing the tunnel would carry.
+        for edge in ["10.0.0.0/32", "10.255.255.255/32"] {
+            let refused = LocalConflict::CoveredByLocalNetworks(net(edge));
+            assert_eq!(on_wifi(edge, GATEWAY), Err(refused), "{edge}");
+        }
+    }
+
+    // Security rule: each thing the machine needs on the local network
+    // refuses the subnet that would take it, and it alone.
+    #[test]
+    fn refuses_a_route_inside_a_local_network_that_holds_what_the_machine_needs() {
+        let ip = |text: &str| text.parse::<Ipv4Addr>().unwrap();
+        for (text, refused) in [
+            (
+                "10.0.0.0/8",
+                LocalConflict::IsLocalNetwork(net("10.0.0.0/8")),
+            ),
+            // The whole of a smaller network the machine is on.
+            (
+                "10.50.0.0/24",
+                LocalConflict::IsLocalNetwork(net("10.50.0.0/24")),
+            ),
+            (
+                "10.9.0.0/16",
+                LocalConflict::HoldsRouter(net("10.9.0.0/16"), ip("10.9.9.9")),
+            ),
+            (
+                "10.9.9.9/32",
+                LocalConflict::HoldsRouter(net("10.9.9.9/32"), ip("10.9.9.9")),
+            ),
+            (
+                "10.1.2.0/24",
+                LocalConflict::HoldsOwnAddress(net("10.1.2.0/24"), ip("10.1.2.3")),
+            ),
+            (
+                "172.31.130.0/25",
+                LocalConflict::HoldsOwnAddress(net("172.31.130.0/25"), ip("172.31.130.1")),
+            ),
+            (
+                "10.8.8.0/24",
+                LocalConflict::HoldsDnsServer(net("10.8.8.0/24"), ip("10.8.8.8")),
+            ),
+        ] {
+            assert_eq!(on_wifi(text, GATEWAY), Err(refused), "{text}");
+        }
+        let gateway = [10, 77, 0, 1];
+        let held = LocalConflict::HoldsGateway(net("10.77.0.0/24"), gateway.into());
+        assert_eq!(on_wifi("10.77.0.0/24", gateway), Err(held));
+        let alone = LocalConflict::IsGateway(net("10.77.0.1/32"));
+        assert_eq!(on_wifi("10.77.0.1/32", gateway), Err(alone));
+        // Beside the gateway is fine.
+        assert_eq!(on_wifi("10.78.0.0/24", gateway), Ok(()));
+        // What a narrower local network inside the subnet holds is not taken.
+        let nested = LocalNetworks {
+            own_addresses: &[Ipv4Addr::new(10, 1, 2, 3), Ipv4Addr::new(10, 50, 0, 1)],
+            next_hop: Some(Ipv4Addr::new(10, 50, 0, 2)),
+            dns_servers: Some(&[Ipv4Addr::new(10, 50, 0, 3)]),
+            ..wide_wifi()
+        };
+        let gateway = Ipv4Addr::new(10, 50, 0, 4);
+        let around = check_against_local(&[net("10.50.0.0/16")], gateway, &nested);
+        assert_eq!(around, Ok(()));
+        // Outside every local network, a subnet may hold a DNS server: that
+        // is reached through the router, as before this rule.
+        assert_eq!(on_wifi("192.0.2.0/24", GATEWAY), Ok(()));
+    }
+
+    // Security rule: "could not tell" is not "no DNS server": a subnet inside
+    // a local network is refused, and any other is judged as before.
+    #[test]
+    fn refuses_a_route_inside_a_local_network_when_dns_servers_are_unknown() {
+        let local = LocalNetworks {
+            dns_servers: None,
+            ..wide_wifi()
+        };
+        let check = |text| check_against_local(&[net(text)], GATEWAY.into(), &local);
+        let refused = LocalConflict::DnsServersUnknown(net("10.200.7.0/24"));
+        assert_eq!(check("10.200.7.0/24"), Err(refused));
+        assert_eq!(check("192.0.2.0/24"), Ok(()));
+    }
+
+    // Security rule: a point-to-point link gives nothing up, since both its
+    // addresses are needed.
+    #[test]
+    fn refuses_the_ends_of_a_point_to_point_link() {
+        let own = [Ipv4Addr::new(10, 3, 0, 0)];
+        let local = LocalNetworks {
+            own_addresses: &own,
+            on_link: &[net("10.3.0.0/31")],
+            next_hop: Some(Ipv4Addr::new(10, 3, 0, 1)),
+            dns_servers: Some(&[]),
+        };
+        let check = |text| check_against_local(&[net(text)], GATEWAY.into(), &local);
+        for end in ["10.3.0.0/32", "10.3.0.1/32", "10.3.0.0/31"] {
+            assert!(check(end).is_err(), "{end}");
+        }
+        assert_eq!(check("10.3.0.2/31"), Ok(()));
+    }
+
+    // Security rule: the gateway chose its DNS servers, not the user, so it
+    // may not take one address of a network the machine is on.
+    #[test]
+    fn refuses_an_assigned_dns_server_inside_a_local_network() {
+        let check =
+            |text| check_assigned_servers(&[net(text)], Ipv4Addr::from(GATEWAY), &wide_wifi());
+        let refused = LocalConflict::InsideLocalNetwork(net("10.200.7.53/32"), net("10.0.0.0/8"));
+        assert_eq!(check("10.200.7.53/32"), Err(refused));
+        assert_eq!(check("192.0.2.53/32"), Ok(()));
+        // The rules for what the user chose hold too.
+        let gateway = LocalConflict::IsGateway(net("198.51.100.1/32"));
+        assert_eq!(check("198.51.100.1/32"), Err(gateway));
+    }
+
+    // A subnet inside a local network is probed inside itself, outside any
+    // network inside it, and never at the wider network's own first or last
+    // address, where the OS keeps routes for broadcasts.
+    #[test]
+    fn a_route_inside_a_local_network_is_probed_inside_itself() {
+        let probe = |subnet: &str, local: &[&str]| {
+            let local: Vec<_> = local.iter().map(|text| net(text)).collect();
+            probe_address(&net(subnet), &local, &[], &[]).map(|addr| addr.to_string())
+        };
+        let some = |text: &str| Some(text.to_string());
+        let wifi = "10.0.0.0/8";
+        assert_eq!(probe("10.200.7.0/24", &[wifi]), some("10.200.7.1"));
+        assert_eq!(
+            probe("10.200.7.0/24", &[wifi, "10.200.7.0/25"]),
+            some("10.200.7.128")
+        );
+        assert_eq!(probe("10.255.255.254/31", &[wifi]), some("10.255.255.254"));
+        assert_eq!(probe("10.0.0.0/31", &[wifi]), some("10.0.0.1"));
+        assert_eq!(probe("10.0.0.0/32", &[wifi]), None);
+        assert_eq!(probe("10.3.0.0/32", &["10.3.0.0/31"]), some("10.3.0.0"));
+        // Equal to a local network: the two routes contend.
+        assert_eq!(probe(wifi, &[wifi]), None);
     }
 
     // The local network stays the more specific route, so a campus range that
@@ -705,6 +996,7 @@ mod tests {
                 own_addresses: &own,
                 on_link,
                 next_hop: Some(router),
+                dns_servers: Some(&[]),
             };
             check_against_local(&[net("100.64.0.0/16")], GATEWAY.into(), &local)
         };
@@ -719,6 +1011,7 @@ mod tests {
             own_addresses: &[],
             on_link: &[],
             next_hop: None,
+            dns_servers: Some(&[]),
         };
         let subnets = [net("100.64.0.0/16")];
         assert_eq!(
@@ -735,9 +1028,10 @@ mod tests {
             own_addresses: &[Ipv4Addr::new(10, 0, 0, 7)],
             on_link: &[net("10.0.0.0/24")],
             next_hop: Some(Ipv4Addr::new(10, 0, 0, 1)),
+            dns_servers: Some(&[]),
         };
-        let subnets = [net("10.0.0.0/25"), net("192.0.2.0/24"), net("10.19.0.0/16")];
-        let refused = LocalConflict::InsideLocalNetwork(net("10.0.0.0/25"), net("10.0.0.0/24"));
+        let subnets = [net("10.0.0.0/24"), net("192.0.2.0/24"), net("10.19.0.0/16")];
+        let refused = LocalConflict::IsLocalNetwork(net("10.0.0.0/24"));
         let checked = check_against_local(&subnets, GATEWAY.into(), &local);
         assert_eq!(checked, Err(refused));
     }
@@ -799,6 +1093,49 @@ mod tests {
         );
     }
 
+    // The rule against a model that shares nothing with it, on many made-up
+    // machines: networks of /8 to /30, nested, around one another and apart,
+    // with the router, DNS servers, own addresses and gateway in and out of
+    // them. What is accepted harms nothing the machine needs, and gives every
+    // subnet an address the model sends through the tunnel; what is refused
+    // the model shows harm in.
+    #[test]
+    fn a_set_is_refused_exactly_when_it_would_harm_the_machine() {
+        let (mut accepted, mut inside) = (0, 0);
+        for seed in 0..60_000 {
+            let world = super::worlds::World::numbered(seed);
+            let local = LocalNetworks {
+                own_addresses: &world.own,
+                on_link: &world.on_link,
+                next_hop: world.router,
+                dns_servers: world.dns.as_deref(),
+            };
+            let checked = check_against_local(&world.subnets, world.gateway, &local);
+            let harm = world.harm();
+            assert_eq!(
+                checked.is_err(),
+                harm.is_some(),
+                "{seed}: {checked:?}, the model: {harm:?}, {world:?}"
+            );
+            if checked.is_err() {
+                continue;
+            }
+            accepted += 1;
+            for subnet in &world.subnets {
+                inside += usize::from(local.strictly_hold(subnet));
+                let probe = probe_address(subnet, local.on_link, &[world.gateway], &[]);
+                let probe = probe.unwrap_or_else(|| panic!("{seed}: no probe: {world:?}"));
+                assert!(subnet.contains_addr(probe), "{seed}: {probe} {world:?}");
+                assert_ne!(probe, world.gateway, "{seed}");
+                let way = world.way(probe, &[*subnet]);
+                assert_eq!(way, super::worlds::Way::Tunnel, "{seed}: {probe} {world:?}");
+            }
+        }
+        // Neither answer is rare, and nor is the case this rule is about.
+        assert!((5_000..55_000).contains(&accepted), "{accepted} accepted");
+        assert!(inside > 2_000, "{inside} inside a local network");
+    }
+
     // A route that local networks cover between them, none of them wider,
     // would carry nothing through the tunnel: it is refused, with a reason.
     #[test]
@@ -807,6 +1144,7 @@ mod tests {
             own_addresses: &[Ipv4Addr::new(10, 0, 0, 7)],
             on_link: &[net("10.0.0.0/24"), net("10.0.1.0/24")],
             next_hop: Some(Ipv4Addr::new(10, 0, 0, 1)),
+            dns_servers: Some(&[]),
         };
         let covered = net("10.0.0.0/23");
         let checked = check_against_local(&[covered], GATEWAY.into(), &local);
@@ -827,6 +1165,7 @@ mod tests {
             own_addresses: &[own],
             on_link: &[net("10.9.0.0/32")],
             next_hop: None,
+            dns_servers: Some(&[]),
         };
         let pair = net("10.9.0.0/31");
         let gateway = Ipv4Addr::new(10, 9, 0, 1);

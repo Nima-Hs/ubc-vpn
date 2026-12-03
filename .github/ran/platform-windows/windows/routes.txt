@@ -6,3 +6,4 @@ orphan row
 interface metric
 down interface
 dns servers
+route inside a local network

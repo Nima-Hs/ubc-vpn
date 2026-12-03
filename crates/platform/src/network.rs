@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::mpsc::Receiver;
 
-use ubc_vpn_core::routes::Ipv4Net;
+use ubc_vpn_core::routes::{Ipv4Net, LocalNetworks};
 
 #[cfg(doc)]
 use crate::Error;
@@ -128,6 +128,16 @@ impl PhysicalNetwork {
     /// [`Routes::dns_servers`] gives them.
     pub fn dns_servers(&self) -> Option<&[Ipv4Addr]> {
         self.dns_servers.as_deref()
+    }
+
+    /// All of it, as the rules for routes take it.
+    pub fn local(&self) -> LocalNetworks<'_> {
+        LocalNetworks {
+            own_addresses: &self.own_addresses,
+            on_link: &self.on_link,
+            next_hop: self.next_hop,
+            dns_servers: self.dns_servers(),
+        }
     }
 
     /// Whether the router stays reachable directly while every other address
