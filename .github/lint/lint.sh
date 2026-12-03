@@ -4,9 +4,10 @@
 # tools: never shipped.
 # Usage: lint.sh
 #
-# Linux x86_64 only. Run from the repository root. It downloads both tools,
-# at the versions in tools.lock, into a folder it removes, and stops before
-# unpacking them if a SHA-256 differs.
+# Only for a GitHub-hosted Linux x86_64 runner, from the repository root: it
+# stops anywhere else. It downloads both tools, at the versions in tools.lock,
+# into a folder it removes, and stops before unpacking them if a SHA-256
+# differs.
 set -euo pipefail
 
 SHELLCHECK_URL=https://github.com/koalaman/shellcheck/releases/download/v0.11.0
@@ -20,6 +21,7 @@ die() {
 }
 
 [ $# -eq 0 ] || die "usage: lint.sh"
+[ "${GITHUB_ACTIONS:-}" = true ] || die "lint.sh runs only on GitHub's runners"
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
