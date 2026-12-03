@@ -40,6 +40,7 @@ listed=$(git ls-files '*.sh')
 mapfile -t scripts <<<"$listed"
 
 failed=0
-"$work/shellcheck" "${scripts[@]}" || failed=1
+# Follows what a script sources, from the script's own folder.
+"$work/shellcheck" --external-sources --source-path=SCRIPTDIR "${scripts[@]}" || failed=1
 "$work/actionlint" -shellcheck "$work/shellcheck" -pyflakes "" || failed=1
 exit "$failed"
