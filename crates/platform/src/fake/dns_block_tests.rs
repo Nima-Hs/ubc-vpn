@@ -177,9 +177,9 @@ impl BlockWorld for Altered {
             false => open + self.fake.dns_block_gaps() - gaps,
         }
     }
-    fn put_theirs(&self, _beside: bool) -> bool {
+    fn put_theirs(&self, _beside: bool) -> std::result::Result<(), &'static str> {
         self.fake.set_foreign_block(true);
-        true
+        Ok(())
     }
     fn theirs_are_there(&self) -> bool {
         self.theirs()
@@ -264,8 +264,8 @@ impl BlockWorld for Alone<'_> {
     fn leaving_during(&self, interface: &str, change: &mut dyn FnMut()) -> usize {
         self.0.leaving_during(interface, change)
     }
-    fn put_theirs(&self, _beside: bool) -> bool {
-        false
+    fn put_theirs(&self, _beside: bool) -> std::result::Result<(), &'static str> {
+        Err("the OS keeps others out")
     }
     fn theirs_are_there(&self) -> bool {
         false
@@ -353,7 +353,7 @@ fn is_not(probe: Probe<'_>, listed: &[&str]) -> bool {
 #[test]
 fn the_shared_dns_block_check_fails_a_block_that_takes_too_much() {
     let blocked = |interface: &str| format!("blocked, {interface}");
-    let cases: [(String, Alter); 5] = [
+    let cases: [(String, Alter); 9] = [
         (blocked(TUNNEL), |a| {
             a.leaves = Some(|a, p| usual_but(a, p, p.interface != TUNNEL));
         }),
@@ -368,6 +368,18 @@ fn the_shared_dns_block_check_fails_a_block_that_takes_too_much() {
         }),
         (blocked(PHYSICAL_INTERFACE), |a| {
             a.leaves = Some(|a, p| usual_but(a, p, p.port != 443));
+        }),
+        (blocked(PHYSICAL_INTERFACE), |a| {
+            a.leaves = Some(|a, p| usual_but(a, p, p.port != 52));
+        }),
+        (blocked(PHYSICAL_INTERFACE), |a| {
+            a.leaves = Some(|a, p| usual_but(a, p, p.port != 54));
+        }),
+        (blocked(PHYSICAL_INTERFACE), |a| {
+            a.leaves = Some(|a, p| usual_but(a, p, p.port != 852));
+        }),
+        (blocked(PHYSICAL_INTERFACE), |a| {
+            a.leaves = Some(|a, p| usual_but(a, p, p.port != 854));
         }),
     ];
     for (step, alter) in &cases {
@@ -496,6 +508,12 @@ fn the_shared_dns_block_check_fails_a_wrong_answer_of_the_match() {
         ("matches refreshed", |a| {
             a.matches = Some(|a, t| or_lie(a, t, a.done()[..2] == [2, 1]));
         }),
+        ("looking removed theirs beside ours", |a| {
+            a.matches = Some(|a, t| looks_and_removes(a, t, a.is_blocked()));
+        }),
+        ("looking removed theirs", |a| {
+            a.matches = Some(|a, t| looks_and_removes(a, t, !a.is_blocked()));
+        }),
         // Remembered, not read.
         ("matches tampered", |a| {
             a.matches = Some(remembered);
@@ -522,6 +540,15 @@ fn the_shared_dns_block_check_fails_a_wrong_answer_of_the_match() {
             a.matches = Some(|a, t| or_lie(a, t, a.done()[0] == 6));
         }),
     ]);
+}
+
+/// The fake's answer, which takes somebody else's rules away when `removes`.
+fn looks_and_removes(altered: &Altered, tunnel: &str, removes: bool) -> Verified {
+    let answer = altered.fake.dns_block_matches(tunnel);
+    if removes {
+        altered.fake.set_foreign_block(false);
+    }
+    answer
 }
 
 /// The block the product installed last, whatever is in effect.

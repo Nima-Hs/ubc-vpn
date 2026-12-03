@@ -543,8 +543,9 @@ pub struct Probe<'a> {
 
 /// The interfaces [`check_dns_block`] sends packets by.
 ///
-/// An `Err` says why the OS cannot have such an interface. Every other one
-/// must be real, so that a kind cannot be left out by mistake.
+/// An `Err` says why the OS or the test machine cannot have such an interface,
+/// and that kind is then left out. Every other one must be real, so that a
+/// kind cannot be left out by mistake.
 #[derive(Debug, Clone, Copy)]
 pub struct BlockInterfaces<'a> {
     /// A software tunnel, as the product's.
@@ -583,9 +584,13 @@ pub trait BlockWorld {
     /// Puts rules under the product's name that are not the product's.
     ///
     /// They block nothing. `beside` says whether the product's block is there
-    /// already. Answers whether the OS let it: some keep others out, or cannot
-    /// tell whose the rules are.
-    fn put_theirs(&self, beside: bool) -> bool;
+    /// already.
+    ///
+    /// # Errors
+    ///
+    /// Why the OS cannot have them: it keeps others out, or cannot tell whose
+    /// the rules are. The steps that need them are then left out.
+    fn put_theirs(&self, beside: bool) -> std::result::Result<(), &'static str>;
 
     /// Whether the rules of [`BlockWorld::put_theirs`] are there.
     fn theirs_are_there(&self) -> bool;
@@ -723,7 +728,8 @@ pub fn check_dns_block(
     let refreshed = dns.refresh_dns_block(second);
     assert_eq!(refreshed, Err(Error::NotFound), "refresh another tunnel");
 
-    // What it is now is read from the OS, and blocking again mends it.
+    // What it is now is read from the OS, and blocking again mends it. A
+    // changed block may be open already, so a gap is not looked for.
     world.tamper();
     assert_eq!(dns.dns_block_matches(tunnel), no, "matches tampered");
     assert_eq!(dns.block_dns(tunnel), Ok(()), "mend");
@@ -737,19 +743,22 @@ pub fn check_dns_block(
     blocked("moved");
 
     // Somebody else's rules beside ours.
-    if world.put_theirs(true) {
+    if world.put_theirs(true).is_ok() {
         let refused = dns.block_dns(second);
         let refreshed = dns.refresh_dns_block(second);
         let matches = dns.dns_block_matches(second);
+        let there = world.theirs_are_there();
         world.take_theirs();
         let exists = Err(Error::AlreadyExists);
         assert_eq!(refused, exists, "block beside theirs");
         assert_eq!(refreshed, exists, "refresh beside theirs");
         assert_eq!(matches, no, "matches beside theirs");
+        assert!(there, "looking removed theirs beside ours");
         let matches = dns.dns_block_matches(second);
         assert_eq!(matches, yes, "refused beside theirs");
 
-        world.put_theirs(true);
+        let again = world.put_theirs(true);
+        assert_eq!(again, Ok(()), "theirs again");
         let removed = dns.unblock_dns();
         let there = world.theirs_are_there();
         world.take_theirs();
@@ -765,14 +774,16 @@ pub fn check_dns_block(
     all_leave("unblocked");
 
     // Somebody else's rules alone.
-    if world.put_theirs(false) {
+    if world.put_theirs(false).is_ok() {
         let refused = dns.block_dns(tunnel);
         let there = world.theirs_are_there();
         let matches = dns.dns_block_matches(tunnel);
+        let still_there = world.theirs_are_there();
         world.take_theirs();
         assert_eq!(refused, Err(Error::AlreadyExists), "block over theirs");
         assert!(there, "block removed theirs");
         assert_eq!(matches, no, "theirs counted as ours");
+        assert!(still_there, "looking removed theirs");
     }
 
     // What an earlier run left is removed, and replaced.
