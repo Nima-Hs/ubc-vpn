@@ -44,6 +44,7 @@ if [ "$found_tools" != "$version" ] && [ "$newest" = "$found_tools" ]; then
   failed=1
 fi
 redist="$(cygpath -u "$install")/VC/Redist/MSVC"
+# shellcheck disable=SC2012 # only for the log
 echo "Redistributable versions here: $(ls "$redist" | tr '\n' ' ')"
 source="$redist/$version/x64/$folder"
 mkdir -p "$out"
@@ -65,12 +66,12 @@ while read -r sum name; do
 done < <(grep -E '^[0-9a-f]{64}  ' "$lock")
 
 if [ "$failed" != 0 ]; then
-  for name in $(grep -E '^[0-9a-f]{64}  ' "$lock" | awk '{print $2}'); do
+  while read -r _ name; do
     # Nothing is left behind for a later step to pick up.
     rm -f "$out/$name"
     for candidate in "$redist"/*/x64/Microsoft.VC*.CRT/"$name"; do
       [ -f "$candidate" ] && echo "found: $(sha256sum "$candidate" | cut -d' ' -f1)  $candidate"
     done
-  done
+  done < <(grep -E '^[0-9a-f]{64}  ' "$lock")
   exit 1
 fi

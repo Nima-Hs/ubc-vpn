@@ -58,6 +58,7 @@ shippable=$(node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>
 # The recipe is this repository's at the commit the manifest names.
 node "$root/packaging/windows/check-native.mjs" "$native" "$recipe"
 expected=$(sed -n 's/^\([A-Za-z0-9_.-]*\.dll\) .*/\1/p' "$root/native/windows/dlls.txt" | sort)
+# shellcheck disable=SC2012 # no match must stop the script; check-native.mjs has checked the names
 found=$(cd "$native/bin" && ls -- *.dll | sort)
 if [ "$expected" != "$found" ]; then
   echo "the artifact's libraries differ from native/windows/dlls.txt:" >&2

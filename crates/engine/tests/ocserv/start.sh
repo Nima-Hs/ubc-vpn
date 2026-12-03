@@ -70,6 +70,7 @@ mtu = 1400
 cisco-client-compat = true
 EOF
 
+# shellcheck disable=SC2024 # the log is meant to be this user's own
 sudo ocserv --foreground --config "$dir/ocserv.conf" > "$dir/ocserv.log" 2>&1 &
 for _ in $(seq 100); do
     if python3 -c "import socket; socket.create_connection(('127.0.0.1', $port), 1)" 2>/dev/null; then
