@@ -38,7 +38,8 @@ use windows_sys::Win32::System::Registry::{
 };
 
 use super::security::{Descriptor, os_error, sid_text, wide};
-use crate::{Dns, Error, Result, SplitDns, Verified};
+use crate::unsupported::Native;
+use crate::{Dns, Error, PhysicalNetwork, Result, SplitDns, Verified};
 
 /// Where the DNS client reads local rules.
 pub(super) const LOCAL: &str =
@@ -565,6 +566,26 @@ impl Dns for WinDns {
         Ok(others
             .iter()
             .any(|(_, names)| names.iter().any(|name| name.trim() == ".")))
+    }
+
+    fn block_dns(&self, tunnel: &str) -> Result<()> {
+        Native.block_dns(tunnel)
+    }
+
+    fn refresh_dns_block(&self, tunnel: &str) -> Result<()> {
+        Native.refresh_dns_block(tunnel)
+    }
+
+    fn unblock_dns(&self) -> Result<()> {
+        Native.unblock_dns()
+    }
+
+    fn dns_block_matches(&self, tunnel: &str) -> Verified {
+        Native.dns_block_matches(tunnel)
+    }
+
+    fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
+        Native.claim_announced(physical)
     }
 }
 

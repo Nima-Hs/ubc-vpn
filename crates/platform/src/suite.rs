@@ -526,11 +526,13 @@ pub fn check_catch_all_dns(
     assert_eq!(other, usual, "other names did not go back");
 }
 
-/// One packet to a DNS port or another, for [`check_dns_block`].
+/// One packet for [`check_dns_block`] to send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Probe<'a> {
     /// The interface it would leave by.
     pub interface: &'a str,
+    /// Whether it is forwarded, as for a container, or sent here.
+    pub forwarded: bool,
     /// IPv6, or IPv4.
     pub v6: bool,
     /// TCP, or UDP.
@@ -539,92 +541,253 @@ pub struct Probe<'a> {
     pub port: u16,
 }
 
-/// Checks full mode's DNS block. `tunnel` and `second` name two software
-/// tunnels, as the product's and another VPN's; `network` an interface that
-/// is neither that nor the loopback one, as a network card is; `loopback`
-/// the loopback one. `leaves` sends a packet and says whether it was seen to
-/// leave; `theirs` puts somebody else's rules under the product's name, or
-/// takes them away. Leaves nothing behind when it passes. That open
-/// connections are rejected, and what happens to a tunnel made later, is
-/// each OS's own test.
+/// The interfaces [`check_dns_block`] sends packets by.
+///
+/// An `Err` says why the OS cannot have such an interface. Every other one
+/// must be real, so that a kind cannot be left out by mistake.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockInterfaces<'a> {
+    /// A software tunnel, as the product's.
+    pub tunnel: &'a str,
+    /// Another software tunnel, as another VPN's.
+    pub second: &'a str,
+    /// The loopback interface.
+    pub loopback: &'a str,
+    /// A network card, or what is the same to the OS.
+    pub card: &'a str,
+    /// A layer-2 tunnel (TAP).
+    pub layer2: std::result::Result<&'a str, &'static str>,
+    /// A bridge or a VLAN.
+    pub bridge: std::result::Result<&'a str, &'static str>,
+    /// An interface of the OS's own IPsec.
+    pub ipsec: std::result::Result<&'a str, &'static str>,
+    /// One named like a software tunnel that is not one.
+    pub lookalike: std::result::Result<&'a str, &'static str>,
+    /// One of a type the product does not know.
+    pub unknown: std::result::Result<&'a str, &'static str>,
+    /// The name of no interface.
+    pub missing: &'a str,
+}
+
+/// What [`check_dns_block`] needs of the machine it runs on.
+pub trait BlockWorld {
+    /// Sends a packet, and says whether it was seen to leave.
+    fn leaves(&self, probe: Probe<'_>) -> bool;
+
+    /// Counts the DNS packets seen to leave by `interface` while `change` runs.
+    ///
+    /// They are sent without a pause, from before it starts until after it
+    /// ends.
+    fn leaving_during(&self, interface: &str, change: &mut dyn FnMut()) -> usize;
+
+    /// Puts rules under the product's name that are not the product's.
+    ///
+    /// They block nothing. `beside` says whether the product's block is there
+    /// already. Answers whether the OS let it: some keep others out, or cannot
+    /// tell whose the rules are.
+    fn put_theirs(&self, beside: bool) -> bool;
+
+    /// Whether the rules of [`BlockWorld::put_theirs`] are there.
+    fn theirs_are_there(&self) -> bool;
+
+    /// Takes the rules of [`BlockWorld::put_theirs`] away.
+    fn take_theirs(&self);
+
+    /// Puts rules that block nothing under another name, or takes them away.
+    fn set_neighbour(&self, present: bool);
+
+    /// Whether the rules of [`BlockWorld::set_neighbour`] are there.
+    fn neighbour_is_there(&self) -> bool;
+
+    /// Changes one rule of the block in effect, behind the product's back.
+    fn tamper(&self);
+
+    /// Leaves things as a process that died with the block in effect does.
+    fn leave_behind(&self);
+}
+
+/// Checks full mode's DNS block.
+///
+/// `physical` is any captured network. Leaves nothing behind when it passes.
+/// Each OS tests for itself that open connections are rejected, what happens
+/// to a tunnel made later, that a refresh drops a tunnel it cannot read, and
+/// that a real process's death and restart are as the contract says.
 pub fn check_dns_block(
     dns: &dyn Dns,
-    [tunnel, second, network, loopback]: [&str; 4],
-    leaves: &dyn Fn(Probe<'_>) -> bool,
-    theirs: &dyn Fn(bool),
+    interfaces: &BlockInterfaces<'_>,
+    world: &dyn BlockWorld,
+    physical: &PhysicalNetwork,
 ) {
     let (yes, no) = (Verified::Yes, Verified::No);
-    let each = |interface: &str, ports: &[u16], wanted: bool, when: &str| {
-        for port in ports.iter().copied() {
-            for (v6, tcp) in [(false, false), (false, true), (true, false), (true, true)] {
-                let probe = Probe {
-                    interface,
-                    v6,
-                    tcp,
-                    port,
-                };
-                assert_eq!(leaves(probe), wanted, "{when}: {probe:?}");
-            }
-        }
-    };
+    let &BlockInterfaces {
+        tunnel,
+        second,
+        loopback,
+        card,
+        missing,
+        ..
+    } = interfaces;
+    let kinds = [
+        interfaces.layer2,
+        interfaces.bridge,
+        interfaces.ipsec,
+        interfaces.lookalike,
+        interfaces.unknown,
+    ];
+    let blocked_ones: Vec<&str> = std::iter::once(card)
+        .chain(kinds.into_iter().flatten())
+        .collect();
+    let free = [tunnel, second, loopback];
+
     // The numbers, not `DNS_PORTS`, so a wrong one there fails.
     let dns_ports = &[53, 853];
-    let passing = |when: &str| {
-        for interface in [tunnel, second, loopback] {
-            each(interface, dns_ports, true, when);
+    let each = |interface: &str, ports: &[u16], wanted: bool, when: &str| {
+        for port in ports.iter().copied() {
+            for bits in 0..8 {
+                let probe = Probe {
+                    interface,
+                    forwarded: bits & 4 != 0,
+                    v6: bits & 2 != 0,
+                    tcp: bits & 1 != 0,
+                    port,
+                };
+                // Nothing is forwarded out of the loopback interface.
+                if probe.forwarded && interface == loopback {
+                    continue;
+                }
+                let leaves = world.leaves(probe);
+                assert_eq!(leaves, wanted, "{when}, {interface}: {probe:?}");
+            }
         }
     };
     // The control: without a block everything is seen to leave, so what is
     // not seen later was blocked.
     let all_leave = |when: &str| {
-        passing(when);
-        each(network, dns_ports, true, when);
+        for interface in free.iter().chain(&blocked_ones) {
+            each(interface, dns_ports, true, when);
+        }
     };
     let blocked = |when: &str| {
-        passing(when);
-        each(network, dns_ports, false, when);
-        each(network, &[52, 54, 443, 852, 854], true, when);
+        for interface in free {
+            each(interface, dns_ports, true, when);
+        }
+        for interface in &blocked_ones {
+            each(interface, dns_ports, false, when);
+            each(interface, &[52, 54, 443, 852, 854], true, when);
+        }
+    };
+    let no_gap = |what: &str, change: &mut dyn FnMut() -> crate::Result<()>| {
+        let mut outcome = Ok(());
+        let left = world.leaving_during(card, &mut || outcome = change());
+        assert_eq!(outcome, Ok(()), "{what}");
+        assert_eq!(left, 0, "{what}: DNS left meanwhile");
     };
 
-    dns.unblock_dns().expect("unblock with nothing blocked");
-    assert_eq!(dns.dns_block_possible(), Ok(crate::DnsBlock::Possible));
-    assert_eq!(dns.dns_block_matches(tunnel), no);
+    world.set_neighbour(true);
+
+    // Without a block.
+    assert_eq!(dns.unblock_dns(), Ok(()), "unblock with nothing blocked");
+    let possible = dns.dns_block_possible();
+    assert_eq!(possible, Ok(crate::DnsBlock::Possible), "possible");
+    assert_eq!(dns.dns_block_matches(tunnel), no, "matches before");
+    let refreshed = dns.refresh_dns_block(tunnel);
+    assert_eq!(refreshed, Err(Error::NotFound), "refresh without a block");
+    let claimed = dns.claim_announced(physical);
+    assert_eq!(claimed, Err(Error::NotFound), "claim without a block");
     all_leave("before");
+    let left = world.leaving_during(card, &mut || {});
+    assert!(left > 0, "the watch sees nothing");
 
-    dns.block_dns(tunnel).expect("block");
-    assert_eq!(dns.dns_block_matches(tunnel), yes);
-    assert_eq!(dns.dns_block_matches(second), no, "another tunnel");
+    // Blocked.
+    assert_eq!(dns.block_dns(tunnel), Ok(()), "block");
+    assert_eq!(dns.dns_block_matches(tunnel), yes, "matches after");
+    assert_eq!(dns.dns_block_matches(second), no, "matches another tunnel");
+    assert_eq!(dns.dns_block_matches(missing), no, "matches none");
     blocked("blocked");
-    dns.block_dns(tunnel).expect("block again");
-    assert_eq!(dns.dns_block_matches(tunnel), yes);
+    let claimed = dns.claim_announced(physical);
+    let wanted = Err(Error::NotFound);
+    assert_eq!(claimed, wanted, "claim without the catch-all");
+
+    // A refused block keeps the one there.
+    let refused = dns.block_dns(missing);
+    assert_eq!(refused, Err(Error::NotFound), "block for no interface");
+    assert_eq!(dns.dns_block_matches(tunnel), yes, "a refused block");
+
+    // Replaced and refreshed, with no moment without it.
+    no_gap("block again", &mut || dns.block_dns(tunnel));
+    assert_eq!(dns.dns_block_matches(tunnel), yes, "matches again");
     blocked("blocked again");
-    dns.refresh_dns_block(tunnel).expect("refresh");
-    assert_eq!(dns.dns_block_matches(tunnel), yes, "refreshed");
+    no_gap("refresh", &mut || dns.refresh_dns_block(tunnel));
+    assert_eq!(dns.dns_block_matches(tunnel), yes, "matches refreshed");
     blocked("refreshed");
+    let refreshed = dns.refresh_dns_block(second);
+    assert_eq!(refreshed, Err(Error::NotFound), "refresh another tunnel");
 
-    dns.block_dns(second).expect("block for another tunnel");
-    assert_eq!(dns.dns_block_matches(tunnel), no, "the one before");
-    assert_eq!(dns.dns_block_matches(second), yes);
-    blocked("for another tunnel");
+    // What it is now is read from the OS, and blocking again mends it.
+    world.tamper();
+    assert_eq!(dns.dns_block_matches(tunnel), no, "matches tampered");
+    assert_eq!(dns.block_dns(tunnel), Ok(()), "mend");
+    assert_eq!(dns.dns_block_matches(tunnel), yes, "matches mended");
+    blocked("mended");
 
-    dns.unblock_dns().expect("unblock");
-    dns.unblock_dns().expect("unblock twice");
-    assert_eq!(dns.dns_block_matches(second), no, "unblocked");
+    // Moved to another tunnel.
+    no_gap("move", &mut || dns.block_dns(second));
+    assert_eq!(dns.dns_block_matches(tunnel), no, "matches the one before");
+    assert_eq!(dns.dns_block_matches(second), yes, "matches moved");
+    blocked("moved");
+
+    // Somebody else's rules beside ours.
+    if world.put_theirs(true) {
+        let refused = dns.block_dns(second);
+        let refreshed = dns.refresh_dns_block(second);
+        let matches = dns.dns_block_matches(second);
+        world.take_theirs();
+        let exists = Err(Error::AlreadyExists);
+        assert_eq!(refused, exists, "block beside theirs");
+        assert_eq!(refreshed, exists, "refresh beside theirs");
+        assert_eq!(matches, no, "matches beside theirs");
+        let matches = dns.dns_block_matches(second);
+        assert_eq!(matches, yes, "refused beside theirs");
+
+        world.put_theirs(true);
+        let removed = dns.unblock_dns();
+        let there = world.theirs_are_there();
+        world.take_theirs();
+        assert_eq!(removed, Ok(()), "unblock beside theirs");
+        assert!(there, "unblock removed theirs");
+        all_leave("unblocked beside theirs");
+        assert_eq!(dns.block_dns(second), Ok(()), "block after theirs");
+    }
+
+    assert_eq!(dns.unblock_dns(), Ok(()), "unblock");
+    assert_eq!(dns.unblock_dns(), Ok(()), "unblock twice");
+    assert_eq!(dns.dns_block_matches(second), no, "matches unblocked");
     all_leave("unblocked");
 
-    theirs(true);
-    let refused = dns.block_dns(tunnel);
+    // Somebody else's rules alone.
+    if world.put_theirs(false) {
+        let refused = dns.block_dns(tunnel);
+        let there = world.theirs_are_there();
+        let matches = dns.dns_block_matches(tunnel);
+        world.take_theirs();
+        assert_eq!(refused, Err(Error::AlreadyExists), "block over theirs");
+        assert!(there, "block removed theirs");
+        assert_eq!(matches, no, "theirs counted as ours");
+    }
+
+    // What an earlier run left is removed, and replaced.
+    world.leave_behind();
+    assert_eq!(dns.unblock_dns(), Ok(()), "unblock an earlier run's");
+    all_leave("an earlier run's removed");
+    world.leave_behind();
+    assert_eq!(dns.block_dns(tunnel), Ok(()), "block over an earlier run's");
     let matches = dns.dns_block_matches(tunnel);
-    let removed = dns.unblock_dns();
-    let still = dns.block_dns(tunnel);
-    theirs(false);
-    assert_eq!(refused, Err(Error::AlreadyExists), "over theirs");
-    assert_eq!(matches, no, "theirs counted as ours");
-    assert_eq!(removed, Ok(()));
-    assert_eq!(still, Err(Error::AlreadyExists), "theirs was removed");
-    dns.block_dns(tunnel).expect("block once theirs is gone");
-    dns.unblock_dns().expect("unblock at the end");
+    assert_eq!(matches, yes, "matches over an earlier run's");
+    assert_eq!(dns.unblock_dns(), Ok(()), "unblock at the end");
     all_leave("at the end");
+
+    assert!(world.neighbour_is_there(), "another's rules were removed");
+    world.set_neighbour(false);
 }
 
 /// The address the full-mode checks expect the halves to carry.

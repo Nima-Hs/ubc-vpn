@@ -4,6 +4,7 @@
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
 use ubc_vpn_core::routes::{Ipv4Net, LocalNetworks};
 
@@ -466,16 +467,31 @@ pub struct SplitDns {
     pub domains: Vec<String>,
 }
 
-/// The ports full mode lets no program reach a resolver on, except through
-/// the tunnel: plain DNS, and DNS over TLS or QUIC.
+/// The ports of DNS that full mode's DNS block rejects.
+///
+/// They are plain DNS, and DNS over TLS or QUIC. DNS over HTTPS is a known
+/// gap: it is on 443, as any web page is, so no port tells it apart. The
+/// halves ([`Routes::add_full_tunnel`]) carry it through the tunnel, and the
+/// catch-all ([`Dns::set_catch_all_dns`]) keeps the OS's own resolver from
+/// being asked over it. Only a resolver that a more specific route reaches,
+/// such as one on the local network, is then asked over HTTPS directly, and
+/// only by a program that was told to.
 pub const DNS_PORTS: [u16; 2] = [53, 853];
 
-/// What [`Dns::block_dns`] could do here: see [`Dns::dns_block_possible`].
+/// How often the service checks the DNS block while it is up.
+///
+/// It bounds how long a tunnel made later stays blocked where the OS cannot
+/// judge an interface as packets leave by it.
+pub const DNS_BLOCK_CHECK: Duration = Duration::from_secs(10);
+
+/// What [`Dns::block_dns`] would cover on this computer.
+///
+/// DNS over HTTPS is not counted: see [`DNS_PORTS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DnsBlock {
-    /// It can be installed, and covers every resolver this computer asks.
+    /// Every resolver the OS asks outside the tunnel is on a blocked port.
     Possible,
-    /// A resolver outside the tunnel is on a port it would not cover.
+    /// The OS asks a resolver outside the tunnel on another port.
     OtherPort,
 }
 
@@ -609,74 +625,134 @@ pub trait Dns: Send + Sync {
     ///   [`Dns::set_catch_all_dns`]).
     fn foreign_catch_all(&self) -> Result<bool>;
 
-    /// Whether [`Dns::block_dns`] would hold here. Read-only, for the
-    /// service to refuse full mode before it changes anything. Fails with
-    /// [`Error::Unsupported`] where the OS cannot block; that is what an OS
-    /// without a block answers.
+    /// Reads whether [`Dns::block_dns`] would hold here, changing nothing.
+    ///
+    /// The service asks before it changes anything, and again whenever it
+    /// calls [`Dns::refresh_dns_block`], and refuses or ends full mode on
+    /// anything but [`DnsBlock::Possible`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] where the OS cannot block, which is the
+    /// default. Any other error means it could not be told.
     fn dns_block_possible(&self) -> Result<DnsBlock> {
         Err(Error::Unsupported)
     }
 
-    /// Full mode: rejects TCP and UDP to [`DNS_PORTS`], over IPv4 and IPv6,
-    /// from any program on this computer, unless it leaves by the interface
-    /// named `tunnel`, the loopback one, or another software layer-3 tunnel
-    /// that only an administrator can make, such as another VPN's, by a type
-    /// the OS sets and never by a name a program chose. An interface of any
-    /// other or unknown type is blocked, and so are the OS's own IPsec
-    /// tunnels (`xfrm` and policies on Linux, `ipsec` on macOS, the built-in
-    /// VPN on Windows). Only the interface and the port decide: no program,
-    /// user, or address is let through.
+    /// Rejects DNS that would leave by anything but a tunnel.
     ///
-    /// Linux judges the type of each packet's interface. macOS can only name
-    /// the tunnels there are, so one made later is blocked until
-    /// [`Dns::refresh_dns_block`]. Connections
-    /// already open are rejected as well.
+    /// It rejects TCP and UDP to [`DNS_PORTS`], over IPv4 and IPv6, in
+    /// connections already open too, whether a program here sends it or it
+    /// is forwarded for a container or a virtual machine. An OS that provably
+    /// cannot see forwarded packets records that in `docs/architecture.md`,
+    /// with what covers it.
     ///
-    /// It is in effect when this returns, whole or not at all. Called again
-    /// it replaces the block, with no moment without one. It stays until
-    /// [`Dns::unblock_dns`] or the process ends, and no failed call removes
-    /// it. Somebody else's rules under the product's name fail with
-    /// [`Error::AlreadyExists`] and stay.
-    fn block_dns(&self, _tunnel: &str) -> Result<()> {
-        Err(Error::Unsupported)
-    }
+    /// Three kinds of interface are let through: the one named `tunnel`, the
+    /// loopback one, and a software layer-3 tunnel that only an administrator
+    /// can make, such as another VPN's. The last is told by a type the OS
+    /// sets, never by a name, which a program can choose. Any other or
+    /// unknown interface is blocked: network cards, layer-2 tunnels (TAP),
+    /// bridges, VLANs, and the OS's own IPsec tunnels. No program, user or
+    /// address is let through. The one exception is an OS that cannot tell
+    /// the type: it may let through, for the resolvers of another VPN only,
+    /// pairs of a resolver's address and the tunnel it is reached by.
+    ///
+    /// Where the OS judges each packet's interface, a tunnel made later is
+    /// let through at once. Where it can only list the tunnels there are, it
+    /// stays blocked until [`Dns::refresh_dns_block`].
+    ///
+    /// The order is part of the contract:
+    ///
+    /// 1. Make the tunnel, then block.
+    /// 2. Add the halves and set the split DNS and the catch-all.
+    /// 3. Claim ([`Dns::claim_announced`]).
+    ///
+    /// Taking full mode down goes the other way: unclaim, which clearing the
+    /// catch-all does, remove the rest, and unblock last.
+    ///
+    /// The block is in effect when this returns, whole or not at all. Called
+    /// again it replaces the block, with no moment without one. It stays
+    /// until [`Dns::unblock_dns`] or the process ends. Then it may go with
+    /// the process or stay closed, as the OS has it, so the service unblocks
+    /// when it starts. Either way DNS works normally once the service has
+    /// started again and is not connected.
+    ///
+    /// What is the product's is told by its fixed names and identifiers
+    /// alone, such as the table, the provider or the anchor, and rules under
+    /// any other are never touched. Where rules outlive the process, all
+    /// under the product's name are an earlier run's, and are replaced.
+    /// Where they cannot, rules of another process there are not the
+    /// product's.
+    ///
+    /// # Errors
+    ///
+    /// Each leaves a block that was there in effect.
+    ///
+    /// - [`Error::NotFound`]: there is no interface named `tunnel`.
+    /// - [`Error::AlreadyExists`]: somebody else's rules are under the
+    ///   product's name. They stay.
+    /// - Any other: the OS refused it.
+    fn block_dns(&self, tunnel: &str) -> Result<()>;
 
-    /// Reads again which other tunnels are let through, and replaces the
-    /// block in one step, with no moment without one. The service calls it
-    /// at connect, on a change of mode or routes, at network events and at
-    /// its regular check, while the block is installed. What cannot be read
-    /// is let through no longer. On an error the block stays, and the
-    /// service closes the connection. Nothing to do where the filter judges
-    /// the interface's type itself, which is the default.
-    fn refresh_dns_block(&self, _tunnel: &str) -> Result<()> {
-        Ok(())
-    }
+    /// Reads again which tunnels are let through, and updates the block.
+    ///
+    /// It does so in one step, with no moment without a block. A tunnel that
+    /// cannot be read is let through no longer. Where the OS judges each
+    /// packet's interface it changes nothing, and fails all the same when
+    /// there is no block.
+    ///
+    /// The service calls it at connect, on a change of mode or routes, at
+    /// network events and every [`DNS_BLOCK_CHECK`]. `Ok` does not mean that
+    /// DNS is blocked: the service then asks [`Dns::dns_block_matches`], and
+    /// closes the connection on an error here or any answer but
+    /// [`Verified::Yes`] there.
+    ///
+    /// # Errors
+    ///
+    /// Each leaves a block that was there in effect.
+    ///
+    /// - [`Error::NotFound`]: there is no block for `tunnel`.
+    /// - [`Error::AlreadyExists`]: somebody else's rules are under the
+    ///   product's name. They stay.
+    /// - Any other: the tunnels could not be read, or the OS refused it.
+    fn refresh_dns_block(&self, tunnel: &str) -> Result<()>;
 
-    /// Removes the product's block, and nothing else. Succeeds when there is
-    /// none, so teardown and start-up call it unconditionally. Where the OS
-    /// keeps a block after its process, it also removes one an earlier run
-    /// left.
-    fn unblock_dns(&self) -> Result<()> {
-        Ok(())
-    }
+    /// Removes the product's block, an earlier run's included.
+    ///
+    /// It succeeds when there is none, so teardown and start-up always call
+    /// it, and it removes ours beside somebody else's rules, which stay. Full
+    /// mode's other changes are taken back first: see [`Dns::block_dns`].
+    ///
+    /// # Errors
+    ///
+    /// Each leaves the block in effect.
+    ///
+    /// - [`Error::InvalidInput`]: announced domains are still claimed.
+    /// - Any other: the OS refused it.
+    fn unblock_dns(&self) -> Result<()>;
 
-    /// Whether the block, read back from the OS, is in effect and is exactly
-    /// the product's, for the interface named `tunnel`, which must exist. It
-    /// never answers [`Verified::Unobservable`].
-    fn dns_block_matches(&self, _tunnel: &str) -> Verified {
-        Verified::Unknown
-    }
+    /// Whether the product's block for `tunnel` is in effect and whole.
+    ///
+    /// It is read back from the OS each time, never remembered. The answer is
+    /// `Yes` only if the interface exists, the rules are exactly the
+    /// product's, and nobody else's are under its name. It is never
+    /// [`Verified::Unobservable`].
+    fn dns_block_matches(&self, tunnel: &str) -> Verified;
 
     /// Sends names under the domains `physical`'s network announced to the
-    /// tunnel's resolvers too, where the OS would otherwise ask only the
-    /// network's, which the block rejects. A convenience, not a protection:
-    /// call it after the catch-all and under the block. A domain it cannot
-    /// take stays blocked. Setting or clearing the split DNS or the
-    /// catch-all drops it. Nothing to do on an OS whose catch-all takes
-    /// those names.
-    fn claim_announced(&self, _physical: &PhysicalNetwork) -> Result<()> {
-        Ok(())
-    }
+    /// tunnel's resolvers too.
+    ///
+    /// Some systems would otherwise ask only the network's resolver, which
+    /// the block rejects. It is a convenience, not a protection: a domain it
+    /// cannot take stays blocked. Setting or clearing the split DNS or the
+    /// catch-all drops it. An OS whose catch-all takes those names changes
+    /// nothing, and fails all the same without the block or the catch-all.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] without the block or the catch-all. After any
+    /// error, no domain or only some are claimed.
+    fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()>;
 }
 
 /// Something the OS reported about the machine's network.

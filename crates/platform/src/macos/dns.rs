@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use super::dynamic_store::{Store, Value};
 use crate::unsupported::Native;
-use crate::{Dns, Error, Result, SplitDns, Verified, lock};
+use crate::{Dns, Error, PhysicalNetwork, Result, SplitDns, Verified, lock};
 
 /// The product's own service id in the dynamic store. Never change it: a
 /// later version must find an earlier one's entry to remove it.
@@ -518,6 +518,26 @@ impl Dns for SessionDns {
     fn foreign_catch_all(&self) -> Result<bool> {
         Native.foreign_catch_all()
     }
+
+    fn block_dns(&self, tunnel: &str) -> Result<()> {
+        Native.block_dns(tunnel)
+    }
+
+    fn refresh_dns_block(&self, tunnel: &str) -> Result<()> {
+        Native.refresh_dns_block(tunnel)
+    }
+
+    fn unblock_dns(&self) -> Result<()> {
+        Native.unblock_dns()
+    }
+
+    fn dns_block_matches(&self, tunnel: &str) -> Verified {
+        Native.dns_block_matches(tunnel)
+    }
+
+    fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
+        Native.claim_announced(physical)
+    }
 }
 
 impl Dns for MacDns {
@@ -547,5 +567,25 @@ impl Dns for MacDns {
 
     fn foreign_catch_all(&self) -> Result<bool> {
         PRODUCT.foreign_catch_all()
+    }
+
+    fn block_dns(&self, tunnel: &str) -> Result<()> {
+        PRODUCT.block_dns(tunnel)
+    }
+
+    fn refresh_dns_block(&self, tunnel: &str) -> Result<()> {
+        PRODUCT.refresh_dns_block(tunnel)
+    }
+
+    fn unblock_dns(&self) -> Result<()> {
+        PRODUCT.unblock_dns()
+    }
+
+    fn dns_block_matches(&self, tunnel: &str) -> Verified {
+        PRODUCT.dns_block_matches(tunnel)
+    }
+
+    fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
+        PRODUCT.claim_announced(physical)
     }
 }

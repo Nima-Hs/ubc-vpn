@@ -7,6 +7,8 @@
 //! channel lets a test choose who each caller is.
 
 mod dns;
+#[cfg(test)]
+mod dns_block_tests;
 mod events;
 mod routes;
 #[cfg(test)]
@@ -118,6 +120,8 @@ pub struct Applied {
     pub catch_all_dns: Option<Vec<Ipv4Addr>>,
     /// The tunnel DNS is let through, when the product blocks it elsewhere.
     pub dns_block: Option<String>,
+    /// Whether the domains the network announced are claimed.
+    pub announced_claimed: bool,
 }
 
 /// Full mode's halves as [`Routes::add_full_tunnel`] left them.
@@ -187,8 +191,12 @@ struct State {
     other_port: bool,
     /// Other VPNs' software tunnels, which the block lets through.
     software_tunnels: HashSet<String>,
-    /// Whether somebody else holds the block's name.
+    /// Whether somebody else's rules are under the block's name.
     foreign_block: bool,
+    /// Whether somebody changed the block in effect.
+    dns_block_tampered: bool,
+    /// How often a block in effect was removed.
+    dns_block_gaps: usize,
     /// Networks the machine is on through an adapter other than the
     /// physical one, such as a virtual machine program's host-only network,
     /// with that adapter's name.
@@ -244,6 +252,8 @@ impl Default for State {
             other_port: false,
             software_tunnels: HashSet::new(),
             foreign_block: false,
+            dns_block_tampered: false,
+            dns_block_gaps: 0,
             adapters: Vec::new(),
             lost: HashSet::new(),
             reports_ipv6: true,
@@ -554,9 +564,24 @@ impl Fake {
         self.state().other_port = present;
     }
 
-    /// Plays rules that are not the product's under the block's name.
+    /// Plays rules that are not the product's under the block's name, or not.
     pub fn set_foreign_block(&self, present: bool) {
         self.state().foreign_block = present;
+    }
+
+    /// Plays somebody changing the block in effect. Blocking again mends it.
+    pub fn tamper_with_dns_block(&self) {
+        self.state().dns_block_tampered = true;
+    }
+
+    /// Plays a block that an earlier run of the process left for `tunnel`.
+    pub fn leave_dns_block(&self, tunnel: &str) {
+        self.state().applied.dns_block = Some(tunnel.to_string());
+    }
+
+    /// How often a block in effect was removed so far.
+    pub fn dns_block_gaps(&self) -> usize {
+        self.state().dns_block_gaps
     }
 
     /// Plays another VPN's software tunnel, named `name`.
@@ -565,7 +590,9 @@ impl Fake {
     }
 
     /// Whether a packet to `port` would leave by the interface named
-    /// `interface` now, TCP or UDP, IPv4 or IPv6 alike.
+    /// `interface` now.
+    ///
+    /// TCP or UDP, IPv4 or IPv6, sent here or forwarded, all alike.
     pub fn leaves(&self, interface: &str, port: u16) -> bool {
         let state = self.state();
         match &state.applied.dns_block {
