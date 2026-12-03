@@ -7,7 +7,7 @@ Builds `libopenconnect` for macOS 14 or later on Apple silicon, from source, as 
 | Component | Version | Licence | Libraries |
 | --- | --- | --- | --- |
 | openconnect | 9.21 | LGPL-2.1-only | `libopenconnect.5.dylib` |
-| GnuTLS | 3.8.13 | LGPL-2.1-or-later | `libgnutls.30.dylib` |
+| GnuTLS | 3.8.14 | LGPL-2.1-or-later | `libgnutls.30.dylib` |
 | Nettle | 4.0 | LGPL-3.0-or-later or GPL-2.0-or-later | `libnettle.9.dylib`, `libhogweed.7.dylib` |
 | GMP | 6.3.0 | LGPL-3.0-or-later or GPL-2.0-or-later | `libgmp.10.dylib` |
 | libtasn1 | 4.21.0 | LGPL-2.1-or-later | `libtasn1.6.dylib` |
