@@ -29,26 +29,31 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ubc_vpn_core::routes::Ipv4Net;
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND, ERROR_OBJECT_ALREADY_EXISTS,
+    ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_NOT_FOUND,
+    ERROR_OBJECT_ALREADY_EXISTS, ERROR_SUCCESS,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceAliasToLuid, ConvertInterfaceLuidToAlias, CreateIpForwardEntry2,
     CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteUnicastIpAddressEntry, FreeMibTable,
-    GetBestRoute2, GetIfEntry2, GetIfTable2, GetIpForwardTable2, GetIpInterfaceEntry,
-    GetIpInterfaceTable, GetUnicastIpAddressTable, IF_TYPE_PROP_VIRTUAL, InitializeIpForwardEntry,
+    GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST,
+    GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses, GetBestRoute2, GetIfEntry2, GetIfTable2,
+    GetIpForwardTable2, GetIpInterfaceEntry, GetIpInterfaceTable, GetUnicastIpAddressTable,
+    IF_TYPE_PROP_VIRTUAL, IP_ADAPTER_ADDRESSES_LH, InitializeIpForwardEntry,
     InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry, MIB_IF_ROW2, MIB_IF_TABLE2,
     MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW, MIB_IPINTERFACE_TABLE,
     MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE, SetIpInterfaceEntry,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinSock::{
-    AF_INET, AF_INET6, IpDadStateDeprecated, IpDadStateDuplicate, IpDadStatePreferred,
-    IpDadStateTentative, MIB_IPPROTO_NETMGMT, NL_DAD_STATE, RouterDiscoveryDisabled, SOCKADDR_INET,
+    AF_INET, AF_INET6, AF_UNSPEC, IpDadStateDeprecated, IpDadStateDuplicate, IpDadStatePreferred,
+    IpDadStateTentative, MIB_IPPROTO_NETMGMT, NL_DAD_STATE, RouterDiscoveryDisabled, SOCKADDR_IN,
+    SOCKADDR_IN6, SOCKADDR_INET,
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
 use super::security::{os_error, wide};
 use crate::journal::{Boot, Journal, Prefix, Row, Store};
+use crate::network::known_servers;
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::{
     Error, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, Mode, Paths, PhysicalNetwork, Result, Routes,
@@ -209,6 +214,119 @@ pub(super) fn up_interfaces() -> Result<HashSet<u64>> {
     };
     let up = rows.iter().filter(|row| row.OperStatus == IfOperStatusUp);
     Ok(up.map(|row| value(&row.InterfaceLuid)).collect())
+}
+
+/// The interfaces with an IPv4 default route.
+fn default_interfaces() -> Result<HashSet<u64>> {
+    let routes = route_table()?;
+    let default = |row: &&MIB_IPFORWARD_ROW2| row.DestinationPrefix.PrefixLength == 0;
+    let defaults = routes.iter().filter(default);
+    Ok(defaults.map(|row| value(&row.InterfaceLuid)).collect())
+}
+
+/// An adapter that is up, by its LUID, and the DNS servers listed for it.
+type AdapterServers = (u64, Vec<IpAddr>);
+
+/// The DNS servers of `adapters`, those that are up. Windows lists three
+/// placeholders, `fec0:0:0:ffff::1` to `::3`, where there is none. An adapter
+/// with a default route (`defaults`) and no server says nothing of where its
+/// names go, which is an error; any other with none, such as a host-only
+/// adapter, has none to add.
+fn servers_of(adapters: &[AdapterServers], defaults: &HashSet<u64>) -> Result<Vec<IpAddr>> {
+    let placeholder = |addr: &IpAddr| {
+        let IpAddr::V6(v6) = addr else { return false };
+        matches!(v6.segments(), [0xfec0, 0, 0, 0xffff, 0, 0, 0, 1..=3])
+    };
+    let mut servers = Vec::new();
+    for (luid, listed) in adapters {
+        let real = listed.iter().filter(|addr| !placeholder(addr));
+        let before = servers.len();
+        servers.extend(real);
+        if servers.len() == before && defaults.contains(luid) {
+            let what = "an adapter with a default route lists no DNS server";
+            return Err(Error::Failed(what.to_string()));
+        }
+    }
+    Ok(servers)
+}
+
+/// The adapters that are up, with their DNS servers.
+fn adapters() -> Result<Vec<AdapterServers>> {
+    let flags = GAA_FLAG_SKIP_UNICAST
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_FRIENDLY_NAME;
+    let mut size: u32 = 16 * 1024;
+    // The list may grow between two calls; one that keeps growing is an
+    // error.
+    for _ in 0..4 {
+        // Eight-byte units, which align every structure in the list.
+        let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+        let first: *mut IP_ADAPTER_ADDRESSES_LH = buffer.as_mut_ptr().cast();
+        // SAFETY: `first` points at `size` writable, aligned bytes, and
+        // `size` is a live integer.
+        let code =
+            unsafe { GetAdaptersAddresses(u32::from(AF_UNSPEC), flags, null(), first, &mut size) };
+        match code {
+            ERROR_SUCCESS => {
+                // SAFETY: the call succeeded, so the list at `first` is
+                // initialised, and `buffer` holds all of it.
+                return Ok(unsafe { adapters_in(first) });
+            }
+            ERROR_NO_DATA => return Ok(Vec::new()),
+            ERROR_BUFFER_OVERFLOW => {}
+            code => return Err(os_error(code)),
+        }
+    }
+    Err(Error::Failed(
+        "the list of adapters kept growing".to_string(),
+    ))
+}
+
+/// The adapters that are up, in the list at `adapter`.
+///
+/// # Safety
+///
+/// `adapter` must be null or the first of a list `GetAdaptersAddresses`
+/// filled in, whose memory stays live for the call.
+unsafe fn adapters_in(adapter: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<AdapterServers> {
+    let mut adapters = Vec::new();
+    let mut adapter = adapter;
+    // SAFETY: the caller promises null or a live adapter.
+    while let Some(this) = unsafe { adapter.as_ref() } {
+        adapter = this.Next;
+        if this.OperStatus != IfOperStatusUp {
+            continue;
+        }
+        let mut servers = Vec::new();
+        let mut server = this.FirstDnsServerAddress;
+        // SAFETY: null or a live server of the list.
+        while let Some(that) = unsafe { server.as_ref() } {
+            server = that.Next;
+            let socket = that.Address.lpSockaddr;
+            if socket.is_null() {
+                continue;
+            }
+            // SAFETY: the list holds a whole socket address, whose type its
+            // family says.
+            let addr = unsafe {
+                match (*socket).sa_family {
+                    AF_INET => {
+                        let v4 = &*socket.cast::<SOCKADDR_IN>();
+                        IpAddr::from(v4.sin_addr.S_un.S_addr.to_ne_bytes())
+                    }
+                    AF_INET6 => {
+                        let v6 = &*socket.cast::<SOCKADDR_IN6>();
+                        IpAddr::from(v6.sin6_addr.u.Byte)
+                    }
+                    _ => continue,
+                }
+            };
+            servers.push(addr);
+        }
+        adapters.push((value(&this.Luid), servers));
+    }
+    adapters
 }
 
 /// The interfaces a route of `family` can be used on now, each with its
@@ -636,7 +754,15 @@ impl Routes for WinRoutes {
             next_hop,
             own_addresses,
             on_link,
+            dns_servers: self.dns_servers(),
         })
+    }
+
+    fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
+        let own = addresses_of(AF_UNSPEC);
+        let own = own.map(|rows| rows.iter().filter_map(|row| ip_of(&row.Address)).collect());
+        let system = adapters().and_then(|all| servers_of(&all, &default_interfaces()?));
+        known_servers(system, Ok(Vec::new()), own)
     }
 
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {
@@ -1422,6 +1548,36 @@ mod tests {
         let mut v6_row = rows[0];
         v6_row.Address = v6(Ipv6Addr::LOCALHOST);
         assert!(own_addresses(&[v6_row]).is_empty());
+    }
+
+    // Security rule: "could not tell" is never "no DNS server". An adapter
+    // with a default route and no server, or only Windows' placeholders for
+    // none, is unknown; an idle adapter with none adds none and makes nothing
+    // unknown. A placeholder is never a server.
+    #[test]
+    fn an_adapter_with_a_default_route_and_no_dns_server_is_unknown() {
+        let ips = |list: &[&str]| -> Vec<IpAddr> {
+            list.iter().map(|text| text.parse().unwrap()).collect()
+        };
+        const NONE: [&str; 3] = ["fec0:0:0:ffff::1", "fec0:0:0:ffff::2", "fec0:0:0:ffff::3"];
+        let defaults = HashSet::from([7]);
+        let of = |wire: &[&str], idle: &[&str]| {
+            servers_of(&[(9, ips(idle)), (7, ips(wire))], &defaults).ok()
+        };
+        assert_eq!(of(&["10.8.8.8"], &[]), Some(ips(&["10.8.8.8"])));
+        assert_eq!(of(&["10.8.8.8"], &NONE), Some(ips(&["10.8.8.8"])));
+        let both = [&["10.8.8.8"], &NONE[..]].concat();
+        assert_eq!(
+            of(&both, &["192.0.2.53"]),
+            Some(ips(&["192.0.2.53", "10.8.8.8"]))
+        );
+        assert_eq!(of(&["2001:db8::53"], &[]), Some(ips(&["2001:db8::53"])));
+        assert_eq!(of(&[], &["192.0.2.53"]), None);
+        assert_eq!(of(&NONE, &["192.0.2.53"]), None);
+        // Not the placeholders, though near them.
+        for near in ["fec0:0:0:ffff::4", "fec0:0:0:ffff::", "fec0::1"] {
+            assert_eq!(of(&[near], &[]), Some(ips(&[near])));
+        }
     }
 
     // Security rule, on the real tables: every network the machine counts

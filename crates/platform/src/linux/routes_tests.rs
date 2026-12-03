@@ -430,6 +430,70 @@ fn passes_the_shared_live_route_change_check() {
     });
 }
 
+// The machine's DNS servers, behind systemd-resolved's stub: the server a link
+// is given is known. So is one in `/etc/resolv.conf` itself. Another resolver
+// on this machine, at a loopback address or one of its own, is unknown while
+// resolved and its list are there, and so is a list that cannot be read.
+#[test]
+fn the_dns_servers_behind_the_systems_resolver_are_known() {
+    let test = "the_dns_servers_behind_the_systems_resolver_are_known";
+    as_root("dns servers", test, || {
+        let was = super::dns_tests::stub_mode();
+        let tun = Tun::open("uvt-servers0");
+        let routes = LinuxRoutes;
+        let address = Ipv4Addr::new(198, 18, 0, 11);
+        routes.configure_tunnel(&tun.name, address, 1300).unwrap();
+        let has = |last| {
+            let known = routes.dns_servers()?;
+            Some(known.contains(&Ipv4Addr::new(198, 18, 0, last)))
+        };
+        assert_eq!(has(53), Some(false), "before");
+        let given = Command::new("resolvectl")
+            .args(["dns", &tun.name, "198.18.0.53"])
+            .status()
+            .expect("resolvectl");
+        assert!(given.success(), "resolvectl: {given}");
+        assert!(
+            wait_for(|| has(53) == Some(true)),
+            "{:?}",
+            routes.dns_servers()
+        );
+        let captured = routes
+            .capture_physical(Ipv4Addr::new(192, 0, 2, 1))
+            .unwrap();
+        let expected = routes.dns_servers();
+        assert_eq!(captured.dns_servers().map(<[_]>::to_vec), expected);
+
+        // The system's own list, with resolved's list as it is.
+        let conf = std::path::Path::new("/etc/resolv.conf");
+        std::fs::remove_file(conf).expect("remove the link");
+        std::fs::write(conf, "nameserver 198.18.0.55\n").expect("the system's list");
+        let own = has(55);
+        let with = |text: &str| {
+            std::fs::write(conf, text).expect("the system's list");
+            routes.dns_servers()
+        };
+        let stub = with("nameserver 127.0.0.53\n");
+        let elsewhere = [
+            with("nameserver 127.0.0.1\n"),
+            with("nameserver ::1\n"),
+            with("nameserver 198.18.0.11\n"),
+            with("nameserver 198.18.0.55\nnameserver 10.2056\n"),
+            with("\n"),
+        ];
+        // And no list at all: an unreadable one, for which a folder stands.
+        std::fs::remove_file(conf).expect("remove the list");
+        std::fs::create_dir(conf).expect("a folder");
+        let unread = routes.dns_servers();
+        std::fs::remove_dir(conf).expect("remove the folder");
+        drop(was);
+        assert_eq!(own, Some(true));
+        assert_eq!(unread, None);
+        assert!(stub.is_some_and(|all| all.contains(&Ipv4Addr::new(198, 18, 0, 53))));
+        assert_eq!(elsewhere, [const { None }; 5]);
+    });
+}
+
 // The mark is the whole rule, for IPv6 as for IPv4: start-up removes an
 // IPv6 route that carries it, as full mode's blocking halves will, and
 // leaves somebody else's.

@@ -20,6 +20,9 @@ impl Routes for Native {
     fn capture_physical(&self, _gateway: Ipv4Addr) -> Result<PhysicalNetwork> {
         Err(Error::Unsupported)
     }
+    fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
+        None
+    }
     fn configure_tunnel(&self, _tunnel: &str, _address: Ipv4Addr, _mtu: u16) -> Result<()> {
         Err(Error::Unsupported)
     }

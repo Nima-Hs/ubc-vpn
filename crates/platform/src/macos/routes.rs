@@ -80,9 +80,11 @@ use ubc_vpn_core::routes::Ipv4Net;
 
 use super::route_socket::{self, Change, Interface, Route};
 use crate::journal::{Boot, Journal, Prefix, Row, Store};
+use crate::network::known_servers;
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::{
     Error, Ipv6Block, Mode, Paths, PhysicalNetwork, Result, Routes, TUNNEL_MTU, Verified, lock,
+    resolv_conf,
 };
 
 /// The route flag that marks a route this product added.
@@ -419,7 +421,22 @@ impl Routes for MacRoutes {
             next_hop: route.router,
             own_addresses,
             on_link,
+            dns_servers: self.dns_servers(),
         })
+    }
+
+    fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
+        let own = route_socket::interfaces().map(|interfaces| {
+            let v4 = interfaces.iter().flat_map(|i| &i.v4);
+            let v6 = interfaces.iter().flat_map(Interface::v6_addresses);
+            let v4 = v4.map(|address| IpAddr::V4(address.addr));
+            v4.chain(v6.map(IpAddr::V6)).collect()
+        });
+        known_servers(
+            resolv_conf::servers(&["/etc/resolv.conf"]),
+            Ok(Vec::new()),
+            own,
+        )
     }
 
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {

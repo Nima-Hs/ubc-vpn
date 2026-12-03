@@ -28,11 +28,20 @@ use super::netlink::{
     IFA_F_TENTATIVE, Link, RT_SCOPE_LINK, RT_SCOPE_UNIVERSE, RT_TABLE_MAIN, RTN_UNICAST,
     RTNH_F_DEAD, RTNH_F_LINKDOWN, Route,
 };
+use crate::network::known_servers;
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::unsupported::Native;
 use crate::{
     Error, Ipv6Block, LINUX_ROUTE_PROTOCOL, PhysicalNetwork, Result, Routes, TUNNEL_MTU, Verified,
+    resolv_conf,
 };
+
+/// Where the DNS servers programs ask are listed.
+const SYSTEM: &[&str] = &["/etc/resolv.conf"];
+/// Where systemd-resolved lists the servers it asks itself, of every link it
+/// asks by default. It leaves out servers that such a file has no form for,
+/// such as ones on another port, and links it asks only about some domains.
+const RESOLVED: &[&str] = &["/run/systemd/resolve/resolv.conf"];
 
 /// What the kernel makes a tunnel device as.
 const TUN: &str = "tun";
@@ -309,6 +318,17 @@ pub(super) fn verdict(lookup: io::Result<Route>, wanted: u32, links: &[Link]) ->
     }
 }
 
+/// Every address the machine has, of both families.
+fn own_addresses() -> Result<Vec<IpAddr>> {
+    let mut rows = netlink::addresses(AF_INET).map_err(os)?;
+    match netlink::addresses(AF_INET6) {
+        Ok(v6) => rows.extend(v6),
+        Err(error) if no_ipv6(&error) => {}
+        Err(error) => return Err(os(error)),
+    }
+    Ok(rows.iter().map(|row| row.local).collect())
+}
+
 impl Routes for LinuxRoutes {
     fn capture_physical(&self, gateway: Ipv4Addr) -> Result<PhysicalNetwork> {
         let route = netlink::route_to(gateway).map_err(os)?;
@@ -340,7 +360,16 @@ impl Routes for LinuxRoutes {
             next_hop,
             own_addresses,
             on_link,
+            dns_servers: self.dns_servers(),
         })
+    }
+
+    fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
+        known_servers(
+            resolv_conf::servers(SYSTEM),
+            resolv_conf::servers(RESOLVED),
+            own_addresses(),
+        )
     }
 
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {

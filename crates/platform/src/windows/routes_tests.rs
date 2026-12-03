@@ -297,6 +297,90 @@ fn passes_the_shared_route_suite_on_a_wintun_adapter() {
     ran("routes");
 }
 
+/// Gives the adapter `name` one more DNS server, as an administrator would.
+fn add_dns_server(name: &str, family: &str, server: &str) {
+    let done = Command::new("netsh")
+        .args(["interface", family, "add", "dnsservers"])
+        .args([name, server, "validate=no"])
+        .status()
+        .expect("netsh");
+    assert!(done.success(), "netsh: {done}");
+}
+
+// The DNS servers of an adapter that is up are the machine's, those of one
+// that is down are not, and a resolver on this machine, over IPv6 here, makes
+// them unknown.
+#[test]
+fn the_dns_servers_of_adapters_that_are_up_are_known() {
+    let _turn = turn();
+    let Some(wintun) = wintun() else { return };
+    let (one, two) = ("ubc-vpn-dns0", "ubc-vpn-dns1");
+    let dir = state_dir("dns-servers");
+    let _one = wintun.adapter(one);
+    let mut two_adapter = wintun.adapter(two);
+    let _cleanup = Cleanup(vec![dir.clone()]);
+    let routes = WinRoutes::unchecked(&dir);
+    for (n, adapter) in [(21, one), (22, two)] {
+        let address = Ipv4Addr::new(198, 18, 0, n);
+        routes.configure_tunnel(adapter, address, 1400).unwrap();
+    }
+    add_dns_server(one, "ipv4", "198.18.0.53");
+    add_dns_server(one, "ipv4", "198.18.0.54");
+    add_dns_server(two, "ipv4", "198.18.0.55");
+    let known = || routes.dns_servers();
+    let has = |last| known().map(|all| all.contains(&Ipv4Addr::new(198, 18, 0, last)));
+    let captured = routes
+        .capture_physical(Ipv4Addr::new(192, 0, 2, 1))
+        .unwrap();
+    step("DNS servers of two adapters that are up");
+    assert_eq!([53, 54, 55].map(has), [Some(true); 3], "{:?}", known());
+    assert_eq!(captured.dns_servers().map(<[_]>::to_vec), known());
+
+    step("one adapter down");
+    two_adapter.end_session();
+    let luid = luid(two).unwrap();
+    let is_up = || up_interfaces().expect("the interfaces").contains(&luid);
+    let started = std::time::Instant::now();
+    while is_up() && started.elapsed() < std::time::Duration::from_secs(15) {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    assert!(!is_up(), "the adapter is still up");
+    let down = [Some(true), Some(true), Some(false)];
+    assert_eq!([53, 54, 55].map(has), down, "{:?}", known());
+
+    step("no server on an adapter with a default route");
+    let default: Ipv4Net = "0.0.0.0/0".parse().unwrap();
+    let mut row = Outsider::row(one, default);
+    // Never the one that is used.
+    row.Metric = 9000;
+    for server in ["198.18.0.53", "198.18.0.54"] {
+        let args = ["interface", "ipv4", "delete", "dnsservers", one, server];
+        let done = Command::new("netsh").args(args).status().expect("netsh");
+        assert!(done.success(), "netsh: {done}");
+    }
+    assert!(
+        known().is_some(),
+        "an adapter with no server and no default route"
+    );
+    // SAFETY: the row is valid and initialised.
+    checked(unsafe { CreateIpForwardEntry2(&row) }).expect("a default route");
+    let with_default = known();
+    // SAFETY: as above.
+    let _ = unsafe { DeleteIpForwardEntry2(&row) };
+    assert_eq!(with_default, None);
+
+    step("a resolver on this machine, at each kind of address");
+    for (family, server) in [("ipv6", "::1"), ("ipv4", "198.18.0.21")] {
+        add_dns_server(one, family, server);
+        assert_eq!(known(), None, "{server}");
+        let args = ["interface", family, "delete", "dnsservers", one, server];
+        let done = Command::new("netsh").args(args).status().expect("netsh");
+        assert!(done.success(), "netsh: {done}");
+        assert!(known().is_some(), "{server} gone");
+    }
+    ran("dns servers");
+}
+
 // The contract leaves IPv6 alone: the tunnel gets no IPv6 address, also
 // after it is configured again.
 #[test]

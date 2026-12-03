@@ -5,3 +5,4 @@ ipv6
 orphan row
 interface metric
 down interface
+dns servers

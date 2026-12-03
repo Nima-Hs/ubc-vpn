@@ -289,6 +289,10 @@ impl Routes for Faulty {
         self.fake.capture_physical(gateway)
     }
 
+    fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
+        self.fake.dns_servers()
+    }
+
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {
         self.reached(Op::ConfigureTunnel);
         self.fake.configure_tunnel(tunnel, address, mtu)

@@ -10,6 +10,7 @@ fn events_are_not_implemented_yet() {
         next_hop: None,
         own_addresses: Vec::new(),
         on_link: Vec::new(),
+        dns_servers: Some(Vec::new()),
     };
     let modes = [
         Mode::Installed,

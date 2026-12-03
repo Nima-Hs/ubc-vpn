@@ -411,6 +411,7 @@ mod tests {
             next_hop: Some(Ipv4Addr::new(192, 168, 0, 1)),
             own_addresses: vec![Ipv4Addr::new(192, 168, 0, 10)],
             on_link: Vec::new(),
+            dns_servers: Some(Vec::new()),
         };
         let same = Snapshot {
             up: true,
