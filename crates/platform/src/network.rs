@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::mpsc::Receiver;
 
-use ubc_vpn_core::routes::Ipv4Net;
+use ubc_vpn_core::routes::{Ipv4Net, LocalNetworks};
 
 #[cfg(doc)]
 use crate::Error;
@@ -39,6 +39,18 @@ const RESOLVED_STUBS: [IpAddr; 2] = [
     IpAddr::V4(Ipv4Addr::new(127, 0, 0, 54)),
 ];
 
+/// An address as an OS lists it, with the number of the interface an IPv6
+/// link-local one belongs to, or 0 when there is none: `fe80::1` is a router
+/// on one link and this machine on another.
+pub(crate) type Zoned = (IpAddr, u32);
+
+/// Whether `a` and `b` are the same address. A link-local one whose interface
+/// is not given for either may be, so it counts as the same.
+fn same(a: &Zoned, b: &Zoned) -> bool {
+    let local = matches!(a.0, IpAddr::V6(v6) if v6.is_unicast_link_local());
+    a.0 == b.0 && (!local || a.1 == b.1 || a.1 == 0 || b.1 == 0)
+}
+
 /// The IPv4 DNS servers a machine uses, from those its system lists for
 /// programs (`system`), those systemd-resolved lists as the ones it asks
 /// (`resolved`), and the machine's own addresses (`own`). `None` when they do
@@ -47,18 +59,20 @@ const RESOLVED_STUBS: [IpAddr; 2] = [
 /// its own, which is not systemd-resolved with a list of servers elsewhere.
 /// An empty list means a resolver on this machine too.
 pub(crate) fn known_servers(
-    system: Result<Vec<IpAddr>>,
-    resolved: Result<Vec<IpAddr>>,
-    own: Result<Vec<IpAddr>>,
+    system: Result<Vec<Zoned>>,
+    resolved: Result<Vec<Zoned>>,
+    own: Result<Vec<Zoned>>,
 ) -> Option<Vec<Ipv4Addr>> {
     let own = own.ok()?;
-    let itself = |addr: &IpAddr| {
+    let itself = |(addr, zone): &Zoned| {
         let addr = addr.to_canonical();
-        addr.is_loopback() || addr.is_unspecified() || own.contains(&addr)
+        let listed = || own.iter().any(|mine| same(mine, &(addr, *zone)));
+        addr.is_loopback() || addr.is_unspecified() || listed()
     };
     let system = system.ok()?;
-    let (stubs, mut servers): (Vec<IpAddr>, Vec<IpAddr>) =
-        system.into_iter().partition(|s| RESOLVED_STUBS.contains(s));
+    let (stubs, mut servers): (Vec<Zoned>, Vec<Zoned>) = system
+        .into_iter()
+        .partition(|(addr, _)| RESOLVED_STUBS.contains(addr));
     if !stubs.is_empty() {
         let behind = resolved.ok().filter(|behind| !behind.is_empty())?;
         servers.extend(behind);
@@ -68,7 +82,7 @@ pub(crate) fn known_servers(
     }
     let mut servers: Vec<Ipv4Addr> = servers
         .into_iter()
-        .filter_map(|addr| match addr.to_canonical() {
+        .filter_map(|(addr, _)| match addr.to_canonical() {
             IpAddr::V4(v4) => Some(v4),
             IpAddr::V6(_) => None,
         })
@@ -128,6 +142,16 @@ impl PhysicalNetwork {
     /// [`Routes::dns_servers`] gives them.
     pub fn dns_servers(&self) -> Option<&[Ipv4Addr]> {
         self.dns_servers.as_deref()
+    }
+
+    /// All of it, as the rules for routes take it.
+    pub fn local(&self) -> LocalNetworks<'_> {
+        LocalNetworks {
+            own_addresses: &self.own_addresses,
+            on_link: &self.on_link,
+            next_hop: self.next_hop,
+            dns_servers: self.dns_servers(),
+        }
     }
 
     /// Whether the router stays reachable directly while every other address

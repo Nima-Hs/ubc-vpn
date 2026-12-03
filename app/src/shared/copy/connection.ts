@@ -116,7 +116,7 @@ function describeConn(conn: ConnState, tunnel: TunnelStatus): Omit<StateCopy, "m
                 return {
                     tone: "on",
                     title: "Connected",
-                    body: "Full tunnel: all your traffic goes through UBC, and your computer’s name lookups go to UBC’s DNS servers. Your local network is still reached directly.",
+                    body: "Full tunnel: all your traffic goes through UBC; your computer’s name lookups go to UBC’s DNS servers. Local devices outside your subnets stay direct.",
                     action: { kind: "disconnect", label: "Disconnect" },
                     working: false,
                 };

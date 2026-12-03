@@ -27,8 +27,8 @@ use super::dns::SessionDns;
 use super::dns_tests::{self, LIVE_SERVICE, Lookups};
 use super::route_socket::{self, Change, IOC_IN, IOC_INOUT, Interface, Route, V4Address, ioc};
 use super::routes::{
-    BEFORE_ADD, MacRoutes, OURS, Present, boot, counts, is_utun_name, present, through, tunnel,
-    winners,
+    BEFORE_ADD, MacRoutes, OURS, Present, boot, counts, is_utun_name, present, servers_listed_in,
+    through, tunnel, unzoned, winners,
 };
 use crate::journal::{Boot, Journal, Prefix, Row, Store};
 use crate::suite::{self, Foreign};
@@ -1696,6 +1696,27 @@ fn the_primary_networks_dns_servers_are_known() {
             assert_eq!(routes.dns_servers(), known, "one for named domains");
             crate::Dns::clear_split_dns(&supplemental).expect("clear");
 
+            // A router announced at `fe80::1` on the link is not lo0's own
+            // `fe80::1`; that one, on lo0, is this machine. Read from a file
+            // of the test's, with the machine's own interfaces.
+            let lo0 = find("lo0").expect("lo0").v6_addresses();
+            let one: Ipv6Addr = "fe80::1".parse().unwrap();
+            assert!(
+                lo0.into_iter().any(|addr| unzoned(addr) == one),
+                "lo0 has no fe80::1"
+            );
+            let file = dir.join("resolv.conf");
+            let listed = |server: &str| {
+                std::fs::create_dir_all(&dir).expect("the folder");
+                let text = format!("nameserver 198.18.0.53\nnameserver {server}\n");
+                std::fs::write(&file, text).expect("the list");
+                servers_listed_in(&[file.to_str().expect("a path")])
+            };
+            let on_wire = listed(&format!("fe80::1%{}", physical.interface()));
+            assert_eq!(on_wire, Some(vec![ip("198.18.0.53")]));
+            assert_eq!(listed("fe80::1%lo0"), None);
+            assert_eq!(listed("fe80::1"), None);
+            let _ = std::fs::remove_file(&file);
             // A resolver on this machine, at each kind of address.
             let mut own = physical.own_addresses().iter();
             let own = own.find(|addr| !addr.is_loopback()).expect("an address");
@@ -1707,6 +1728,283 @@ fn the_primary_networks_dns_servers_are_known() {
             }
             drop(was);
             soon(before);
+        },
+    );
+}
+
+/// The interface the kernel itself sends to `dest` by, cloned routes and
+/// all.
+fn kernel_interface(dest: &str) -> String {
+    let asked = Command::new("/sbin/route")
+        .args(["-n", "get", dest])
+        .output()
+        .expect("route");
+    let text = String::from_utf8_lossy(&asked.stdout).into_owned();
+    let line = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("interface: "));
+    line.unwrap_or_else(|| panic!("no interface: {text}"))
+        .to_string()
+}
+
+/// A made-up pair of Ethernet interfaces, removed when this is dropped.
+struct Feth;
+
+impl Feth {
+    const NAME: &str = "feth70";
+    const PEER: &str = "feth71";
+
+    fn new() -> Self {
+        let feth = Self;
+        for name in [Self::NAME, Self::PEER] {
+            system("/sbin/ifconfig", &[name, "create"]);
+        }
+        system("/sbin/ifconfig", &[Self::NAME, "peer", Self::PEER]);
+        system("/sbin/ifconfig", &[Self::PEER, "up"]);
+        feth
+    }
+}
+
+/// Writes Ethernet frames onto the peer, for the other end to receive.
+struct Wire(OwnedFd);
+
+impl Wire {
+    fn new() -> Self {
+        let mut opened = (0..32).filter_map(|n| {
+            let path = format!("/dev/bpf{n}");
+            std::fs::File::options()
+                .write(true)
+                .read(true)
+                .open(path)
+                .ok()
+        });
+        let bpf = OwnedFd::from(opened.next().expect("a bpf device"));
+        let mut request = [0u8; 32];
+        request[..Feth::PEER.len()].copy_from_slice(Feth::PEER.as_bytes());
+        // `BIOCSETIF`.
+        let number = ioc(IOC_IN, b'B', 108, request.len());
+        // SAFETY: `request` is a live `struct ifreq` of the size in `number`.
+        let set = unsafe { libc::ioctl(bpf.as_raw_fd(), number, request.as_ptr()) };
+        assert_eq!(set, 0, "BIOCSETIF: {}", std::io::Error::last_os_error());
+        let complete: libc::c_uint = 1;
+        // `BIOCSHDRCMPLT`: the frame's own source address is kept.
+        let number = ioc(IOC_IN, b'B', 117, std::mem::size_of_val(&complete));
+        // SAFETY: `complete` is a live integer of the size in `number`.
+        let set = unsafe { libc::ioctl(bpf.as_raw_fd(), number, &raw const complete) };
+        assert_eq!(set, 0, "BIOCSHDRCMPLT: {}", std::io::Error::last_os_error());
+        Self(bpf)
+    }
+
+    fn write(&self, to: [u8; 6], kind: [u8; 2], payload: &[u8]) {
+        let mut frame = [&to[..], &NEIGHBOUR, &kind, payload].concat();
+        frame.resize(frame.len().max(60), 0);
+        // SAFETY: `frame` is live for its whole length.
+        let sent = unsafe { libc::write(self.0.as_raw_fd(), frame.as_ptr().cast(), frame.len()) };
+        assert_eq!(
+            sent,
+            frame.len() as isize,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+    }
+
+    /// `from`, a neighbour, asks who has `to`.
+    fn arp(&self, from: Ipv4Addr, to: Ipv4Addr) {
+        let head = [0, 1, 8, 0, 6, 4, 0, 1];
+        let (from, to) = (from.octets(), to.octets());
+        let payload = [&head[..], &NEIGHBOUR, &from, &[0; 6], &to].concat();
+        self.write([0xff; 6], [8, 6], &payload);
+    }
+
+    /// `from`, a neighbour, sends `to` a ping.
+    fn ping(&self, from: Ipv4Addr, to: Ipv4Addr) {
+        let sum = |words: &[u8]| {
+            let mut sum: u32 = words
+                .chunks(2)
+                .map(|w| u32::from(u16::from_be_bytes([w[0], w[1]])))
+                .sum();
+            while sum > 0xffff {
+                sum = (sum & 0xffff) + (sum >> 16);
+            }
+            (!(sum as u16)).to_be_bytes()
+        };
+        let mut icmp = vec![8, 0, 0, 0, 0, 7, 0, 1];
+        let check = sum(&icmp);
+        icmp[2..4].copy_from_slice(&check);
+        let head = [0x45, 0, 0, 28, 0, 1, 0, 0, 64, 1, 0, 0];
+        let mut ip = [&head[..], &from.octets(), &to.octets()].concat();
+        let check = sum(&ip);
+        ip[10..12].copy_from_slice(&check);
+        ip.extend(icmp);
+        self.write(Feth::hardware(), [8, 0], &ip);
+    }
+}
+
+/// The made-up neighbour's hardware address.
+const NEIGHBOUR: [u8; 6] = [2, 0, 0, 0, 0, 9];
+
+impl Feth {
+    /// The interface's hardware address.
+    fn hardware() -> [u8; 6] {
+        let shown = Command::new("/sbin/ifconfig").arg(Self::NAME).output();
+        let text = String::from_utf8_lossy(&shown.expect("ifconfig").stdout).into_owned();
+        let ether = text.lines().find_map(|l| l.trim().strip_prefix("ether "));
+        let parts = ether.expect("an address").trim().split(':');
+        let parts: Vec<u8> = parts.map(|p| u8::from_str_radix(p, 16).unwrap()).collect();
+        parts.try_into().expect("six bytes")
+    }
+}
+
+/// Whether the kernel knows `addr`'s hardware address.
+fn neighbour_known(addr: &str) -> bool {
+    let shown = Command::new("/usr/sbin/arp").args(["-n", addr]).output();
+    let text = String::from_utf8_lossy(&shown.expect("arp").stdout).into_owned();
+    say(&format!("ARP {addr}: {}", text.trim()));
+    text.contains("2:0:0:0:0:9")
+}
+
+/// What a program sends to `dest` next leaves by the device, where this test
+/// reads it: the packet itself, not what any table says.
+fn leaves_by(device: &Utun, dest: Ipv4Addr) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let mut buffer = [0u8; 2048];
+    let mut read = |wait: Timespec| {
+        let mut ready = [PollFd::new(&device.control, PollFlags::IN)];
+        if poll(&mut ready, Some(&wait)).expect("poll") == 0 {
+            return None;
+        }
+        let read = rustix::io::read(&device.control, &mut buffer[..]).expect("read");
+        Some(buffer[..read].to_vec())
+    };
+    let none = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    while read(none).is_some() {}
+    let socket = UdpSocket::bind("0.0.0.0:0").expect("a socket");
+    let _ = socket.send_to(b"ubc-vpn-test", (dest, 9));
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        let wait = Timespec {
+            tv_sec: 0,
+            tv_nsec: 200_000_000,
+        };
+        // Four bytes of family, then the packet; its destination at 16.
+        let Some(packet) = read(wait) else { continue };
+        if packet.len() > 24 && packet[20..24] == dest.octets() && packet.ends_with(b"ubc-vpn-test")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+impl Drop for Feth {
+    fn drop(&mut self) {
+        for name in [Self::NAME, Self::PEER] {
+            let _ = Command::new("/sbin/ifconfig")
+                .args([name, "destroy"])
+                .status();
+        }
+    }
+}
+
+// A subnet inside a wider network the machine is on (a made-up one) goes
+// through the tunnel and takes nothing else with it. The kernel keeps a
+// host route for a neighbour it was sent to, which is more specific than the
+// subnet's: adding the subnet must do away with it, or that neighbour would
+// still be reached on the link.
+#[test]
+fn a_route_inside_a_local_network_takes_only_its_own_addresses() {
+    alone_as_root(
+        "a_route_inside_a_local_network_takes_only_its_own_addresses",
+        "routes inside a local network",
+        || {
+            let device = utun();
+            let feth = Feth::new();
+            system(
+                "/sbin/ifconfig",
+                &[Feth::NAME, "inet", "198.18.1.2/16", "up"],
+            );
+            let dir = state_dir("inside");
+            let _cleanup = Cleanup(vec![dir.clone()]);
+            let routes = MacRoutes::unchecked(&dir);
+            routes
+                .configure_tunnel(&device.name, ip("203.0.113.7"), 1300)
+                .expect("configure");
+            let send = || {
+                let socket = UdpSocket::bind("0.0.0.0:0").expect("a socket");
+                let _ = socket.send_to(b"x", "198.18.7.9:9");
+            };
+            send();
+            assert_eq!(kernel_interface("198.18.7.9"), Feth::NAME, "before");
+            routes
+                .add_tunnel_routes(&device.name, &[net("198.18.7.0/24")])
+                .expect("the subnet");
+            send();
+            assert_eq!(kernel_interface("198.18.7.9"), device.name, "added");
+            assert_eq!(kernel_interface("198.18.8.9"), Feth::NAME, "beside");
+            assert!(leaves_by(&device, ip("198.18.7.9")), "added");
+            assert!(!leaves_by(&device, ip("198.18.8.9")), "beside");
+
+            // A neighbour heard from while the subnet is there, inside it and,
+            // to show that what is sent arrives, beside it.
+            let (wire, own) = (Wire::new(), ip("198.18.1.2"));
+            let heard = |addr: &str| {
+                for _ in 0..3 {
+                    wire.arp(ip(addr), own);
+                    wire.ping(ip(addr), own);
+                    thread::sleep(Duration::from_millis(200));
+                }
+            };
+            heard("198.18.8.10");
+            assert!(neighbour_known("198.18.8.10"), "the frames did not arrive");
+            for inside in ["198.18.7.9", "198.18.7.10"] {
+                heard(inside);
+                neighbour_known(inside);
+                say(&format!("KERNEL {inside}: {}", kernel_interface(inside)));
+                assert!(leaves_by(&device, ip(inside)), "{inside} was heard from");
+            }
+            // A program bound to the interface reaches its neighbour there,
+            // as it asked; nobody else does.
+            let index = u32::from(index_of(Feth::NAME));
+            let bound = UdpSocket::bind("0.0.0.0:0").expect("a socket");
+            // SAFETY: `index` is a live integer of the size passed.
+            let set = unsafe {
+                libc::setsockopt(
+                    bound.as_raw_fd(),
+                    libc::IPPROTO_IP,
+                    libc::IP_BOUND_IF,
+                    (&raw const index).cast(),
+                    std::mem::size_of_val(&index) as libc::socklen_t,
+                )
+            };
+            assert_eq!(set, 0, "IP_BOUND_IF: {}", std::io::Error::last_os_error());
+            for inside in ["198.18.7.9", "198.18.7.11"] {
+                for _ in 0..3 {
+                    let _ = bound.send_to(b"bound", (inside, 9));
+                    wire.arp(ip(inside), own);
+                    thread::sleep(Duration::from_millis(100));
+                }
+                say(&format!(
+                    "KERNEL bound {inside}: {}",
+                    kernel_interface(inside)
+                ));
+                assert!(
+                    leaves_by(&device, ip(inside)),
+                    "{inside} after a bound program"
+                );
+            }
+            routes.remove_all().expect("remove all");
+            send();
+            assert_eq!(kernel_interface("198.18.7.9"), Feth::NAME, "removed");
+            suite::check_route_inside_a_local_network(
+                &routes,
+                &device.name,
+                Feth::NAME,
+                net("198.18.0.0/16"),
+            );
+            drop(feth);
         },
     );
 }

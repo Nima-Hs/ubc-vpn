@@ -8,3 +8,4 @@ crash
 live route change
 marked ipv6
 dns servers
+route inside a local network

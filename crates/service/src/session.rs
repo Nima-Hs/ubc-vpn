@@ -15,14 +15,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ubc_vpn_core::policy::{FullTunnel, Policy};
 use ubc_vpn_core::protocol::{
     ConnectParams, ErrorCode, ErrorInfo, LastError, LogLevel, is_plausible_cookie,
     is_plausible_gateway_addr,
 };
-use ubc_vpn_core::routes::{Ipv4Net, LocalNetworks, RouteSet, check_against_local};
+use ubc_vpn_core::routes::{
+    Ipv4Net, LocalConflict, LocalNetworks, RouteSet, check_against_local, check_assigned_servers,
+};
 use ubc_vpn_core::state::{ConnState, TunnelInfo, TunnelMode};
 use ubc_vpn_engine::{Cancel, Gateway, Tunnel, TunnelEngine, TunnelEvent};
 use ubc_vpn_platform::{
@@ -34,6 +36,7 @@ use crate::diagnostics::failure;
 use crate::full;
 use crate::hub::Hub;
 use crate::logs::Held;
+use crate::verify::OWN_TUNNEL_ADDRESS;
 use crate::words::{counted, word};
 use crate::{Logs, lock};
 
@@ -136,6 +139,8 @@ enum Command {
     Network(u64, NetworkEvent),
     /// The tunnel with this number ended by itself.
     Ended(u64, TunnelEvent),
+    /// A look at the DNS servers the computer uses is due.
+    LookAtDns,
     Shutdown,
 }
 
@@ -203,6 +208,13 @@ pub(crate) struct Machine {
     /// Counts subscriptions to network events. Every attempt gets a number
     /// of its own, whether or not its tunnel opened.
     subscriptions: u64,
+    /// How long between two looks at the DNS servers the computer uses.
+    dns_look: Duration,
+    /// When the next look is due, while the tunnel carries part of a local
+    /// network.
+    dns_due: Option<Instant>,
+    /// Whether the last look could not tell which servers those are.
+    dns_unknown: bool,
     hub: Arc<Hub>,
     gate: Arc<Mutex<Gate>>,
     commands: Sender<Command>,
@@ -232,6 +244,7 @@ impl Session {
         policy: Result<Policy, String>,
         hub: Arc<Hub>,
         logs: Logs,
+        dns_look: Duration,
     ) -> Result<Self, String> {
         let trusted = policy.and_then(|policy| {
             let gateway = Gateway::from_policy(&policy).map_err(|e| e.to_string())?;
@@ -263,6 +276,9 @@ impl Session {
             disconnected: true,
             tunnels: 0,
             subscriptions: 0,
+            dns_look,
+            dns_due: None,
+            dns_unknown: false,
             hub,
             gate: gate.clone(),
             commands: commands.clone(),
@@ -448,12 +464,7 @@ impl Session {
         full::refuse_here(&live.physical, &*self.dns)?;
         let servers = dns_servers(&live.assigned_dns, live.gateway, &live.physical);
         let servers = servers.map_err(|(_, why)| why)?;
-        let local = LocalNetworks {
-            own_addresses: live.physical.own_addresses(),
-            on_link: live.physical.on_link(),
-            next_hop: live.physical.next_hop(),
-        };
-        check_against_local(&servers, live.gateway, &local)
+        check_assigned_servers(&servers, live.gateway, &live.physical.local())
             .map_err(|c| format!("A DNS server the gateway assigned cannot be used: {c}."))?;
         full::refuse_on(&live.tunnel.interface, &servers, &*self.routes)
     }
@@ -485,10 +496,20 @@ impl Session {
         if routes.is_carried_by(&live.tunnel.subnets, &live.tunnel.dns_domains) {
             return Ok(Admitted::Unchanged(live.tunnel.clone()));
         }
+        // Refused here, since its check could only fail, which would close the
+        // connection.
+        let own = |net: &&Ipv4Net| net.prefix_len() == 32 && is_own(&live.tunnel, net.addr());
+        if let Some(own) = routes.subnets.iter().find(own) {
+            let message = format!("Route refused: {own} {OWN_TUNNEL_ADDRESS}. {unchanged}");
+            return refused(ErrorCode::RouteRefused, message);
+        }
+        // The DNS servers as they are now: those of the connect may be hours
+        // old, and a connection that carried no part of a local network was
+        // never looked at since.
+        let servers = self.routes.dns_servers();
         let local = LocalNetworks {
-            own_addresses: live.physical.own_addresses(),
-            on_link: live.physical.on_link(),
-            next_hop: live.physical.next_hop(),
+            dns_servers: servers.as_deref(),
+            ..live.physical.local()
         };
         if let Err(conflict) = check_against_local(&routes.subnets, live.gateway, &local) {
             let message = format!("Route refused: {conflict}. {unchanged}");
@@ -505,7 +526,7 @@ impl Session {
                     ErrorCode::RouteRefused,
                     "The gateway assigned no DNS server for the DNS domains.".to_string(),
                 )),
-                false => check_against_local(&servers, live.gateway, &local).map_err(|c| {
+                false => check_assigned_servers(&servers, live.gateway, &local).map_err(|c| {
                     let why = format!("A DNS server the gateway assigned cannot be used: {c}.");
                     (ErrorCode::RouteRefused, why)
                 }),
@@ -569,6 +590,11 @@ impl Session {
     }
 }
 
+/// Whether `addr` is the machine's own address in the tunnel.
+fn is_own(tunnel: &TunnelInfo, addr: Ipv4Addr) -> bool {
+    tunnel.address == addr.to_string()
+}
+
 fn busy() -> ErrorInfo {
     let message = "The VPN is connected, or a connect or disconnect is in progress.";
     error(ErrorCode::Busy, message)
@@ -582,9 +608,20 @@ fn failed(code: ErrorCode, message: &str) -> ConnState {
 impl Machine {
     fn run(mut self, inbox: &Receiver<Command>) {
         loop {
-            // While a cookie waits to be wiped, the wait for a command ends
-            // when its time is up, so that it is wiped with nothing asked.
-            let command = match self.logs.wipe() {
+            // While a cookie waits to be wiped, or a look at the DNS servers
+            // is due, the wait for a command ends when its time is up, so
+            // that it is done with nothing asked.
+            let wipe = self.logs.wipe();
+            let look = self.next_dns_look();
+            if look.is_some_and(|wait| wait.is_zero()) {
+                let looked =
+                    panic::catch_unwind(AssertUnwindSafe(|| self.handle(Command::LookAtDns)));
+                if looked.is_err() {
+                    self.recover();
+                }
+                continue;
+            }
+            let command = match [wipe, look].into_iter().flatten().min() {
                 None => inbox.recv().ok(),
                 Some(wait) => match inbox.recv_timeout(wait + Duration::from_millis(1)) {
                     Err(RecvTimeoutError::Timeout) => continue,
@@ -750,10 +787,63 @@ impl Machine {
                     self.finish_then_open(state, idle);
                 }
             }
+            Command::LookAtDns => {
+                if let Some(why) = self.dns_moved() {
+                    let state = failed(ErrorCode::VerificationFailed, &why);
+                    let idle = |phase: &mut Phase| {
+                        if matches!(*phase, Phase::Connected | Phase::Updating) {
+                            *phase = Phase::Idle;
+                        }
+                    };
+                    self.finish_then_open(state, idle);
+                }
+            }
             // Sleeping and waking change nothing by themselves: a tunnel
             // that does not survive them ends by itself.
             Command::Network(..) | Command::Ended(..) | Command::Shutdown => {}
         }
+    }
+
+    /// How long until the next look at the DNS servers, or nothing while the
+    /// tunnel carries no part of a local network.
+    fn next_dns_look(&mut self) -> Option<Duration> {
+        let applied = &self.applied;
+        let part = applied.physical.as_ref().is_some_and(|physical| {
+            let local = physical.local();
+            applied.subnets.iter().any(|net| local.strictly_hold(net))
+        });
+        if !part {
+            (self.dns_due, self.dns_unknown) = (None, false);
+            return None;
+        }
+        let now = Instant::now();
+        let due = *self.dns_due.get_or_insert(now + self.dns_look);
+        Some(due.saturating_duration_since(now))
+    }
+
+    /// Looks at the DNS servers the computer uses now, and says why the
+    /// connection cannot stay up if the tunnel carries one of a local
+    /// network, as a DHCP renewal can make it. Servers that are not known
+    /// must be so at two looks in a row: lists empty for a moment while a
+    /// link comes back.
+    ///
+    /// Asked again and again rather than told: no system reports a change of
+    /// its DNS servers with the changes of network this service watches.
+    fn dns_moved(&mut self) -> Option<String> {
+        self.dns_due = None;
+        let (gateway, physical) = (self.applied.gateway_route?, self.applied.physical.clone()?);
+        let servers = self.routes.dns_servers();
+        let local = LocalNetworks {
+            dns_servers: servers.as_deref(),
+            ..physical.local()
+        };
+        let checked = check_against_local(&self.applied.subnets, gateway, &local);
+        let unknown = matches!(checked, Err(LocalConflict::DnsServersUnknown(_)));
+        let before = std::mem::replace(&mut self.dns_unknown, unknown);
+        let conflict = checked.err().filter(|_| before || !unknown)?;
+        Some(format!(
+            "The DNS servers of this network changed, so the connection was closed: {conflict}."
+        ))
     }
 
     /// The connect is about to contact the gateway. From here it is a real

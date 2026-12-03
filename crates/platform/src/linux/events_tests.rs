@@ -222,6 +222,17 @@ fn only_the_watched_interface_is_a_physical_change() {
         addresses.push(address(OTHER, ip("10.9.0.3"), 24));
     });
     assert_eq!(elsewhere, [], "a change to another interface");
+    // The same address on a wider or a narrower network: which addresses are
+    // direct changed.
+    let resized = events_for(|_, addresses, _| {
+        for row in addresses.iter_mut().filter(|a| a.index == WIRE) {
+            row.prefix_len = row.prefix_len.saturating_sub(4);
+        }
+    });
+    assert!(
+        resized.contains(&NetworkEvent::PhysicalChanged),
+        "{resized:?}"
+    );
     let new_address = events_for(|_, addresses, _| {
         addresses.push(address(WIRE, ip("203.0.113.11"), 24));
     });

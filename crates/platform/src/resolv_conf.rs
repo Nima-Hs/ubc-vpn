@@ -8,14 +8,17 @@ use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::net::IpAddr;
 
+use crate::network::Zoned;
 use crate::{Error, Result};
 
 /// The most of one file that is read.
 const MOST: u64 = 1 << 20;
 
-/// The servers listed in the files at `paths`. A file that is not there
-/// lists none; one that cannot be read is an error, never "none".
-pub(crate) fn servers(paths: &[&str]) -> Result<Vec<IpAddr>> {
+/// The servers listed in the files at `paths`, with the number of the
+/// interface each is on as `index` gives it for an interface's name. A file
+/// that is not there lists none; one that cannot be read is an error, never
+/// "none".
+pub(crate) fn servers(paths: &[&str], index: &dyn Fn(&str) -> Option<u32>) -> Result<Vec<Zoned>> {
     let mut servers = Vec::new();
     for path in paths {
         let file = match File::open(path) {
@@ -27,7 +30,7 @@ pub(crate) fn servers(paths: &[&str]) -> Result<Vec<IpAddr>> {
         let read = file.take(MOST + 1).read_to_end(&mut text);
         read.map_err(|error| Error::Failed(format!("{path}: {error}")))?;
         let whole = text.len() as u64 <= MOST;
-        let found = listed(&String::from_utf8_lossy(&text)).filter(|_| whole);
+        let found = listed(&String::from_utf8_lossy(&text), index).filter(|_| whole);
         let unclear = || Error::Failed(format!("{path}: not understood"));
         servers.extend(found.ok_or_else(unclear)?);
     }
@@ -35,15 +38,21 @@ pub(crate) fn servers(paths: &[&str]) -> Result<Vec<IpAddr>> {
 }
 
 /// The servers in the text of one file: the first word after each
-/// `nameserver`, with any IPv6 zone left off. `None` when one cannot be read,
+/// `nameserver`, its IPv6 zone, a name or a number, as a number, or 0 when
+/// there is none or it names no interface. `None` when one cannot be read,
 /// such as in an older spelling that the system's resolver takes: the rest
 /// would not be all of them.
-fn listed(text: &str) -> Option<Vec<IpAddr>> {
+fn listed(text: &str, index: &dyn Fn(&str) -> Option<u32>) -> Option<Vec<Zoned>> {
     let mut servers = Vec::new();
     for line in text.lines() {
         let mut words = line.split_ascii_whitespace();
         if words.next() == Some("nameserver") {
-            servers.push(words.next()?.split('%').next()?.parse().ok()?);
+            let mut parts = words.next()?.splitn(2, '%');
+            let addr = parts.next()?.parse::<IpAddr>().ok()?;
+            let zone = parts
+                .next()
+                .and_then(|z| z.parse().ok().or_else(|| index(z)));
+            servers.push((addr, zone.unwrap_or(0)));
         }
     }
     Some(servers)

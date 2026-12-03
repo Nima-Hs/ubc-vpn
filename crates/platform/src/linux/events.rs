@@ -9,8 +9,9 @@
 //!
 //! - `PhysicalChanged` when what the connection relies on, as Windows
 //!   compares it, changes: the watched interface is gone or replaced, or its
-//!   link stops working (see below for how long); its IPv4 addresses change;
-//!   or the routers of its IPv4 default routes, in any table, change. A
+//!   link stops working (see below for how long); its IPv4 addresses, or the
+//!   lengths of their networks, change; or the routers of its IPv4 default
+//!   routes, in any table, change. A
 //!   route's metric, and any other route through the interface, do not
 //!   count: the gateway's own route keeps the tunnel working whatever
 //!   somebody else does to them, and a metric is what NetworkManager lowers
@@ -126,7 +127,8 @@ pub(super) struct Physical {
     /// Its number, and whether it is up and its link works. `None` when no
     /// interface has its name.
     pub(super) link: Option<(u32, bool)>,
-    pub(super) addresses: Vec<Ipv4Addr>,
+    /// Each with the length of the network it is on.
+    pub(super) addresses: Vec<(Ipv4Addr, u8)>,
     /// The routers of its IPv4 default routes that are not the product's,
     /// in any table: the unspecified address for one straight onto the link.
     pub(super) routers: Vec<Ipv4Addr>,
@@ -182,7 +184,7 @@ pub(super) fn state(
     let own = addresses
         .iter()
         .filter(|row| Some(row.index) == index)
-        .filter_map(Address::v4);
+        .filter_map(|row| Some((row.v4()?, row.prefix_len)));
     let routers = routes
         .iter()
         .filter(|route| route.family == AF_INET && route.dst_len == 0 && route.kind == RTN_UNICAST)
@@ -237,7 +239,7 @@ pub(super) fn differs_from_capture(now: &Physical, captured: &PhysicalNetwork) -
     let new_address = now
         .addresses
         .iter()
-        .any(|addr| !captured.own_addresses.contains(addr));
+        .any(|(addr, _)| !captured.own_addresses.contains(addr));
     let hop_gone = captured
         .next_hop
         .is_some_and(|hop| !now.routers.contains(&hop));

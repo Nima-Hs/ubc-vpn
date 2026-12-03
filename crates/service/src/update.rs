@@ -102,7 +102,8 @@ impl Machine {
 
         // 4. Everything as it now should be, and the dropped ones gone. In
         // full mode a dropped subnet goes on through the tunnel by the
-        // halves, as it should.
+        // halves, as it should, unless it is inside a network the machine is
+        // on, which is more specific than they are.
         let mut remaining = self.applied.routes.clone();
         if self.applied.full {
             let halves = FULL_TUNNEL_V4

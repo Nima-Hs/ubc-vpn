@@ -16,6 +16,8 @@ pub(crate) struct Expected<'a> {
     pub(crate) tunnel: &'a str,
     pub(crate) physical: &'a PhysicalNetwork,
     pub(crate) gateway: Ipv4Addr,
+    /// The machine's own address in the tunnel, which rightly goes there.
+    pub(crate) address: Ipv4Addr,
     pub(crate) subnets: &'a [Ipv4Net],
     /// `None` when the user chose no DNS domains, so none was set.
     pub(crate) dns: Option<&'a SplitDns>,
@@ -24,9 +26,21 @@ pub(crate) struct Expected<'a> {
     pub(crate) dns_servers: &'a [Ipv4Addr],
 }
 
+/// Why a subnet that is the machine's own address in the tunnel cannot be had.
+pub(crate) const OWN_TUNNEL_ADDRESS: &str =
+    "is this computer's own address in the tunnel, so its route cannot be checked";
+
+impl Expected<'_> {
+    /// The gateway's address and the tunnel's own, which routes of their own
+    /// decide, one out of the tunnel and one into it.
+    fn hosts(&self) -> [Ipv4Addr; 2] {
+        [self.gateway, self.address]
+    }
+}
+
 /// An address inside `subnet` to test its route with: one the route itself
 /// decides. Not in a network the machine is on, nor in any of `others`,
-/// whose routes are more specific wherever they lie inside `subnet`; not
+/// where one lies inside `subnet` and so has a more specific route; not
 /// the gateway's, which is routed outside the tunnel; and a DNS server's,
 /// which has a host route of its own, only when nothing else is left. See
 /// [`probe_address`].
@@ -34,7 +48,7 @@ fn probe(
     subnet: &Ipv4Net,
     physical: &PhysicalNetwork,
     others: &[Ipv4Net],
-    gateway: Ipv4Addr,
+    never: [Ipv4Addr; 2],
     dns_servers: &[Ipv4Addr],
 ) -> Option<Ipv4Addr> {
     // Only routes more specific than `subnet` take part of it from it.
@@ -42,7 +56,7 @@ fn probe(
         .iter()
         .filter(|other| *other != subnet && subnet.contains(other));
     let avoid: Vec<Ipv4Net> = physical.on_link().iter().chain(inside).copied().collect();
-    probe_address(subnet, &avoid, &[gateway], dns_servers)
+    probe_address(subnet, &avoid, &never, dns_servers)
 }
 
 /// What the log says when split DNS was set but the OS cannot show whether
@@ -73,10 +87,13 @@ pub(crate) fn verify(
             subnet,
             expected.physical,
             expected.subnets,
-            expected.gateway,
+            expected.hosts(),
             expected.dns_servers,
         );
         let Some(inside) = inside else {
+            if subnet.prefix_len() == 32 && subnet.addr() == expected.address {
+                return Err(format!("{subnet} {OWN_TUNNEL_ADDRESS}."));
+            }
             return Err(format!(
                 "{subnet} cannot be checked: the networks this computer is on and the other \
                  chosen subnets inside it cover all of it."
@@ -88,6 +105,26 @@ pub(crate) fn verify(
     }
     if !through(expected.gateway, expected.physical.interface()) {
         return Err("The gateway is not reached through the physical network.".to_string());
+    }
+    // A subnet inside a network the machine is on takes itself from it, and
+    // nothing more.
+    let physical = expected.physical;
+    for net in physical.on_link() {
+        let taken = |subnet: &Ipv4Net| subnet != net && net.contains(subnet);
+        if expected.subnets.iter().any(taken) {
+            verify_direct(routes, expected, net)?;
+            let needed = physical.next_hop().into_iter();
+            let needed = needed.chain(physical.dns_servers().into_iter().flatten().copied());
+            let needed = needed.chain(physical.own_addresses().iter().copied());
+            for addr in needed.filter(|addr| net.contains_addr(*addr)) {
+                if routes.uses_interface(addr, expected.tunnel) != Verified::No {
+                    return Err(format!(
+                        "{addr}, which this computer needs on its own network, goes through \
+                         the tunnel."
+                    ));
+                }
+            }
+        }
     }
     let Some(split) = expected.dns else {
         return Ok(Confirmed::Fully);
@@ -111,9 +148,83 @@ pub(crate) fn verify(
     }
 }
 
+/// Checks that `net`, a network the machine is on, does not go through the
+/// tunnel, at several addresses of it: the ones just before and just after
+/// each chosen subnet inside it, and one in each quarter of it. An address
+/// another route is meant to decide is not asked about: one in a chosen
+/// subnet, or the tunnel's own. The quarters are asked about outside any
+/// smaller network the machine is on as well, whose route would answer for
+/// itself, and somebody's host route at one of the addresses leaves the rest.
+/// Anything but "no" is a failure, and so is having nothing to ask.
+fn verify_direct(routes: &dyn Routes, expected: &Expected, net: &Ipv4Net) -> Result<(), String> {
+    let inside = |other: &&Ipv4Net| **other != *net && net.contains(other);
+    let chosen: Vec<Ipv4Net> = expected.subnets.iter().filter(inside).copied().collect();
+    let physical = expected.physical;
+    let nested = physical.on_link().iter().filter(inside);
+    let avoid: Vec<Ipv4Net> = chosen.iter().chain(nested).copied().collect();
+    let ours = |addr: &Ipv4Addr| *addr == expected.address;
+    // The gateway and the router are asked about by themselves, so they
+    // stand for the network only when it has nothing else.
+    let others: Vec<Ipv4Addr> = expected
+        .hosts()
+        .into_iter()
+        .chain(physical.next_hop())
+        .collect();
+    let mut asked: Vec<Ipv4Addr> = quarters(net)
+        .into_iter()
+        .filter(|part| !avoid.iter().any(|other| other.contains(part)))
+        .filter_map(|part| probe_address(&part, &avoid, &others, &[]))
+        .collect();
+    if asked.is_empty() {
+        let last = probe_address(net, &chosen, &[expected.address], &[]);
+        asked.extend(last);
+    }
+    let around = chosen.iter().flat_map(|subnet| {
+        let (start, end) = (u32::from(subnet.addr()), u32::from(subnet.last()));
+        [start.checked_sub(1), end.checked_add(1)]
+    });
+    let around = around.flatten().map(Ipv4Addr::from);
+    asked.extend(around.filter(|addr| {
+        let taken = chosen.iter().any(|subnet| subnet.contains_addr(*addr));
+        net.contains_addr(*addr) && !taken && !ours(addr)
+    }));
+    if asked.is_empty() {
+        return Err(format!(
+            "{net}, a network this computer is on, cannot be checked: the chosen subnets \
+             cover all of it."
+        ));
+    }
+    for addr in asked {
+        if routes.uses_interface(addr, expected.tunnel) != Verified::No {
+            return Err(format!(
+                "{net}, a network this computer is on, goes through the tunnel."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The four equal parts of `net`, or `net` itself when it is too small.
+fn quarters(net: &Ipv4Net) -> Vec<Ipv4Net> {
+    let len = net.prefix_len() + 2;
+    let size = 32u32.checked_sub(u32::from(len)).map(|bits| 1u32 << bits);
+    let parts = size.into_iter().flat_map(|size| {
+        (0..4).filter_map(move |n| {
+            Ipv4Net::new(Ipv4Addr::from(u32::from(net.addr()) + n * size), len).ok()
+        })
+    });
+    let parts: Vec<_> = parts.collect();
+    match parts.is_empty() {
+        true => vec![*net],
+        false => parts,
+    }
+}
+
 /// Checks that the subnets a change of routes dropped no longer go through
 /// the tunnel. One that a route still in `remaining` covers whole is meant
-/// to, and is not asked about. Otherwise it is asked about at an address
+/// to, and is not asked about, unless it is inside a network the machine is
+/// on that the kept route is wider than: that network then decides it.
+/// Otherwise it is asked about at an address
 /// outside every kept route, which would decide that address instead;
 /// when there is none, it cannot be checked, which is a failure too.
 /// Anything but "no" is a failure: a dropped network the tunnel still
@@ -124,16 +235,21 @@ pub(crate) fn verify_dropped(
     dropped: &[Ipv4Net],
     remaining: &[Ipv4Net],
 ) -> Result<(), String> {
-    let (tunnel, gateway) = (expected.tunnel, expected.gateway);
+    let tunnel = expected.tunnel;
     for subnet in dropped {
-        if remaining.iter().any(|kept| kept.contains(subnet)) {
+        let on_link = expected.physical.on_link();
+        let decides = |kept: &Ipv4Net| {
+            let between = |net: &Ipv4Net| net.contains(subnet) && kept.contains(net);
+            kept.contains(subnet) && !on_link.iter().any(between)
+        };
+        if remaining.iter().any(decides) {
             continue;
         }
         let probed = probe(
             subnet,
             expected.physical,
             remaining,
-            gateway,
+            expected.hosts(),
             expected.dns_servers,
         );
         let Some(inside) = probed else {
@@ -173,7 +289,8 @@ fn half_probes(expected: &Expected) -> Result<Vec<(Ipv4Net, Ipv4Addr)>, String> 
     let physical = expected.physical.on_link().iter();
     let mut avoid: Vec<Ipv4Net> = physical.chain(expected.subnets).copied().collect();
     avoid.push(this_network);
-    let never: Vec<Ipv4Addr> = [expected.gateway]
+    let never: Vec<Ipv4Addr> = expected
+        .hosts()
         .into_iter()
         .chain(expected.dns_servers.iter().copied())
         .collect();
@@ -246,14 +363,8 @@ pub(crate) fn verify_full(
     {
         return Err(format!("The router {router} goes through the tunnel."));
     }
-    let direct: Vec<Ipv4Addr> = [expected.gateway].into_iter().chain(router).collect();
     for net in physical.on_link() {
-        let inside = probe_address(net, &[], &direct, &[]).unwrap_or(net.addr());
-        if !outside(inside) {
-            return Err(format!(
-                "{net}, a network this computer is on, goes through the tunnel."
-            ));
-        }
+        verify_direct(routes, expected, net)?;
     }
     let servers = expected.dns_servers;
     if servers.is_empty() {
@@ -304,6 +415,10 @@ pub(crate) fn verify_full_gone(
 }
 
 #[cfg(test)]
+#[path = "../../core/src/routes_worlds.rs"]
+mod worlds;
+
+#[cfg(test)]
 mod tests {
     use ubc_vpn_platform::fake::{Fake, Op};
     use ubc_vpn_platform::{Dns, Error, Routes};
@@ -312,6 +427,7 @@ mod tests {
 
     const GATEWAY: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
     const TUNNEL: &str = "fake0";
+    const ADDRESS: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 9);
 
     /// Applies a correct setup except for what `skip` names, lets `spoil`
     /// change it further, and verifies.
@@ -340,6 +456,7 @@ mod tests {
             tunnel: TUNNEL,
             physical: &physical,
             gateway: GATEWAY,
+            address: ADDRESS,
             subnets: &subnets,
             dns: Some(&split),
             dns_servers: &split.resolvers,
@@ -419,7 +536,10 @@ mod tests {
         let net = |s: &str| s.parse::<Ipv4Net>().unwrap();
         let addr = |d| Some(Ipv4Addr::new(192, 0, 2, d));
         let physical = Fake::new().capture_physical(GATEWAY).unwrap();
-        let probe = |subnet: &str, gateway| probe(&net(subnet), &physical, &[], gateway, &[]);
+        let probe = |subnet: &str, gateway| {
+            let never = [gateway, ADDRESS];
+            probe(&net(subnet), &physical, &[], never, &[])
+        };
         assert_eq!(probe("192.0.2.0/24", GATEWAY), addr(2));
         assert_eq!(probe("192.0.2.0/24", Ipv4Addr::LOCALHOST), addr(1));
         assert_eq!(probe("192.0.2.9/32", GATEWAY), addr(9));
@@ -439,7 +559,8 @@ mod tests {
         fake.add_gateway_route(GATEWAY, &physical).unwrap();
         let wide = "192.168.0.0/16".parse::<Ipv4Net>().unwrap();
         fake.add_tunnel_routes(TUNNEL, &[wide]).unwrap();
-        let inside = probe(&wide, &physical, &[], GATEWAY, &[]).unwrap();
+        let never = [GATEWAY, ADDRESS];
+        let inside = probe(&wide, &physical, &[], never, &[]).unwrap();
         assert_eq!(inside, Ipv4Addr::new(192, 168, 1, 0));
         assert_eq!(fake.uses_interface(inside, TUNNEL), Verified::Yes);
         let lan = Ipv4Addr::new(192, 168, 0, 1);
@@ -448,6 +569,7 @@ mod tests {
             tunnel: TUNNEL,
             physical: &physical,
             gateway: GATEWAY,
+            address: ADDRESS,
             subnets: &[wide],
             dns: None,
             dns_servers: &[],
@@ -456,7 +578,7 @@ mod tests {
 
         let dns = Ipv4Addr::new(10, 255, 0, 1);
         let small = "10.255.0.0/24".parse::<Ipv4Net>().unwrap();
-        let tested = probe(&small, &physical, &[], GATEWAY, &[dns]);
+        let tested = probe(&small, &physical, &[], never, &[dns]);
         assert_eq!(tested, Some(Ipv4Addr::new(10, 255, 0, 2)));
     }
 
@@ -474,6 +596,64 @@ mod tests {
         (fake, physical)
     }
 
+    // Security rule: the tunnel's own address goes there whatever the subnet
+    // around it does, so it is not what the subnet, or a half of full mode, is
+    // checked with: a missing route is seen, and a dropped one that is gone is
+    // not called there still.
+    #[test]
+    fn the_tunnels_own_address_does_not_stand_in_for_a_route() {
+        let small = net("10.255.0.0/24");
+        let (fake, physical) = connected(&[]);
+        for (address, text) in [
+            ([10, 255, 0, 1], "10.255.0.1/32"),
+            ([1, 0, 0, 0], "1.0.0.0/32"),
+        ] {
+            fake.add_foreign_route(TUNNEL, net(text));
+            let expected = Expected {
+                tunnel: TUNNEL,
+                physical: &physical,
+                gateway: GATEWAY,
+                address: address.into(),
+                subnets: &[small],
+                dns: None,
+                dns_servers: &[],
+            };
+            if address[0] == 10 {
+                let missing = verify(&fake, &fake, &expected);
+                let words = "10.255.0.0/24 is not routed through the tunnel.";
+                assert_eq!(missing, Err(words.into()));
+                let dropped = Expected {
+                    subnets: &[],
+                    ..expected
+                };
+                let gone = verify_dropped(&fake, &dropped, &[small], &[]);
+                assert_eq!(gone, Ok(()));
+            } else {
+                let probes = half_probes(&expected).unwrap();
+                assert!(probes.iter().all(|(_, probe)| *probe != expected.address));
+            }
+        }
+    }
+
+    // A chosen subnet that is the tunnel's own address alone has nothing to be
+    // checked with, and the reason says which address it is.
+    #[test]
+    fn a_subnet_that_is_the_tunnels_own_address_says_so() {
+        let host = Ipv4Net::new(ADDRESS, 32).unwrap();
+        let (fake, physical) = connected(&[host]);
+        let expected = Expected {
+            tunnel: TUNNEL,
+            physical: &physical,
+            gateway: GATEWAY,
+            address: ADDRESS,
+            subnets: &[host],
+            dns: None,
+            dns_servers: &[],
+        };
+        let why = verify(&fake, &fake, &expected).unwrap_err();
+        assert_eq!(why, format!("198.18.0.9/32 {OWN_TUNNEL_ADDRESS}."));
+    }
+
     // A dropped subnet wider than the local network is asked about outside
     // it. One whose route is still there is reported, though its first
     // address is in the local network and so never went through the tunnel.
@@ -485,6 +665,7 @@ mod tests {
             tunnel: TUNNEL,
             physical: &physical,
             gateway: GATEWAY,
+            address: ADDRESS,
             subnets: &[],
             dns: None,
             dns_servers: &[],
@@ -511,6 +692,7 @@ mod tests {
             tunnel: TUNNEL,
             physical: &physical,
             gateway: GATEWAY,
+            address: ADDRESS,
             subnets: &[small],
             dns: None,
             dns_servers: &[dns],
@@ -535,6 +717,7 @@ mod tests {
             tunnel: TUNNEL,
             physical: &physical,
             gateway: GATEWAY,
+            address: ADDRESS,
             subnets: &[outer, inner],
             dns: None,
             dns_servers: &[],
@@ -573,6 +756,7 @@ mod tests {
             tunnel: TUNNEL,
             physical: &physical,
             gateway: GATEWAY,
+            address: ADDRESS,
             subnets: &[kept],
             dns: None,
             dns_servers: &[],
@@ -593,6 +777,309 @@ mod tests {
             checked.starts_with("10.0.0.0/8 cannot be checked"),
             "{checked}"
         );
+    }
+
+    const WIFI: &str = "10.0.0.0/8";
+    const WIFI_ROUTER: Ipv4Addr = Ipv4Addr::new(10, 9, 9, 9);
+    const WIFI_DNS: Ipv4Addr = Ipv4Addr::new(10, 8, 8, 8);
+
+    /// Connected on a Wi-Fi that is all of 10.0.0.0/8, with `subnets` chosen;
+    /// `spoil` then changes the routes, and the connection is checked.
+    fn on_wifi(subnets: &[&str], spoil: impl FnOnce(&Fake)) -> Result<Confirmed, String> {
+        on_wifi_at(ADDRESS, subnets, spoil)
+    }
+
+    /// The same, on the networks `on_link`.
+    fn on_wifi_with(
+        on_link: &[Ipv4Net],
+        subnets: &[&str],
+        spoil: impl FnOnce(&Fake),
+    ) -> Result<Confirmed, String> {
+        on_wifi_full([GATEWAY, ADDRESS], on_link, subnets, spoil)
+    }
+
+    /// The same, with the tunnel's address `address`.
+    fn on_wifi_at(
+        address: Ipv4Addr,
+        subnets: &[&str],
+        spoil: impl FnOnce(&Fake),
+    ) -> Result<Confirmed, String> {
+        on_wifi_full([GATEWAY, address], &[net(WIFI)], subnets, spoil)
+    }
+
+    fn on_wifi_full(
+        [gateway, address]: [Ipv4Addr; 2],
+        on_link: &[Ipv4Net],
+        subnets: &[&str],
+        spoil: impl FnOnce(&Fake),
+    ) -> Result<Confirmed, String> {
+        let fake = Fake::new();
+        fake.set_router(WIFI_ROUTER);
+        fake.set_dns_servers(Some(&[WIFI_DNS]));
+        fake.set_local(&[Ipv4Addr::new(10, 1, 2, 3)], on_link);
+        let physical = fake.capture_physical(gateway).unwrap();
+        fake.add_gateway_route(gateway, &physical).unwrap();
+        let subnets: Vec<_> = subnets.iter().map(|text| net(text)).collect();
+        fake.add_tunnel_routes(TUNNEL, &subnets).unwrap();
+        spoil(&fake);
+        let expected = Expected {
+            tunnel: TUNNEL,
+            physical: &physical,
+            gateway,
+            address,
+            subnets: &subnets,
+            dns: None,
+            dns_servers: &[],
+        };
+        verify(&fake, &fake, &expected)
+    }
+
+    // The bug, and its two security rules: a subnet inside a wider network
+    // the machine is on is proved to go through the tunnel, and the rest of
+    // that network, the router and the DNS server among it, is proved not to.
+    // Removing any one check, or letting "could not tell" pass, fails here.
+    #[test]
+    fn a_subnet_inside_the_local_network_takes_itself_and_nothing_more() {
+        let campus = ["10.200.7.0/24"];
+        assert_eq!(on_wifi(&campus, |_| {}), Ok(Confirmed::Fully));
+        let beside = ["10.200.7.0/24", "10.200.8.0/24", "10.0.0.0/24"];
+        assert_eq!(on_wifi(&beside, |_| {}), Ok(Confirmed::Fully));
+        let foreign =
+            |name, text: &'static str| move |fake: &Fake| fake.add_foreign_route(name, net(text));
+        let untold = |addr| move |fake: &Fake| fake.cannot_tell_route_to(addr);
+        let rest = "10.0.0.0/8, a network this computer is on, goes";
+        let needed = "which this computer needs";
+        let cases: [(&str, Result<Confirmed, String>); 10] = [
+            (
+                "is not routed",
+                on_wifi(&campus, |f| f.remove_all().unwrap()),
+            ),
+            (
+                "is not routed",
+                on_wifi(&campus, foreign("other0", "10.200.7.1/32")),
+            ),
+            (rest, on_wifi(&campus, foreign(TUNNEL, "10.0.0.0/24"))),
+            (rest, on_wifi(&campus, foreign(TUNNEL, "10.200.6.0/24"))),
+            (rest, on_wifi(&campus, foreign(TUNNEL, "10.200.8.0/24"))),
+            (rest, on_wifi(&campus, untold(Ipv4Addr::new(10, 200, 8, 0)))),
+            (
+                "10.9.9.9, which",
+                on_wifi(&campus, foreign(TUNNEL, "10.9.9.9/32")),
+            ),
+            (
+                "10.8.8.8, which",
+                on_wifi(&campus, foreign(TUNNEL, "10.8.8.8/32")),
+            ),
+            (needed, on_wifi(&campus, untold(WIFI_ROUTER))),
+            (needed, on_wifi(&campus, untold(WIFI_DNS))),
+        ];
+        for (at, (words, checked)) in cases.into_iter().enumerate() {
+            let why = checked.unwrap_err();
+            assert!(why.contains(words), "{at} {words}: {why}");
+        }
+        // The machine's own address there.
+        let own = on_wifi(&campus, foreign(TUNNEL, "10.1.2.3/32")).unwrap_err();
+        assert!(own.starts_with("10.1.2.3, which"), "{own}");
+        // A smaller network the machine is on, where a quarter of the Wi-Fi
+        // starts, does not answer for that quarter.
+        let nested = |fake: &Fake| fake.add_foreign_route("other0", net("10.64.0.0/24"));
+        assert_eq!(
+            on_wifi_with(&[net(WIFI), net("10.64.0.0/24")], &campus, nested),
+            Ok(Confirmed::Fully)
+        );
+        let lost = on_wifi_with(&[net(WIFI), net("10.64.0.0/24")], &campus, |fake| {
+            nested(fake);
+            fake.add_foreign_route(TUNNEL, net("10.64.0.0/10"));
+        });
+        assert!(lost.is_err(), "{lost:?}");
+        // The gateway, where a quarter of the Wi-Fi starts, has a route of its
+        // own, so it does not answer for that quarter either.
+        let gateway = Ipv4Addr::new(10, 64, 0, 1);
+        let lost = on_wifi_full([gateway, ADDRESS], &[net(WIFI)], &campus, |fake| {
+            fake.add_foreign_route(TUNNEL, net("10.64.0.0/10"));
+        });
+        assert!(lost.is_err(), "{lost:?}");
+        // Subnets beside, inside and around one another, at both ends.
+        let beside = [
+            "10.0.0.0/24",
+            "10.0.1.0/24",
+            "10.200.0.0/16",
+            "10.200.7.0/24",
+            "10.200.7.128/25",
+            "10.201.0.0/16",
+            "10.255.255.0/24",
+        ];
+        assert_eq!(on_wifi(&beside, |_| {}), Ok(Confirmed::Fully));
+        // The tunnel's own address beside a subnet rightly goes there.
+        let ours = |fake: &Fake| {
+            fake.add_foreign_route(TUNNEL, net("10.200.8.0/32"));
+        };
+        let at = |last| Ipv4Addr::new(10, 200, 8, last);
+        assert_eq!(on_wifi_at(at(0), &campus, ours), Ok(Confirmed::Fully));
+        assert!(on_wifi_at(at(1), &campus, ours).is_err());
+        // Somebody's host routes at the addresses asked about, such as
+        // another VPN's, and a smaller network the machine is on, change
+        // nothing while the Wi-Fi stays direct.
+        let strangers = |fake: &Fake| {
+            for host in ["10.200.6.255/32", "10.200.8.0/32", "10.0.0.1/32"] {
+                fake.add_foreign_route("other-vpn0", net(host));
+            }
+        };
+        assert_eq!(on_wifi(&campus, strangers), Ok(Confirmed::Fully));
+        // And cannot hide that it does not.
+        for lost in ["10.0.0.0/9", "10.128.0.0/9", "10.64.0.0/10"] {
+            let spoil = |fake: &Fake| {
+                strangers(fake);
+                fake.add_foreign_route(TUNNEL, net(lost));
+            };
+            assert!(on_wifi(&campus, spoil).is_err(), "{lost}");
+        }
+        // What lies past the network's own end is not part of it, and may go
+        // through the tunnel.
+        let end = on_wifi(&["10.255.255.0/24", "11.0.0.0/8"], |_| {});
+        assert_eq!(end, Ok(Confirmed::Fully));
+        // Subnets that cover the network between them leave nothing to ask.
+        let all = on_wifi(&["10.0.0.0/9", "10.128.0.0/9"], |_| {}).unwrap_err();
+        assert!(all.contains("cannot be checked"), "{all}");
+        // A subnet elsewhere asks nothing of the local network.
+        let elsewhere = on_wifi(&["192.0.2.0/24"], untold(WIFI_ROUTER));
+        assert_eq!(elsewhere, Ok(Confirmed::Fully));
+    }
+
+    // Security rule: a dropped subnet inside a network the machine is on goes
+    // direct again, also where a kept route, or a half of full mode, is wider
+    // than that network. One a kept route inside that network covers whole is
+    // still meant for the tunnel.
+    #[test]
+    fn a_dropped_route_inside_the_local_network_goes_direct_again() {
+        let fake = Fake::new();
+        fake.set_local(&[Ipv4Addr::new(10, 1, 2, 3)], &[net(WIFI)]);
+        let physical = fake.capture_physical(GATEWAY).unwrap();
+        let campus = net("10.200.7.0/24");
+        fake.add_tunnel_routes(TUNNEL, &[campus]).unwrap();
+        let expected = Expected {
+            tunnel: TUNNEL,
+            physical: &physical,
+            gateway: GATEWAY,
+            address: ADDRESS,
+            subnets: &[],
+            dns: None,
+            dns_servers: &[],
+        };
+        let dropped = |kept: &[&str]| {
+            let kept: Vec<_> = kept.iter().map(|text| net(text)).collect();
+            verify_dropped(&fake, &expected, &[campus], &kept)
+        };
+        let still = Err("10.200.7.0/24 still goes through the tunnel.".to_string());
+        assert_eq!(dropped(&[]), still);
+        assert_eq!(dropped(&["0.0.0.0/1", "128.0.0.0/1"]), still);
+        assert_eq!(dropped(&["10.200.0.0/16"]), Ok(()));
+        fake.remove_tunnel_routes(TUNNEL, &[campus]).unwrap();
+        assert_eq!(dropped(&[]), Ok(()));
+        assert_eq!(dropped(&["0.0.0.0/1", "128.0.0.0/1"]), Ok(()));
+    }
+
+    // What the rule accepts must also pass its checks, on many made-up
+    // machines: the routes are put on the fake exactly as chosen, and no
+    // check may call that wrong, in either mode, with the tunnel's address
+    // where the checks ask. And the whole of a local network sent into the
+    // tunnel must not pass.
+    #[test]
+    fn what_is_accepted_passes_its_checks_and_a_lost_network_does_not() {
+        let (mut passed, mut lost) = (0, 0);
+        for seed in 0..6_000 {
+            let world = worlds::World::numbered(seed);
+            if world.harm().is_some() || covers_itself(&world.subnets) {
+                continue;
+            }
+            let fake = Fake::new();
+            fake.set_local(&world.own, &world.on_link);
+            fake.set_dns_servers(world.dns.as_deref());
+            fake.set_router(world.router.unwrap_or(world.own[0]));
+            let physical = fake.capture_physical(world.gateway).unwrap();
+            fake.add_gateway_route(world.gateway, &physical).unwrap();
+            fake.add_tunnel_routes(TUNNEL, &world.subnets).unwrap();
+            // Just after the first subnet, when that is free.
+            let beside = u32::from(world.subnets[0].last()).wrapping_add(1);
+            let beside = Ipv4Addr::from(beside);
+            let free = !world.own.contains(&beside)
+                && beside != world.gateway
+                && Some(beside) != world.router
+                && !world.dns.iter().flatten().any(|server| *server == beside);
+            let address = if free { beside } else { ADDRESS };
+            let host = Ipv4Net::new(address, 32).unwrap();
+            fake.add_foreign_route(TUNNEL, host);
+            let expected = Expected {
+                tunnel: TUNNEL,
+                physical: &physical,
+                gateway: world.gateway,
+                address,
+                subnets: &world.subnets,
+                dns: None,
+                dns_servers: &[],
+            };
+            let checked = verify(&fake, &fake, &expected);
+            assert_eq!(checked, Ok(Confirmed::Fully), "{seed}: {world:?}");
+            for net in physical.on_link() {
+                let direct = verify_direct(&fake, &expected, net);
+                assert_eq!(direct, Ok(()), "{seed}: {net} {world:?}");
+            }
+            passed += 1;
+            let local = physical.local();
+            let part = world.subnets.iter().any(|net| local.strictly_hold(net));
+            if !part {
+                continue;
+            }
+            // Each network that gave up a part loses the rest of it too.
+            for net in physical.on_link() {
+                let gave = world.subnets.iter().any(|s| s != net && net.contains(s));
+                let Some(halves) = halves_of(net).filter(|_| gave) else {
+                    continue;
+                };
+                // Smaller local networks may hold all the chosen subnets
+                // leave of it: then nothing of it can be lost.
+                let smaller = |other: &&Ipv4Net| *other != net && net.contains(other);
+                let on_link = physical.on_link().iter();
+                let taken = on_link.chain(&world.subnets).filter(smaller);
+                let taken: Vec<_> = taken.copied().collect();
+                if halves.iter().any(|half| taken.contains(half))
+                    || probe_address(net, &taken, &[world.gateway], &[]).is_none()
+                {
+                    continue;
+                }
+                for half in halves {
+                    fake.add_foreign_route(TUNNEL, half);
+                }
+                assert!(
+                    verify(&fake, &fake, &expected).is_err(),
+                    "{seed}: {net} {world:?}"
+                );
+                for half in halves {
+                    fake.remove_foreign_route(TUNNEL, half);
+                }
+                lost += 1;
+            }
+        }
+        assert!(passed > 500, "{passed} passed");
+        assert!(lost > 100, "{lost} lost");
+    }
+
+    /// Whether chosen subnets inside one of `subnets` cover all of it: such a
+    /// set cannot be checked, whatever the network.
+    fn covers_itself(subnets: &[Ipv4Net]) -> bool {
+        subnets.iter().any(|subnet| {
+            let inside = |other: &&Ipv4Net| *other != subnet && subnet.contains(other);
+            let others: Vec<_> = subnets.iter().filter(inside).copied().collect();
+            !others.is_empty() && probe_address(subnet, &others, &[], &[]).is_none()
+        })
+    }
+
+    fn halves_of(net: &Ipv4Net) -> Option<[Ipv4Net; 2]> {
+        let len = net.prefix_len() + 1;
+        let bits = 32u32.checked_sub(u32::from(len))?;
+        let middle = u32::from(net.addr()) | (1 << bits);
+        let half = |addr| Ipv4Net::new(addr, len).ok();
+        Some([half(net.addr())?, half(Ipv4Addr::from(middle))?])
     }
 
     const SERVER: Ipv4Addr = Ipv4Addr::new(10, 255, 0, 53);
@@ -620,6 +1107,7 @@ mod tests {
             tunnel: TUNNEL,
             physical: &physical,
             gateway: GATEWAY,
+            address: ADDRESS,
             subnets: &subnets,
             dns: None,
             dns_servers: &[SERVER],
@@ -724,6 +1212,7 @@ mod tests {
             tunnel: TUNNEL,
             physical: &physical,
             gateway: GATEWAY,
+            address: ADDRESS,
             subnets: &[],
             dns: None,
             dns_servers: &[SERVER],
@@ -752,6 +1241,7 @@ mod tests {
                 tunnel: TUNNEL,
                 physical: &physical,
                 gateway: GATEWAY,
+                address: ADDRESS,
                 subnets: &[],
                 dns: None,
                 dns_servers: &[SERVER],

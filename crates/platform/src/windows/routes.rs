@@ -53,7 +53,7 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
 use super::security::{os_error, wide};
 use crate::journal::{Boot, Journal, Prefix, Row, Store};
-use crate::network::known_servers;
+use crate::network::{Zoned, known_servers};
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::{
     Error, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, Mode, Paths, PhysicalNetwork, Result, Routes,
@@ -216,6 +216,17 @@ pub(super) fn up_interfaces() -> Result<HashSet<u64>> {
     Ok(up.map(|row| value(&row.InterfaceLuid)).collect())
 }
 
+/// The address in `socket`, with its interface.
+fn zoned(socket: &SOCKADDR_INET) -> Option<Zoned> {
+    let addr = ip_of(socket)?;
+    let zone = match addr {
+        IpAddr::V4(_) => 0,
+        // SAFETY: the family is IPv6, so that is the member in use.
+        IpAddr::V6(_) => unsafe { socket.Ipv6.Anonymous.sin6_scope_id },
+    };
+    Some((addr, zone))
+}
+
 /// The interfaces with an IPv4 default route.
 fn default_interfaces() -> Result<HashSet<u64>> {
     let routes = route_table()?;
@@ -225,15 +236,15 @@ fn default_interfaces() -> Result<HashSet<u64>> {
 }
 
 /// An adapter that is up, by its LUID, and the DNS servers listed for it.
-type AdapterServers = (u64, Vec<IpAddr>);
+type AdapterServers = (u64, Vec<Zoned>);
 
 /// The DNS servers of `adapters`, those that are up. Windows lists three
 /// placeholders, `fec0:0:0:ffff::1` to `::3`, where there is none. An adapter
 /// with a default route (`defaults`) and no server says nothing of where its
 /// names go, which is an error; any other with none, such as a host-only
 /// adapter, has none to add.
-fn servers_of(adapters: &[AdapterServers], defaults: &HashSet<u64>) -> Result<Vec<IpAddr>> {
-    let placeholder = |addr: &IpAddr| {
+fn servers_of(adapters: &[AdapterServers], defaults: &HashSet<u64>) -> Result<Vec<Zoned>> {
+    let placeholder = |(addr, _): &Zoned| {
         let IpAddr::V6(v6) = addr else { return false };
         matches!(v6.segments(), [0xfec0, 0, 0, 0xffff, 0, 0, 0, 1..=3])
     };
@@ -313,11 +324,16 @@ unsafe fn adapters_in(adapter: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<AdapterSer
                 match (*socket).sa_family {
                     AF_INET => {
                         let v4 = &*socket.cast::<SOCKADDR_IN>();
-                        IpAddr::from(v4.sin_addr.S_un.S_addr.to_ne_bytes())
+                        (IpAddr::from(v4.sin_addr.S_un.S_addr.to_ne_bytes()), 0)
                     }
                     AF_INET6 => {
                         let v6 = &*socket.cast::<SOCKADDR_IN6>();
-                        IpAddr::from(v6.sin6_addr.u.Byte)
+                        // A server with no zone is on the adapter's own link.
+                        let zone = match v6.Anonymous.sin6_scope_id {
+                            0 => this.Ipv6IfIndex,
+                            zone => zone,
+                        };
+                        (IpAddr::from(v6.sin6_addr.u.Byte), zone)
                     }
                     _ => continue,
                 }
@@ -760,7 +776,7 @@ impl Routes for WinRoutes {
 
     fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
         let own = addresses_of(AF_UNSPEC);
-        let own = own.map(|rows| rows.iter().filter_map(|row| ip_of(&row.Address)).collect());
+        let own = own.map(|rows| rows.iter().filter_map(|row| zoned(&row.Address)).collect());
         let system = adapters().and_then(|all| servers_of(&all, &default_interfaces()?));
         known_servers(system, Ok(Vec::new()), own)
     }
@@ -1556,8 +1572,8 @@ mod tests {
     // unknown. A placeholder is never a server.
     #[test]
     fn an_adapter_with_a_default_route_and_no_dns_server_is_unknown() {
-        let ips = |list: &[&str]| -> Vec<IpAddr> {
-            list.iter().map(|text| text.parse().unwrap()).collect()
+        let ips = |list: &[&str]| -> Vec<Zoned> {
+            list.iter().map(|text| (text.parse().unwrap(), 0)).collect()
         };
         const NONE: [&str; 3] = ["fec0:0:0:ffff::1", "fec0:0:0:ffff::2", "fec0:0:0:ffff::3"];
         let defaults = HashSet::from([7]);
