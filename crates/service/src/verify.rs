@@ -710,16 +710,34 @@ mod tests {
         on_wifi_at(ADDRESS, subnets, spoil)
     }
 
+    /// The same, on the networks `on_link`.
+    fn on_wifi_with(
+        on_link: &[Ipv4Net],
+        subnets: &[&str],
+        spoil: impl FnOnce(&Fake),
+    ) -> Result<Confirmed, String> {
+        on_wifi_full(ADDRESS, on_link, subnets, spoil)
+    }
+
     /// The same, with the tunnel's address `address`.
     fn on_wifi_at(
         address: Ipv4Addr,
         subnets: &[&str],
         spoil: impl FnOnce(&Fake),
     ) -> Result<Confirmed, String> {
+        on_wifi_full(address, &[net(WIFI)], subnets, spoil)
+    }
+
+    fn on_wifi_full(
+        address: Ipv4Addr,
+        on_link: &[Ipv4Net],
+        subnets: &[&str],
+        spoil: impl FnOnce(&Fake),
+    ) -> Result<Confirmed, String> {
         let fake = Fake::new();
         fake.set_router(WIFI_ROUTER);
         fake.set_dns_servers(Some(&[WIFI_DNS]));
-        fake.set_local(&[Ipv4Addr::new(10, 1, 2, 3)], &[net(WIFI)]);
+        fake.set_local(&[Ipv4Addr::new(10, 1, 2, 3)], on_link);
         let physical = fake.capture_physical(GATEWAY).unwrap();
         fake.add_gateway_route(GATEWAY, &physical).unwrap();
         let subnets: Vec<_> = subnets.iter().map(|text| net(text)).collect();
@@ -780,6 +798,21 @@ mod tests {
             let why = checked.unwrap_err();
             assert!(why.contains(words), "{at} {words}: {why}");
         }
+        // The machine's own address there.
+        let own = on_wifi(&campus, foreign(TUNNEL, "10.1.2.3/32")).unwrap_err();
+        assert!(own.starts_with("10.1.2.3, which"), "{own}");
+        // A smaller network the machine is on, where a quarter of the Wi-Fi
+        // starts, does not answer for that quarter.
+        let nested = |fake: &Fake| fake.add_foreign_route("other0", net("10.64.0.0/24"));
+        assert_eq!(
+            on_wifi_with(&[net(WIFI), net("10.64.0.0/24")], &campus, nested),
+            Ok(Confirmed::Fully)
+        );
+        let lost = on_wifi_with(&[net(WIFI), net("10.64.0.0/24")], &campus, |fake| {
+            nested(fake);
+            fake.add_foreign_route(TUNNEL, net("10.64.0.0/10"));
+        });
+        assert!(lost.is_err(), "{lost:?}");
         // Subnets beside, inside and around one another, at both ends.
         let beside = [
             "10.0.0.0/24",

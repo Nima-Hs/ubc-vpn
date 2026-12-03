@@ -1092,6 +1092,7 @@ fn a_dns_server_that_moves_into_the_tunnel_closes_the_connection() {
     for servers in moved {
         let (rig, mut alice) = looking("10.200.7.0/24");
         rig.fake.set_dns_servers(servers);
+        soon("the connection was closed", || rig.is_clean());
         let state = alice.state();
         let why = format!("{servers:?}: {state:?}");
         assert!(failed_with(&state, ErrorCode::VerificationFailed), "{why}");
@@ -1119,11 +1120,16 @@ fn a_dns_server_that_breaks_no_rule_keeps_the_connection() {
     rig.fake
         .set_dns_servers(Some(&[Ipv4Addr::new(10, 8, 4, 4)]));
     wait();
+    let before = rig.fake.dns_reads();
+    rig.fake.lose_dns_servers(1);
+    soon("three more looks", || rig.fake.dns_reads() >= before + 3);
     up(&mut alice, &rig);
 
     let (rig, mut alice) = looking("192.0.2.0/24");
+    let before = rig.fake.dns_reads();
     rig.fake.set_dns_servers(None);
     wait();
+    assert_eq!(rig.fake.dns_reads(), before, "looked for nothing");
     up(&mut alice, &rig);
 }
 
