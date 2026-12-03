@@ -23,6 +23,7 @@
 # pinned electron-builder has it. Run on a removal only: on an .rpm upgrade
 # this runs after the new version's install script, and would remove what
 # that set up.
+# shellcheck disable=SC2016 # electron-builder's own text
 electron_builder_after_remove() {
 
 # Delete the link to the binary

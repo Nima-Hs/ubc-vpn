@@ -242,6 +242,7 @@ route = 198.19.0.0/255.255.0.0
 mtu = 1400
 cisco-client-compat = true
 EOF
+# shellcheck disable=SC2024 # the log is meant to be this user's own
 sudo ip netns exec "$NAMESPACE" ocserv --foreground --config "$work/ocserv.conf" > ocserv.log 2>&1 &
 gateway_listens() {
     /usr/bin/python3 -I -c "import socket; socket.create_connection(('$GATEWAY', 443), 1)" 2> /dev/null

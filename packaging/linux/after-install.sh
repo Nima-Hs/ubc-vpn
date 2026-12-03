@@ -25,6 +25,7 @@
 # /usr/bin link to the app, the sandbox helper, and the AppArmor profile
 # the sandbox needs on Ubuntu 24.04. `check:package:linux` fails unless the
 # package's script holds it as the pinned electron-builder has it.
+# shellcheck disable=SC2006,SC2016,SC2166 # electron-builder's own text
 electron_builder_after_install() {
 
 if type update-alternatives >/dev/null 2>&1; then
