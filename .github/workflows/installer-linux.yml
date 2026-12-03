@@ -60,7 +60,7 @@ jobs:
   # to is from the same run as the library in them.
   native:
     name: Build libopenconnect
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     container: ubuntu@sha256:5ec03bb3441e8b0bf3b4f9cd4629a1ae763010dc3035bb8da3ae6cf026486401
     steps:
@@ -238,7 +238,7 @@ jobs:
   install:
     name: Install the .deb
     needs: package
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       CHECK: packaging/linux/tests/installer.sh
@@ -364,7 +364,7 @@ jobs:
   containers:
     name: Install in ${{ matrix.name }}
     needs: package
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     container: ${{ matrix.image }}
     strategy:
@@ -449,7 +449,7 @@ jobs:
   fedora-systemd:
     name: Upgrade the .rpm in fedora with systemd
     needs: package
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       # Docker Hub's, as GitHub pulls for the containers job; podman would

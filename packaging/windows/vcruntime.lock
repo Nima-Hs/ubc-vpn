@@ -14,17 +14,17 @@
 # (licenses/microsoft-visual-studio-2026-community-license.txt), not under
 # the build machine's. The compiler and runtime versions below tie it to
 # Visual Studio 2026; GitHub's windows-2025-vs2026 image has Enterprise
-# 18.10.3.
+# 18.12.1.
 # The compiler that builds the programs, as in VC\Auxiliary\Build\
 # Microsoft.VCToolsVersion.default.txt. A program built by a newer compiler
 # than the runtime beside it may need what that runtime lacks, so the build
 # also stops if the compiler is newer than VC_REDIST_VERSION. The runner
 # keeps several redistributable folders, so without this an image with a
 # newer compiler would still find the pinned runtime.
-VC_TOOLS_VERSION=14.51.36231
+VC_TOOLS_VERSION=14.52.37025
 # The redistributable's version folder, VC\Redist\MSVC\<version>.
-VC_REDIST_VERSION=14.51.36231
+VC_REDIST_VERSION=14.52.37025
 VC_CRT_FOLDER=Microsoft.VC145.CRT
 
 # SHA-256 and name of each file, as in VC\Redist\MSVC\<version>\x64\<folder>.
-d1f4225df2cd877dbf130d5668a021dce3f94118455ff5ec952061c30afc9ce7  vcruntime140.dll
+eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0  vcruntime140.dll

@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -88,13 +88,13 @@ jobs:
       # Generated from crates/core by the tests. Deleting them first means a stale or
       # missing file shows up as a difference.
       - name: Clear generated TypeScript types
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: rm -rf app/src/shared/protocol
       - run: cargo test --locked --workspace
       # Some rules only exist in release builds, such as dropping the VPN
       # library's debug output, so their tests must run in release mode too.
       - name: Release-mode tests
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: cargo test --locked --workspace --release
       # libdbus-1 (AFL-2.1 OR GPL-2.0+) is allowed only as the system's own
       # library: the command-line client must load it at run time and never
@@ -104,7 +104,7 @@ jobs:
       # program built above names libdbus-1.so.3 among the libraries it
       # loads.
       - name: The command-line client links the system's libdbus at run time
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           # Capture first, so a failing cargo tree fails the step instead of
           # looking like "nothing found".
@@ -132,7 +132,7 @@ jobs:
       # tested above exist only there. Read from the compiler's command lines
       # in a build of its own, so every crate is compiled and shown.
       - name: Debug builds keep line tables only, release builds are unchanged
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           export CARGO_TARGET_DIR="$RUNNER_TEMP/profiles"
           cargo build --locked -p ubc-vpn-core -v > dev.log 2>&1
@@ -156,7 +156,7 @@ jobs:
       # Code behind these switches is not built by the steps above, so it would
       # otherwise only ever be checked on a developer machine.
       - name: Dev-mode and fake code builds and passes its tests
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           cargo clippy --locked -p ubc-vpn-platform --features dev-mode --all-targets -- -D warnings
           cargo test --locked -p ubc-vpn-platform --features dev-mode
@@ -166,14 +166,14 @@ jobs:
       # the service's tests ask for. The examples that show what a shipped
       # engine cannot reach only mean something without it.
       - name: The engine's examples hold without the fake feature
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: cargo test --locked -p ubc-vpn-engine --doc
       # Saved passwords in the real OS keyring, under a throwaway service
       # name: Credential Manager on Windows, the Keychain on macOS. This is
       # the only place the real keyring is ever used by a test. The Linux
       # Secret Service test is tracked in #198.
       - name: The real keyring saves, reads and forgets
-        if: matrix.os != 'ubuntu-latest'
+        if: matrix.os != 'ubuntu-24.04'
         shell: bash
         env:
           UBC_VPN_REAL_KEYRING: "1"
@@ -186,7 +186,7 @@ jobs:
       # on the platform crate's `secrets` feature. Checked for every OS's
       # target, with the service built by itself as a release builds it.
       - name: The service links no keyring
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           for target in x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-unknown-linux-gnu; do
             tree=$(cargo tree --locked -p ubc-vpn-service --target "$target" -e normal,build)
@@ -214,7 +214,7 @@ jobs:
       # Naming rule this check relies on: any feature of a workspace crate that
       # must not ship has "dev", "fake" or "debug" in its name.
       - name: The service and the CLI ship no dev-mode, fake or debug code
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           pattern='^ubc-vpn-.*\[.*(dev|fake|debug)'
           # A broken pattern makes grep fail, which looks the same as "nothing
@@ -231,7 +231,7 @@ jobs:
             fi
           done
       - name: Generated TypeScript types match the Rust types
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           changed=$(git status --porcelain -- app/src/shared/protocol)
           if [ -n "$changed" ]; then
@@ -249,7 +249,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -272,7 +272,7 @@ jobs:
     name: Help text is the same on every system
     if: always()
     needs: [test]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -292,7 +292,7 @@ jobs:
   check:
     if: always()
     needs: [test, mutants-tools, help-text]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - run: test "${{ needs.test.result }}" = "success"
@@ -301,7 +301,7 @@ jobs:
 
   deny:
     name: Licences and advisories
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
