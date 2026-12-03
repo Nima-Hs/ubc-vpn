@@ -582,30 +582,32 @@ fn another_spelling_of_the_prefix_does_not_take_the_name() {
     });
 }
 
-// Security rule: a user holding the name the service had before it moved under
-// the prefix does not stop the service. A client that still asks for that name
-// gets the check of the owner, and sends nothing. The real name is used only
-// where a second user is provided, which is on a runner.
+// Security rule: a user holding a name outside the prefix, as the service's was
+// before it moved there, does not stop the service. A client that still asks
+// for that name gets the check of the owner, and sends nothing. The names are
+// the test's own: the real ones are the installed product's, and the installer
+// workflow's `pipe-name-as-user` covers them against the real service.
 #[test]
 fn the_service_starts_while_another_user_holds_its_old_name() {
     let Some((service, stranger)) = installed().zip(stranger()) else {
         return;
     };
     within(move || {
-        let old = "ubc-vpn";
+        let real = paths(Mode::Installed, &service.me).unwrap().channel_name;
+        assert!(real.starts_with(PROTECTED_PREFIX), "{real}");
+        let old = unique("old");
         let open_to_all = "D:P(A;;FA;;;WD)";
-        let path = pipe_path(old).unwrap();
+        let path = pipe_path(&old).unwrap();
         let _held = stranger
             .run(|| create_instance(&path, open_to_all, true))
             .expect("anyone can create the old name");
-        let name = paths(Mode::Installed, &service.me).unwrap().channel_name;
-        assert_ne!(name, old);
+        let name = format!("{PROTECTED_PREFIX}{old}");
         let listener = service.listener(&name).expect("the new name is free");
         let (client, server, caller) = pair(&service, &listener);
         assert_eq!(caller.to_string(), service.me);
         client.write_line("a line").unwrap();
         assert_eq!(server.read_line(), Ok(Some("a line".to_string())));
-        assert_eq!(service.connect(old).err(), Some(Error::NotTheService));
+        assert_eq!(service.connect(&old).err(), Some(Error::NotTheService));
         ran("old name");
     });
 }
@@ -756,7 +758,8 @@ fn the_pipe_carries_its_descriptor_before_and_after_narrowing() {
 
 // Security rule: remote clients are rejected. The same pipe without the flag
 // is reachable through the loopback network, which proves the flag is what
-// refuses.
+// refuses. Where this process can serve the installed pipe, both are also
+// tried under the prefix, where that pipe lives.
 #[test]
 fn a_caller_from_the_network_is_refused() {
     let served = within(|| {
@@ -774,6 +777,13 @@ fn a_caller_from_the_network_is_refused() {
         }
         let (ours, _pipe) = reach(&unique("lan"), PIPE_MODE);
         assert_eq!(ours, Err(5), "a remote caller got in");
+        if installed().is_some() {
+            let without_flag = PIPE_MODE & !PIPE_REJECT_REMOTE_CLIENTS;
+            let (control, _pipe) = reach(&protected("lan"), without_flag);
+            assert_eq!(control, Ok(()), "the prefix is not reachable remotely");
+            let (ours, _pipe) = reach(&protected("lan"), PIPE_MODE);
+            assert_eq!(ours, Err(5), "a remote caller got in under the prefix");
+        }
         true
     });
     // Without the loopback network every open below would fail, whatever
