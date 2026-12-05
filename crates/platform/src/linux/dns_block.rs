@@ -612,31 +612,49 @@ impl Block {
         let Some(socket) = held.as_ref() else {
             return Verified::No;
         };
-        let Ok(links) = netlink::links() else {
-            return Verified::Unknown;
+        let who = || -> Result<(u32, u32)> {
+            let port = socket.port().map_err(|e| os(&e))?;
+            Ok(((self.resolver)()?, port))
         };
-        let Some(tunnel) = links.iter().find(|link| link.name == tunnel) else {
-            return Verified::No;
-        };
-        if links.iter().any(netlink::Link::disguised) {
-            return Verified::No;
-        }
-        let tunnel = tunnel.index;
-        let (Ok(resolver), Ok(port)) = ((self.resolver)(), socket.port()) else {
-            return Verified::Unknown;
-        };
-        let read = || -> io::Result<bool> {
+        let read = |tunnel: u32, (resolver, port): (u32, u32)| -> io::Result<bool> {
             let Some(table) = table()? else {
                 return Ok(false);
             };
             let (chains, rules) = (dump(GETCHAIN)?, dump(GETRULE)?);
             exactly(&table, &chains, &rules, port, tunnel, resolver)
         };
-        match read() {
-            Ok(true) => Verified::Yes,
-            Ok(false) => Verified::No,
-            Err(_) => Verified::Unknown,
-        }
+        verdict(netlink::links(), tunnel, who, read)
+    }
+}
+
+/// Whether the block is in effect for `tunnel`, from the machine's `links`,
+/// resolved's user and the block's socket port (`who`), and the table read
+/// back for the tunnel's index and those (`read`).
+///
+/// Security rule: `Yes` only when every answer was had and the table is
+/// exactly ours. One that could not be had makes it `Unknown`, never `Yes`.
+fn verdict(
+    links: io::Result<Vec<netlink::Link>>,
+    tunnel: &str,
+    who: impl FnOnce() -> Result<(u32, u32)>,
+    read: impl FnOnce(u32, (u32, u32)) -> io::Result<bool>,
+) -> Verified {
+    let Ok(links) = links else {
+        return Verified::Unknown;
+    };
+    let Some(tunnel) = links.iter().find(|link| link.name == tunnel) else {
+        return Verified::No;
+    };
+    if links.iter().any(netlink::Link::disguised) {
+        return Verified::No;
+    }
+    let Ok(who) = who() else {
+        return Verified::Unknown;
+    };
+    match read(tunnel.index, who) {
+        Ok(true) => Verified::Yes,
+        Ok(false) => Verified::No,
+        Err(_) => Verified::Unknown,
     }
 }
 
@@ -693,17 +711,28 @@ mod tests {
         assert!(!check(&table, &chains, &rules, 56, TUNNEL, USER), "owner");
         assert!(!check(&table, &chains, &rules, 55, 8, USER), "tunnel");
         assert!(!check(&table, &chains, &rules, 55, TUNNEL, 1), "user");
-        let unowned = Message {
+        let with_flags = |flags| Message {
             body: [
                 vec![1, 0, 0, 0],
                 name(1, TABLE),
-                number(2, 0),
+                number(2, flags),
                 number(7, 55),
             ]
             .concat(),
             ..table.clone()
         };
-        assert!(!check(&unowned, &chains, &rules, 55, TUNNEL, USER));
+        assert!(check(&with_flags(OWNED), &chains, &rules, 55, TUNNEL, USER));
+        let unowned = with_flags(0);
+        assert!(
+            !check(&unowned, &chains, &rules, 55, TUNNEL, USER),
+            "unowned"
+        );
+        // Owned, but its chains on no hook.
+        let dormant = with_flags(OWNED | 1);
+        assert!(
+            !check(&dormant, &chains, &rules, 55, TUNNEL, USER),
+            "dormant"
+        );
         for n in 0..chains.len() {
             let mut fewer = chains.clone();
             fewer.remove(n);
@@ -740,6 +769,56 @@ mod tests {
         assert!(check(&table, &beside, &rules, 55, TUNNEL, USER));
     }
 
+    // Security rule: the block is in effect only as far as every answer
+    // says: an answer that cannot be had, whichever, makes it unknown.
+    #[test]
+    fn the_block_is_in_effect_only_as_far_as_every_answer_says() {
+        let tun = |index: u32, name: &str, flags: u32| netlink::Link {
+            index,
+            name: name.to_string(),
+            flags,
+            hardware: netlink::ARPHRD_NONE,
+            kind: Some("tun".to_string()),
+            mtu: None,
+            ipv6: false,
+        };
+        let ours = || vec![tun(TUNNEL, "uvt0", 0)];
+        let failed = || io::Error::from_raw_os_error(libc::EIO);
+        let who = || Ok((USER, 55));
+        let read = |tunnel, who| {
+            assert_eq!((tunnel, who), (TUNNEL, (USER, 55)));
+            Ok(true)
+        };
+        assert_eq!(verdict(Ok(ours()), "uvt0", who, read), Verified::Yes);
+        assert_eq!(
+            verdict(Err(failed()), "uvt0", who, read),
+            Verified::Unknown,
+            "links"
+        );
+        let refused = || Err(Error::PermissionDenied);
+        assert_eq!(
+            verdict(Ok(ours()), "uvt0", refused, read),
+            Verified::Unknown,
+            "resolver's user or port"
+        );
+        let unread = |_, _| Err(failed());
+        assert_eq!(
+            verdict(Ok(ours()), "uvt0", who, unread),
+            Verified::Unknown,
+            "read back"
+        );
+        let other = |_, _| Ok(false);
+        assert_eq!(verdict(Ok(ours()), "uvt0", who, other), Verified::No);
+        assert_eq!(verdict(Ok(ours()), "uvt9", who, read), Verified::No, "none");
+        let mut disguised = ours();
+        disguised.push(tun(9, "uvt1", netlink::IFF_BROADCAST));
+        assert_eq!(
+            verdict(Ok(disguised), "uvt0", who, read),
+            Verified::No,
+            "disguised"
+        );
+    }
+
     // Security rule: both ports, both protocols, in every chain, after no
     // other exception than the loopback and the tunnel.
     #[test]
@@ -747,6 +826,12 @@ mod tests {
         let chains = chains();
         let hooks: Vec<u32> = chains.iter().map(|chain| chain.hook).collect();
         assert_eq!(hooks, [HOOK_OUTPUT, HOOK_FORWARD, HOOK_POSTROUTING]);
+        // A program here, or a container, is told at once; the last chain,
+        // after which nothing is said, can only drop. Its drop alone would
+        // keep forwarded queries in, so no packet test sees the forward
+        // chain's refusal.
+        let refusals: Vec<Expr> = chains.iter().map(|chain| (chain.refuse)()).collect();
+        assert_eq!(refusals, [reject(), reject(), verdict(DROP)], "refusals");
         for chain in &chains {
             let rules = rules(chain, TUNNEL, USER);
             assert_eq!(rules[0][1], cmp(CMP_EQ, &1u32.to_ne_bytes()));
