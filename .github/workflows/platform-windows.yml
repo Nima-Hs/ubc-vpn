@@ -177,6 +177,16 @@ jobs:
             echo "Could not read the rule identifiers from $source."
             exit 1
           fi
+          # The Hyper-V rules' names start with a text of the same kind.
+          rules=crates/platform/src/windows/hyperv_rules.rs
+          product_rule=$(grep -oP 'const PRODUCT_PREFIX: &str = "\K\{[0-9A-F-]*\}' "$rules")
+          test_rule=$(grep -oP 'const TEST_PREFIX: &str = "\K\{[0-9A-F-]*\}' "$rules")
+          if [ -z "$product_rule" ] || [ -z "$test_rule" ]; then
+            echo "Could not read the Hyper-V rules' names from $rules."
+            exit 1
+          fi
+          product+=("$product_rule")
+          tests+=("$test_rule")
           # The DNS block's provider and sublayer, as numbers, and the bytes
           # of each as a GUID in memory, which is how the programs hold them:
           # the first three parts with their bytes reversed.

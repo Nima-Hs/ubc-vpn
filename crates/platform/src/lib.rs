@@ -91,7 +91,7 @@ pub use channel::{Connection, Listener, RawConnection, Transport, UserId};
 pub use network::{
     DNS_BLOCK_CHECK, DNS_PORTS, Dns, DnsBlock, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block,
     LINUX_ROUTE_PROTOCOL, NetworkEvent, NetworkEvents, PhysicalNetwork, Routes, SplitDns,
-    Subscription, SubscriptionEnd, TUNNEL_MTU,
+    Subscription, SubscriptionEnd, TUNNEL_MTU, VmFirewall,
 };
 pub use state_dir::{Mode, Paths, StateDir};
 

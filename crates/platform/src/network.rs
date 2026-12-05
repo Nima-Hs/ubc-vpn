@@ -500,6 +500,31 @@ pub enum DnsBlock {
     Possible,
     /// The OS asks a resolver outside the tunnel on another port.
     OtherPort,
+    /// The firewall that holds what a virtual machine or a container sends
+    /// is off for one of them, so the block cannot take their DNS. The
+    /// service refuses, naming which and how to turn it back on.
+    ///
+    /// Only Windows answers this today, for its Hyper-V firewall.
+    VmFirewallOff(VmFirewall),
+    /// The block holds for this machine, but this OS cannot block what it
+    /// forwards for a virtual machine or a container. The service goes ahead
+    /// and the app shows the gap while full mode is on. Where and why is in
+    /// `docs/architecture.md`.
+    ///
+    /// A virtual machine on a bridged network is never counted: its frames
+    /// go straight out of the card, as another computer's on the network
+    /// would.
+    ForwardedNotBlocked,
+}
+
+/// The firewall [`DnsBlock::VmFirewallOff`] found off: Windows' Hyper-V
+/// firewall for one program that makes virtual machines or containers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VmFirewall {
+    /// WSL's: its `firewall` setting in `.wslconfig`.
+    Wsl,
+    /// Another program's that makes virtual machines or containers.
+    Other,
 }
 
 /// Split DNS. There is at most one tunnel, so at most one setting.
@@ -636,7 +661,14 @@ pub trait Dns: Send + Sync {
     ///
     /// The service asks before it changes anything, and again whenever it
     /// calls [`Dns::refresh_dns_block`], and refuses or ends full mode on
-    /// anything but [`DnsBlock::Possible`].
+    /// anything but [`DnsBlock::Possible`] and
+    /// [`DnsBlock::ForwardedNotBlocked`].
+    ///
+    /// The answer does not change with the block: on the same machine,
+    /// [`Dns::refresh_dns_block`] and the check every [`DNS_BLOCK_CHECK`]
+    /// read the same one as before full mode began. So
+    /// [`DnsBlock::ForwardedNotBlocked`] stays shown for as long as full mode
+    /// is on.
     ///
     /// # Errors
     ///

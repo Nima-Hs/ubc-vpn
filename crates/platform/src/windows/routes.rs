@@ -527,6 +527,16 @@ fn dad_state(state: NL_DAD_STATE) -> DadState {
     }
 }
 
+/// Every address of this machine, of both families, whatever its state.
+pub(super) fn host_addresses() -> Result<Vec<IpAddr>> {
+    let mut addresses = Vec::new();
+    for family in [AF_INET, AF_INET6] {
+        let rows = addresses_of(family)?;
+        addresses.extend(rows.iter().filter_map(|row| ip_of(&row.Address)));
+    }
+    Ok(addresses)
+}
+
 /// The network, length and interface of every route, of both families.
 pub(super) fn networks() -> Result<Vec<Route>> {
     let mut networks = Vec::new();

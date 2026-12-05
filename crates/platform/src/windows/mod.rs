@@ -53,8 +53,13 @@ mod filter_engine;
 mod filter_engine_tests;
 #[cfg(test)]
 mod full_tunnel_tests;
+mod hyperv_firewall;
+mod hyperv_rules;
+#[cfg(test)]
+mod hyperv_rules_tests;
 pub mod install;
 pub(crate) mod interrupt;
+mod management;
 mod pipe;
 pub mod program;
 mod routes;

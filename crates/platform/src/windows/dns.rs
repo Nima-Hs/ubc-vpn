@@ -43,7 +43,7 @@ use windows_sys::Win32::System::Registry::{
 
 use super::dns_block::{Block, System};
 use super::security::{Descriptor, os_error, sid_text, wide};
-use super::{dns_https, filter_engine, routes};
+use super::{dns_https, filter_engine, hyperv_firewall, hyperv_rules, routes};
 use crate::{Dns, DnsBlock, Error, PhysicalNetwork, Result, SplitDns, Verified};
 
 /// Where the DNS client reads local rules.
@@ -99,7 +99,7 @@ pub(super) const PER_RULE: usize = 50;
 const OVERRIDE_SERVERS: u32 = 0x8;
 
 /// An open registry key. Dropping it closes it.
-struct Key(HKEY);
+pub(super) struct Key(HKEY);
 
 impl Drop for Key {
     fn drop(&mut self) {
@@ -116,7 +116,7 @@ fn checked(code: u32) -> Result<()> {
     }
 }
 
-fn open(path: &str, access: u32) -> Result<Option<Key>> {
+pub(super) fn open(path: &str, access: u32) -> Result<Option<Key>> {
     let name = wide(path);
     let mut key = null_mut();
     // SAFETY: the name is NUL-terminated and the out pointer valid.
@@ -158,7 +158,7 @@ fn subkeys(key: &Key) -> Result<Vec<String>> {
 }
 
 /// A value's raw bytes, or `None` when it is missing.
-fn value(key: &Key, name: &str) -> Result<Option<(u32, Vec<u8>)>> {
+pub(super) fn value(key: &Key, name: &str) -> Result<Option<(u32, Vec<u8>)>> {
     let name = wide(name);
     let (mut kind, mut size) = (0, 0);
     // SAFETY: the key is open and the name NUL-terminated; a null buffer
@@ -200,7 +200,7 @@ fn units(bytes: &[u8]) -> Vec<u16> {
 }
 
 /// The strings of a REG_MULTI_SZ or REG_SZ value.
-fn strings(bytes: &[u8]) -> Vec<String> {
+pub(super) fn strings(bytes: &[u8]) -> Vec<String> {
     let units = units(bytes);
     let parts = units
         .split(|unit| *unit == 0)
@@ -481,6 +481,32 @@ impl WinDns {
         let block = Block::new(filter_engine::Windows);
         Self { block }
     }
+
+    /// The addresses forwarded DNS must not reach while the block for
+    /// `tunnel` is in effect.
+    fn forwarded_remote(&self, tunnel: &str) -> Result<Vec<String>> {
+        let interfaces = self.block.system().interfaces()?;
+        let tunnels = interfaces.iter().filter(|one| one.is_layer3_tunnel());
+        let mut free: Vec<u64> = tunnels.map(|one| one.luid).collect();
+        free.push(self.block.system().luid(tunnel)?);
+        let host = routes::host_addresses()?;
+        Ok(hyperv_rules::blocked(&routes::networks()?, &free, &host))
+    }
+
+    /// Writes the Hyper-V rules for `tunnel`, where Windows has them. When
+    /// `if_changed`, rules already in effect are left as they are.
+    fn forward(&self, tunnel: &str, if_changed: bool) -> Result<()> {
+        let Some(seen) = hyperv_firewall::read()? else {
+            return Ok(());
+        };
+        let remote = self.forwarded_remote(tunnel)?;
+        let wanted = hyperv_firewall::wanted(&seen, &remote);
+        let verdict = hyperv_rules::judge(&seen, &wanted);
+        if if_changed && verdict == hyperv_rules::Verdict::InEffect {
+            return Ok(());
+        }
+        hyperv_firewall::replace(&remote)
+    }
 }
 
 impl Dns for WinDns {
@@ -585,29 +611,54 @@ impl Dns for WinDns {
     }
 
     fn dns_block_possible(&self) -> Result<DnsBlock> {
+        // Forwarded packets: a VM creator's firewall that is off refuses,
+        // and a Windows without one is a gap the user is told of.
+        let seen = hyperv_firewall::read()?;
         let lists = others_servers()?;
         let known = known_servers()?;
         let interfaces = self.block.system().interfaces()?;
         let table = routes::networks()?;
-        Ok(dns_https::answer(&lists, &known, &interfaces, &table))
+        let https = dns_https::answer(&lists, &known, &interfaces, &table);
+        Ok(hyperv_rules::possible(seen.as_ref(), https))
     }
 
+    /// Blocks forwarded DNS too, where Windows can, after this machine's.
     fn block_dns(&self, tunnel: &str) -> Result<()> {
-        self.block.set(tunnel)
+        self.block.set(tunnel)?;
+        self.forward(tunnel, false)
     }
 
     fn refresh_dns_block(&self, tunnel: &str) -> Result<()> {
-        self.block.refresh(tunnel)
+        self.block.refresh(tunnel)?;
+        self.forward(tunnel, true)
     }
 
     /// Never refuses for a claim: the catch-all takes the names a network
-    /// announces, so there is nothing else to take back.
+    /// announces, so there is nothing else to take back. The Hyper-V rules
+    /// go first, whoever's run wrote them: they are stored.
     fn unblock_dns(&self) -> Result<()> {
+        hyperv_firewall::remove()?;
         self.block.clear()
     }
 
     fn dns_block_matches(&self, tunnel: &str) -> Verified {
-        self.block.matches(tunnel)
+        match self.block.matches(tunnel) {
+            Verified::Yes => {}
+            other => return other,
+        }
+        let forwarded = || -> Result<bool> {
+            let Some(seen) = hyperv_firewall::read()? else {
+                return Ok(true);
+            };
+            let remote = self.forwarded_remote(tunnel)?;
+            let wanted = hyperv_firewall::wanted(&seen, &remote);
+            Ok(hyperv_rules::judge(&seen, &wanted) == hyperv_rules::Verdict::InEffect)
+        };
+        match forwarded() {
+            Ok(true) => Verified::Yes,
+            Ok(false) | Err(Error::NotFound) => Verified::No,
+            Err(_) => Verified::Unknown,
+        }
     }
 
     /// Changes nothing: the catch-all takes the names a network announces.
@@ -619,7 +670,6 @@ impl Dns for WinDns {
     }
 }
 
-/// The resolvers Windows knows to answer over HTTPS.
 /// The server lists of somebody else's local name-resolution rules.
 pub(super) fn others_servers() -> Result<Vec<String>> {
     let mut lists = Vec::new();
@@ -633,6 +683,7 @@ pub(super) fn others_servers() -> Result<Vec<String>> {
     Ok(lists)
 }
 
+/// The resolvers Windows knows to answer over HTTPS.
 pub(super) fn known_servers() -> Result<Vec<IpAddr>> {
     let key = open(dns_https::KNOWN, KEY_READ)?;
     let names = key.map(|key| subkeys(&key)).transpose()?;

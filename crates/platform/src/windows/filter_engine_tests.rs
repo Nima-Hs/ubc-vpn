@@ -278,8 +278,13 @@ fn what_is_blocked_is_read_back_and_goes_with_the_session() {
     // Another session, such as another program's, is told who is there.
     let other = WinDns::new();
     assert_eq!(other.block_dns(TUNNEL), Err(Error::AlreadyExists));
+    // Unblocking leaves the filters of the session that holds them. The
+    // Hyper-V rules are stored, not a session's, so it takes them, and a
+    // refresh puts them back.
     assert_eq!(other.unblock_dns(), Ok(()));
     assert_eq!(other.dns_block_matches(TUNNEL), Verified::No);
+    assert!(anything_ours(), "unblocked by another");
+    assert_eq!(dns.refresh_dns_block(TUNNEL), Ok(()));
     assert_eq!(dns.dns_block_matches(TUNNEL), Verified::Yes);
 
     drop(dns);
@@ -346,6 +351,96 @@ fn the_known_https_servers_are_where_we_look() {
     assert!(known.contains(&"1.1.1.1".parse().unwrap()));
     assert!(WinDns::new().dns_block_possible().is_ok());
     ran("dns block known servers");
+}
+
+/// Security rule: the Hyper-V rules for forwarded DNS are written, read back
+/// as in effect, mended when changed, and removed. No VM runs here, so what
+/// they block is checked by hand (see `docs/architecture.md`).
+#[test]
+fn the_hyperv_rules_are_written_read_back_and_removed() {
+    use super::hyperv_firewall;
+    use super::hyperv_rules::{NAMESPACE, RULE_CLASS, is_ours, plan, rule_name};
+    use super::management::Management;
+    if !on_runner() {
+        return println!("not on a GitHub-hosted runner");
+    }
+    let _turn = turn();
+    let Some(wintun) = wintun() else { return };
+    let _adapters = adapters(&wintun);
+    let seen = hyperv_firewall::read().unwrap();
+    println!("Hyper-V firewall: {seen:?}");
+    let Some(seen) = seen else {
+        panic!("this runner has no Hyper-V firewall");
+    };
+    assert!(!seen.rules.iter().any(|one| is_ours(&one.name)), "before");
+    let ours = || {
+        let seen = hyperv_firewall::read().unwrap().unwrap();
+        seen.rules
+            .into_iter()
+            .filter(|one| is_ours(&one.name))
+            .count()
+    };
+
+    let dns = WinDns::new();
+    assert_eq!(dns.block_dns(TUNNEL), Ok(()));
+    assert_eq!(dns.dns_block_matches(TUNNEL), Verified::Yes);
+    // HIDDEN is a tunnel to Windows, so the card's networks are what is
+    // blocked; the runner has at least one.
+    assert_eq!(ours(), 2, "blocked");
+    assert_eq!(hyperv_firewall::remove(), Ok(()));
+    assert_eq!(dns.dns_block_matches(TUNNEL), Verified::No);
+    assert_eq!(dns.refresh_dns_block(TUNNEL), Ok(()));
+    assert_eq!(dns.dns_block_matches(TUNNEL), Verified::Yes);
+    // Replacing writes the other generation before the first goes.
+    assert_eq!(dns.block_dns(TUNNEL), Ok(()));
+    assert_eq!(dns.dns_block_matches(TUNNEL), Verified::Yes);
+    assert_eq!(ours(), 2, "replaced");
+    // A run that died between writing one generation and removing the
+    // other leaves both; the next replace still succeeds.
+    let mut management = Management::open().unwrap();
+    let other: Vec<String> = vec!["192.0.2.0/24".into()];
+    for one in plan('a', &other).into_iter().chain(plan('b', &other)) {
+        match management.create(NAMESPACE, RULE_CLASS, &hyperv_firewall::fields(&one)) {
+            Ok(()) | Err(Error::AlreadyExists) => {}
+            Err(error) => panic!("leftover {}: {error:?}", one.name),
+        }
+    }
+    assert_eq!(ours(), 4, "leftovers");
+    assert_eq!(dns.block_dns(TUNNEL), Ok(()));
+    assert_eq!(dns.dns_block_matches(TUNNEL), Verified::Yes);
+    assert_eq!(ours(), 2, "after leftovers");
+    // Other programs' rules stay: one named apart, and one with our start
+    // after its first character.
+    let foreign = [
+        "{0A1B2C3D-0000-4000-8000-00000000BEEF}-dns".to_string(),
+        format!("x{}", rule_name('a', "TCP")),
+    ];
+    for name in &foreign {
+        let mut rule = plan('a', &other).remove(0);
+        rule.name = name.clone();
+        let created = management.create(NAMESPACE, RULE_CLASS, &hyperv_firewall::fields(&rule));
+        assert_eq!(created, Ok(()), "{name}");
+    }
+    let names = || {
+        let seen = hyperv_firewall::read().unwrap().unwrap();
+        seen.rules
+            .into_iter()
+            .map(|one| one.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(dns.unblock_dns(), Ok(()));
+    assert_eq!(ours(), 0, "unblocked");
+    assert_eq!(hyperv_firewall::remove(), Ok(()));
+    let left = names();
+    let is_foreign = |name: &str| foreign.iter().any(|one| one == name);
+    management
+        .delete(NAMESPACE, RULE_CLASS, "InstanceID", &is_foreign)
+        .unwrap();
+    for name in &foreign {
+        assert!(left.contains(name), "{name} removed: {left:?}");
+    }
+    assert!(!names().iter().any(|name| is_foreign(name)), "cleaned up");
+    ran("dns block hyperv");
 }
 
 /// Whether anything is under our identifiers.
