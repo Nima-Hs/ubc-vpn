@@ -494,25 +494,36 @@ ran "job on disk not loaded"
 
 # The scripts as a real run has them, from section 9.
 postinstall_again="$inner/postinstall"
-nothing_done() { # <what it is about>: the script and the removal both refuse
-    local about=$1 pid listing lines
+# Whether the first line of $1 starts with $2: the script's own refusal, said
+# before anything else, so not one from the service, which would come later.
+refused_first() {
+    local first
+    first=$(head -n 1 "$1")
+    case $first in
+        "$2"*) return 0 ;;
+    esac
+    cat "$1"
+    return 1
+}
+# <what it is about> <the folder the refusal must name>: the script and the
+# removal both refuse, each with its own words, before anything runs.
+nothing_done() {
+    local about=$1 folder=$2 pid listing lines
     pid=$(job_setting pid)
     listing=$(sudo ls -lnT "$HELPERS_REAL" 2>&1 || true)
     lines=$(sudo cat "$DATA/service.log" | wc -l)
     if sudo /usr/bin/env -i "$postinstall_again" "$pkg" /Applications / 2> "$work/refused.txt"; then
         fail "$about: the install went ahead"
     fi
-    grep -qF "only root must be able to change" "$work/refused.txt" || {
-        cat "$work/refused.txt"
-        fail "$about: refused for another reason"
-    }
+    refused_first "$work/refused.txt" \
+        "error: ubc-vpn postinstall: only root must be able to change $folder, so nothing was installed." ||
+        fail "$about: postinstall did not refuse $folder itself"
     if sudo /usr/bin/env -i "$UNINSTALL" 2> "$work/refused.txt"; then
         fail "$about: the removal went ahead"
     fi
-    grep -qF "error: only root must be able to change" "$work/refused.txt" || {
-        cat "$work/refused.txt"
-        fail "$about: the removal refused for another reason"
-    }
+    refused_first "$work/refused.txt" \
+        "error: only root must be able to change $folder, so nothing was removed." ||
+        fail "$about: uninstall.sh did not refuse $folder itself"
     [ "$(job_setting pid)" = "$pid" ] || fail "$about: the service was touched"
     [ "$(sudo cat "$DATA/service.log" | wc -l)" = "$lines" ] ||
         fail "$about: the service logged something"
@@ -524,26 +535,26 @@ HELPERS_REAL=$HELPERS
 UNINSTALL=$FOLDER/uninstall.sh
 
 sudo chmod g+w "$HELPERS"
-nothing_done "$HELPERS open to its group"
+nothing_done "$HELPERS open to its group" "$HELPERS"
 sudo chmod g-w "$HELPERS"
 
 sudo chown 501 "$HELPERS"
-nothing_done "$HELPERS the user's"
+nothing_done "$HELPERS the user's" "$HELPERS"
 sudo chown 0 "$HELPERS"
 
 sudo chmod +a "everyone allow delete_child" "$HELPERS"
-nothing_done "an access list on $HELPERS"
+nothing_done "an access list on $HELPERS" "$HELPERS"
 sudo chmod -N "$HELPERS"
 
 sudo chmod g+w /Library
-nothing_done "/Library open to its group"
+nothing_done "/Library open to its group" /Library
 sudo chmod g-w /Library
 
 # A link in its place, to the real folder.
 sudo mv "$HELPERS" "$HELPERS.aside"
 sudo ln -s "$HELPERS.aside" "$HELPERS"
 HELPERS_REAL=$HELPERS.aside
-nothing_done "$HELPERS a link"
+nothing_done "$HELPERS a link" "$HELPERS"
 sudo rm -f "$HELPERS"
 sudo mv "$HELPERS.aside" "$HELPERS"
 HELPERS_REAL=$HELPERS
