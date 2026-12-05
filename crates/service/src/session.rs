@@ -1036,7 +1036,7 @@ impl Machine {
     /// Starts watching `physical` for the connection being set up, under a
     /// subscription number no other attempt has. Events reach the worker as
     /// commands; the subscription ends at the first event after teardown, or
-    /// with the service. A system that cannot report changes is no reason to
+    /// with the service. A watcher that ends on its own counts as a change. A system that cannot report changes is no reason to
     /// refuse, except in full mode (`full`), which must see IPv6 changes;
     /// any other failure is.
     pub(crate) fn watch_network(
@@ -1068,11 +1068,18 @@ impl Machine {
         };
         let (current, commands) = (self.watching.clone(), self.commands.clone());
         let forward = move || {
+            let still_current = || current.load(Ordering::SeqCst) == number;
             while let Ok(event) = events.recv() {
-                let stale = current.load(Ordering::SeqCst) != number;
-                if stale || commands.send(Command::Network(number, event)).is_err() {
-                    break;
+                if !still_current() || commands.send(Command::Network(number, event)).is_err() {
+                    return;
                 }
+            }
+            // Security rule: a watcher that ends while still wanted, as one
+            // that panicked does, no longer sees the network, so the
+            // connection fails closed as for a change.
+            if still_current() {
+                let changed = NetworkEvent::PhysicalChanged;
+                let _ = commands.send(Command::Network(number, changed));
             }
         };
         let started = thread::Builder::new().spawn(forward);
