@@ -136,13 +136,33 @@ if ! /usr/bin/env -i "$FOLDER/ubc-vpn-service" install --policy "$here/policy.js
         fi
     else
         # Nothing to go back to: no job may be left starting a missing program.
-        # So the folder goes only once the job has, and if the job could not
-        # be removed the folder stays for it, and the script says what to run.
+        # So the folder goes only once the job has. If the service cannot
+        # remove its job, launchd's own command does, and the job's file goes
+        # with it. If even that leaves the job, the folder stays for it, and
+        # the script says what to run.
         if ! /usr/bin/env -i "$FOLDER/ubc-vpn-service" uninstall --keep-data; then
-            rm -f "$KEPT"
-            echo "error: ubc-vpn postinstall: the failed install could not be removed." \
-                "Remove it with: sudo \"$FOLDER/uninstall.sh\"" >&2
-            exit 1
+            echo "warning: ubc-vpn postinstall: the service could not remove its job;" \
+                "removing it with launchctl" >&2
+            /bin/launchctl bootout "system/$LABEL" > /dev/null 2>&1 || true
+            rm -f "$JOB" || true
+            # bootout returns before launchd has always let the job go.
+            known=1
+            for _ in $(seq 50); do
+                if ! /bin/launchctl print "system/$LABEL" > /dev/null 2>&1; then
+                    known=
+                    break
+                fi
+                sleep 0.2
+            done
+            # The hint works even when bootout failed after the job's file
+            # went: uninstall.sh runs `ubc-vpn-service uninstall`, which
+            # boots the job out by its label, not by its file.
+            if [ -n "$known" ] || [ -e "$JOB" ] || [ -L "$JOB" ]; then
+                rm -f "$KEPT"
+                echo "error: ubc-vpn postinstall: the failed install could not be removed." \
+                    "Remove it with: sudo \"$FOLDER/uninstall.sh\"" >&2
+                exit 1
+            fi
         fi
         rm -rf "$FOLDER"
     fi
