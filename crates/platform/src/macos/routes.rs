@@ -102,6 +102,7 @@ use std::sync::Mutex;
 use libc::c_int;
 use ubc_vpn_core::routes::Ipv4Net;
 
+use super::dns;
 use super::route_socket::{self, Change, Interface, Route, Route6};
 use crate::journal::{Boot, Journal, Prefix, Row, Store};
 use crate::network::{Zoned, known_servers};
@@ -517,8 +518,9 @@ pub(super) fn unzoned(addr: Ipv6Addr) -> Ipv6Addr {
     Ipv6Addr::from(segments)
 }
 
-/// [`Routes::dns_servers`] from the files at `paths`, on this machine.
-pub(super) fn servers_listed_in(paths: &[&str]) -> Option<Vec<Ipv4Addr>> {
+/// [`Routes::dns_servers`] from those the resolver configuration shows, on
+/// this machine.
+pub(super) fn servers_shown(shown: Result<Vec<String>>) -> Option<Vec<Ipv4Addr>> {
     let interfaces = route_socket::interfaces().ok()?;
     let index = |name: &str| {
         let found = interfaces.iter().find(|i| i.name == name)?;
@@ -531,8 +533,9 @@ pub(super) fn servers_listed_in(paths: &[&str]) -> Option<Vec<Ipv4Addr>> {
         let v6 = interface.v6_addresses().into_iter().map(unzoned);
         own.extend(v6.map(|addr| (IpAddr::V6(addr), zone)));
     }
-    let listed = resolv_conf::servers(paths, &index);
-    known_servers(listed, Ok(Vec::new()), Ok(own))
+    let read = |text: &String| resolv_conf::server(text, &index);
+    let servers: Option<Vec<Zoned>> = shown.ok()?.iter().map(read).collect();
+    known_servers(Ok(servers?), Ok(Vec::new()), Ok(own))
 }
 
 impl Routes for MacRoutes {
@@ -571,7 +574,7 @@ impl Routes for MacRoutes {
     }
 
     fn dns_servers(&self) -> Option<Vec<Ipv4Addr>> {
-        servers_listed_in(&["/etc/resolv.conf"])
+        servers_shown(dns::machine_servers())
     }
 
     fn configure_tunnel(&self, tunnel: &str, address: Ipv4Addr, mtu: u16) -> Result<()> {
