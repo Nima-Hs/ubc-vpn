@@ -1339,6 +1339,25 @@ fn an_assignment_that_cannot_be_used_fails_the_connect() {
     }
 }
 
+// Security rule: a network watcher that ends on its own, as one that
+// panicked does, no longer sees the network, so the connection is closed as
+// for a change, on every system.
+#[test]
+fn a_watcher_that_dies_closes_the_connection() {
+    let rig = rig();
+    let mut alice = rig.owner();
+    connected(&mut alice);
+    rig.os.watcher_dies(0);
+    soon("the connection is closed", || {
+        failed_with(&alice.state(), ErrorCode::EngineFailed)
+    });
+    let ConnState::Failed { message, .. } = alice.state() else {
+        unreachable!()
+    };
+    assert!(message.contains("network changed"), "{message}");
+    assert!(rig.is_clean());
+}
+
 /// Waits until `happened`, or fails the test after a while.
 fn soon(what: &str, happened: impl Fn() -> bool) {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);

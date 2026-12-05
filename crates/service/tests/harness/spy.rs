@@ -230,6 +230,12 @@ impl Faulty {
             .is_some_and(|sender| sender.send(event).is_ok())
     }
 
+    /// Drops subscription `n`'s sender while the subscription is still
+    /// wanted, as a watcher whose thread panicked does.
+    pub fn watcher_dies(&self, n: usize) {
+        self.subscriptions.lock().unwrap()[n] = None;
+    }
+
     /// Makes the next call of `op` wait, once, until [`Faulty::release`].
     pub fn hold_at(&self, op: Op) {
         *self.holding.0.lock().unwrap() = Hold {
