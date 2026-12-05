@@ -341,6 +341,22 @@ pub(super) fn watch(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs on this thread once, between starting to listen and the first
+    /// look, where a change must not be missed.
+    pub(super) static AFTER_LISTENING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn after_listening() {
+    let hook = AFTER_LISTENING.with(|hook| hook.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 /// macOS network events.
 pub(super) struct MacEvents;
 
@@ -350,6 +366,8 @@ impl NetworkEvents for MacEvents {
         // Listening first: a change after the first look then waits in the
         // socket.
         let mut listener = Listener::open(stopped)?;
+        #[cfg(test)]
+        after_listening();
         let watched = watching.interface.clone();
         let look = move || look(&watched);
         let last = look()?;

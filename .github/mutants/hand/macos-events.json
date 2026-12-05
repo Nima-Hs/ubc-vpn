@@ -1,0 +1,17 @@
+{
+  "mutants" : [
+    {
+      "expect" : "failed: a change while starting was missed",
+      "file" : "crates/platform/src/macos/events.rs",
+      "find" : "        let mut listener = Listener::open(stopped)?;\n        #[cfg(test)]\n        after_listening();\n        let watched = watching.interface.clone();\n        let look = move || look(&watched);\n        let last = look()?;\n",
+      "id" : "events-look-before-listening",
+      "replace" : "        let watched = watching.interface.clone();\n        let look = move || look(&watched);\n        let last = look()?;\n        #[cfg(test)]\n        after_listening();\n        let mut listener = Listener::open(stopped)?;\n",
+      "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::events_tests::a_change_while_starting_is_reported --nocapture"
+    }
+  ],
+  "os" : [
+    "macos"
+  ],
+  "setup" : "rustup toolchain install && cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable'",
+  "timeout" : 900
+}

@@ -15,8 +15,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::events::{
-    self, Listener, MacEvents, Physical, SETTLE, Source, State, Wake, differs_from_capture, state,
-    watch,
+    self, AFTER_LISTENING, Listener, MacEvents, Physical, SETTLE, Source, State, Wake,
+    differs_from_capture, state, watch,
 };
 use super::full_tunnel_tests::another;
 use super::route_socket::{self, Interface, Route, Route6, V4Address};
@@ -444,6 +444,29 @@ fn a_change_since_capture_is_reported() {
             let events = MacEvents.subscribe(&physical).expect("subscribe");
             let first = events.events().recv_timeout(Duration::from_secs(5)).ok();
             assert_eq!(first, Some(PHYSICAL), "the change was missed");
+        },
+    );
+}
+
+// Security rule: listening starts before the first look, so a change between
+// the two is reported, as is any later one.
+#[test]
+fn a_change_while_starting_is_reported() {
+    as_root(
+        "a_change_while_starting_is_reported",
+        "events while starting",
+        || {
+            let (wire, physical) = network(ip("198.18.0.46"));
+            let name = wire.name.clone();
+            AFTER_LISTENING.with(|hook| {
+                let change = move || Outsider.add_address(&name, ip("198.18.0.47"));
+                *hook.borrow_mut() = Some(Box::new(change));
+            });
+            let events = MacEvents.subscribe(&physical).expect("subscribe");
+            let ran = AFTER_LISTENING.with(|hook| hook.borrow().is_none());
+            let first = events.events().recv_timeout(Duration::from_secs(5)).ok();
+            assert!(ran, "the hook did not run");
+            assert_eq!(first, Some(PHYSICAL), "a change while starting was missed");
         },
     );
 }
