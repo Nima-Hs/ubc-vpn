@@ -38,8 +38,11 @@ on:
     # wrong shows here the same day.
   workflow_dispatch:
 
+# `actions: read` is for finding the native library's run and downloading
+# its artifact, and for passing the stage between jobs.
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: installer-macos-${{ github.ref }}
@@ -73,49 +76,67 @@ jobs:
       # The check of the libraries against native/macos/libraries.txt, the
       # one list of them, which stage.sh makes.
       - run: node packaging/macos/tests/libraries.mjs
+      # stage.sh checks every library and source archive against the
+      # artifact's manifest; this shows the check refuses changed, extra
+      # and missing files.
+      - run: bash packaging/macos/tests/check-native.sh
 
-  package:
+  # The Native library (macOS) run to take the libraries from: built from
+  # this checkout's native/macos, by this pull request's own run if it
+  # changes that folder, by a run on main otherwise (.github/native/
+  # find-run.mjs), as the Windows installer does. It may have to wait for
+  # that run to finish, so it waits here, on a Linux machine.
+  native:
     needs: changes
     if: needs.changes.outputs.macos == 'true'
-    name: Build the package
-    # The image native-macos.yml builds the library on.
-    runs-on: macos-15
-    # Room for a build of every library from source with nothing cached.
+    runs-on: ubuntu-latest
     timeout-minutes: 75
+    outputs:
+      run: ${{ steps.find.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The base too: on a pull request, the merge commit's first parent.
+          fetch-depth: 2
+      - name: Find the native library run
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(node .github/native/find-run.mjs find macos)
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+
+  package:
+    needs: native
+    name: Build the package
+    # The image native-macos.yml builds the library on.
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
       - name: Check that the three builds apply the same patch
         run: bash native/check-patches.sh
 
-      # The same build as the Native library (macOS) workflow's, from the
-      # sources pinned in native/macos/versions.env, with no build restored
-      # from a cache. Built here, so the source the package points to is from
-      # the same run as the libraries in it.
-      #
-      # The pinned source archives are restored, as main last fetched them,
-      # so a build does not need their hosts to be up. build.sh checks each
-      # one against its SHA-256 in versions.env, restored or downloaded, so
-      # nothing restored can change what is built.
-      - name: Restore the pinned source archives
-        id: sources
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/native-build/sources
-          key: native-sources-macos-${{ hashFiles('native/macos/versions.env') }}
-      - name: Build libopenconnect
-        run: bash native/macos/build.sh "$RUNNER_TEMP/native-build"
-      - name: Keep the pinned source archives, on main only
-        if: github.ref == 'refs/heads/main' && steps.sources.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/native-build/sources
-          key: ${{ steps.sources.outputs.cache-primary-key }}
-      - name: Bundle and check libopenconnect
+      # The run the native job chose. find-run.mjs checks it again and that
+      # the library was built from this checkout's native/macos; stage.sh
+      # then checks each library and source archive against the SHA-256 in
+      # the artifact's manifest, and its recipe against native/macos as git
+      # has it in this checkout (check-native.mjs).
+      - name: Fetch the native library
+        working-directory: ${{ runner.temp }}
         env:
-          SOURCE_COMMIT: ${{ github.sha }}
-        run: bash native/macos/bundle.sh "$RUNNER_TEMP/native-build" "$RUNNER_TEMP/native"
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN: ${{ needs.native.outputs.run }}
+        run: |
+          node "$GITHUB_WORKSPACE/.github/native/find-run.mjs" fetch macos "$NATIVE_RUN" native
+          echo "NATIVE_RUN=$NATIVE_RUN" >>"$GITHUB_ENV"
+          mkdir recipe
+          git -C "$GITHUB_WORKSPACE" archive HEAD native/macos | tar -x -C recipe
+          echo "NATIVE_RECIPE=$RUNNER_TEMP/recipe/native/macos" >>"$GITHUB_ENV"
 
       # A stalled download would otherwise hold the job until its own limit.
       - name: Install the pinned Rust toolchain
@@ -133,11 +154,12 @@ jobs:
 
       - name: Stage the programs and the libraries
         env:
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ needs.native.outputs.run }}
         run: |
           version=$(node -p "require('./app/package.json').version")
           packaging/macos/stage.sh "$RUNNER_TEMP/native" \
-            "run $GITHUB_RUN_ID of the Installer (macOS) workflow, from commit $GITHUB_SHA: $RUN_URL" \
+            "run $NATIVE_RUN of the Native library (macOS) workflow: $RUN_URL" \
+            "$NATIVE_RECIPE" \
             "$RUNNER_TEMP/sources/ubc-vpn-$version-macos-arm64-sources.tar.gz"
 
       # electron-builder runs pkgbuild and productbuild by name, with the PATH

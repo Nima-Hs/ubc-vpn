@@ -158,11 +158,12 @@ EOF
 
 # One call per shipped component: copies its source archive and licence
 # texts (the LGPL asks us to ship the source we built from) and adds it to
-# the manifest.
+# the manifest, with the SHA-256 of the archive and of each library, which
+# packaging/macos/check-native.mjs checks before the package is staged.
 components=""
 listed=0
 component() { # <name> <version> <licence> <url> "<licence files>" <library>...
-    local name=$1 version=$2 licence=$3 archive=${4##*/} files=$5 file lib libs="" sha256
+    local name=$1 version=$2 licence=$3 archive=${4##*/} files=$5 file lib libs="" sha256 checksums=""
     local patch patches=""
     shift 5
     cp "$sources/$archive" "$out/sources/"
@@ -189,6 +190,7 @@ component() { # <name> <version> <licence> <url> "<licence files>" <library>...
             exit 1
         fi
         libs="$libs${libs:+, }\"lib/$lib\""
+        checksums="$checksums${checksums:+, }{\"name\": \"lib/$lib\", \"sha256\": \"$(shasum -a 256 "$out/lib/$lib" | cut -d' ' -f1)\"}"
         listed=$((listed + 1))
     done
 
@@ -199,6 +201,7 @@ component() { # <name> <version> <licence> <url> "<licence files>" <library>...
       \"licence\": \"$licence\",
       \"min_macos\": \"$MACOS_MIN\",
       \"libraries\": [$libs],
+      \"files\": [$checksums],
       \"source\": \"sources/$archive\",
       \"source_sha256\": \"$sha256\",
       \"patches\": [$patches]
