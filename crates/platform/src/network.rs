@@ -309,6 +309,10 @@ pub trait Routes: Send + Sync {
     ///   never sets `disable_ipv6`, which would leave no IPv6 to route.
     /// - **Windows** turns off the adapter's router discovery and stateful
     ///   address configuration, and removes any IPv6 address it has.
+    /// - **macOS** makes none of its own accord, and any the device has are
+    ///   removed. It takes no IPv6 route on a device with no IPv6 address, so
+    ///   [`Routes::add_full_tunnel`] gives the tunnel one that nothing is
+    ///   sent from while it adds the IPv6 halves.
     ///
     /// On **Linux** an address inside one of the networks the machine is
     /// directly on (see [`PhysicalNetwork::on_link`], read again at the
@@ -621,9 +625,8 @@ pub trait Dns: Send + Sync {
     ///   that every name not routed more specifically goes to the tunnel's
     ///   link.
     /// - **macOS**: a second supplemental resolver entry, set and held like
-    ///   the split DNS one, whose match domains match every name. Exactly
-    ///   which entry does that is confirmed when full mode is written for
-    ///   macOS.
+    ///   the split DNS one, whose one match domain is the empty name, which
+    ///   every name is under.
     ///
     /// mDNS, LLMNR and NetBIOS names are not DNS and are not affected.
     ///
