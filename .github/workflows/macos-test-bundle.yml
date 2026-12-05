@@ -158,7 +158,8 @@ jobs:
           }
           dylibs=()
           for lib in "$out"/*.dylib; do dylibs+=("${lib##*/}"); done
-          [ "${#dylibs[@]}" -eq 5 ]
+          # openconnect, GnuTLS, libtasn1, Nettle, hogweed and GMP.
+          [ "${#dylibs[@]}" -eq 6 ]
           for file in ubc-vpn-service ubc-vpn "${dylibs[@]}"; do
             path="$out/$file"
             echo "$file:"
