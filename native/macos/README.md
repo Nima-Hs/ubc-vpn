@@ -67,7 +67,7 @@ That run may not have compiled the libraries either. Its `actions/cache` step ca
 
 - **Only main's entries reach main.** GitHub lets a run restore only entries saved on its own ref or on the default branch. A pull request's run can save an entry, but only that pull request can restore it. So a run on main, the only kind a package takes unless the pull request changes `native/macos`, restores only what an earlier run on main saved.
 - **The key covers every input of the build.** It is made from the runner image and its version, `versions.env` (every pinned version and checksum, Xcode's included), `build.sh` and the patches. A change to any of them misses the cache, and the run compiles again.
-- **Restored libraries are checked like compiled ones.** `bundle.sh` checks them as it checks any it compiled, and only then writes their SHA-256 to the manifest. `packaging/macos/check-native.mjs` checks every file of the artifact against those SHA-256s before the package is staged.
+- **Restored libraries are checked like compiled ones.** `bundle.sh` checks them as it checks any it compiled, and only then writes their SHA-256 to the manifest. `packaging/macos/check-native.mjs` checks every file of the artifact against those SHA-256s before the package is staged. The SHA-256s are written by the same run that restored the cache, so they prove only that the artifact is what that run produced, not that the cache was clean. That rests on the first two reasons.
 
 ## For the service that loads these
 

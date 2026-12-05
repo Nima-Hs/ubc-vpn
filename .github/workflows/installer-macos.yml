@@ -29,6 +29,13 @@ on:
       - .github/workflows/installer-macos.yml
       - .github/ran/check.sh
       - .github/ran/installer-macos/**
+      # The hand mutants of postinstall test this run's package, so a
+      # change to them or to the tools that run them builds it too.
+      - .github/mutants/hand/macos-postinstall.json
+      - .github/mutants/hand.sh
+      - .github/mutants/hand.pl
+      - .github/mutants/hand-*.sh
+      - .github/workflows/hand-mutants.yml
       # Last, so it wins: a change to Markdown files alone starts nothing.
       - "!**/*.md"
   push:
