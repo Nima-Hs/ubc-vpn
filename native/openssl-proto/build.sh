@@ -77,13 +77,18 @@ tar -xzf "$work/sources/${OPENSSL_URL##*/}" -C "$work/src"
     make install_sw
 )
 conf=$prefix/include/openssl/configuration.h
-for feature in AUTOLOAD_CONFIG MODULE ENGINE DSO SSLKEYLOG LEGACY; do
+# no-module and no-legacy leave no macro; they show as no modules installed.
+for feature in AUTOLOAD_CONFIG ENGINE DYNAMIC_ENGINE DSO SSLKEYLOG; do
     grep -qE "^# *define OPENSSL_NO_$feature\b" "$conf" || {
         echo "error: OpenSSL was built with $feature" >&2
         exit 1
     }
 done
-echo "OpenSSL $OPENSSL_VERSION: no autoload-config, module, engine, dso, sslkeylog or legacy"
+if find "$prefix" -path "*ossl-modules*" -type f | grep .; then
+    echo "error: OpenSSL installed loadable modules" >&2
+    exit 1
+fi
+echo "OpenSSL $OPENSSL_VERSION: no autoload-config, engine, dso, sslkeylog or loadable modules"
 
 # --- openconnect -----------------------------------------------------------------
 
