@@ -10,3 +10,4 @@ libgnutls.30.dylib      gnutls       TLS and DTLS for the engine.
 libnettle.9.dylib       nettle       Ciphers and hashes for GnuTLS.
 libhogweed.7.dylib      nettle       Public-key cryptography for GnuTLS, part of Nettle.
 libgmp.10.dylib         gmp          Big-number arithmetic for libhogweed.
+libtasn1.6.dylib        libtasn1     ASN.1 parsing for GnuTLS.
