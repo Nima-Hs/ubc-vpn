@@ -84,7 +84,9 @@ jobs:
     needs: plan
     if: needs.plan.outputs.count != '0'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # Up to two hours waiting for another workflow's run, while it is queued
+    # or running (hand-artifacts.sh), then the shard's own tests.
+    timeout-minutes: 240
     # `actions: read` is for downloading another workflow's artifacts.
     permissions:
       contents: read
