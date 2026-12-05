@@ -8,6 +8,7 @@ on:
       - native/check-patches.sh
       - rust-toolchain.toml
       - .github/workflows/native-windows.yml
+      - .github/native/**
   push:
     branches: [main]
     paths:
@@ -16,6 +17,7 @@ on:
       - native/check-patches.sh
       - rust-toolchain.toml
       - .github/workflows/native-windows.yml
+      - .github/native/**
   workflow_dispatch:
 
 permissions:
@@ -42,6 +44,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The base too: on a pull request, the merge commit's first parent.
+          fetch-depth: 2
 
       - name: Check that the three builds apply the same patch
         run: bash native/check-patches.sh

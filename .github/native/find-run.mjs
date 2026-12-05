@@ -8,17 +8,23 @@
 //   node .github/native/find-run.mjs find <os>
 //     Prints the ID of the run to take, waiting up to 70 minutes for it.
 //   node .github/native/find-run.mjs fetch <os> <run-id> <folder>
-//     Checks that run again, downloads its artifact into <folder>, which
-//     must not exist, and checks the commit its manifest names.
+//     Checks that run again, and only then downloads its artifact into
+//     <folder>, which must not exist, and checks the commit its manifest
+//     names. A folder that fails that check is deleted.
 //
 // <os> is windows, macos or linux. It runs in GitHub Actions: it reads the
 // event from GITHUB_EVENT_NAME and GITHUB_EVENT_PATH, the repository from
 // GITHUB_REPOSITORY, and asks GitHub with gh, which needs GH_TOKEN and, for
-// the runs and artifacts, `actions: read`. The checkout is GITHUB_WORKSPACE.
+// the runs and artifacts, `actions: read`. The checkout is GITHUB_WORKSPACE;
+// on a pull request it needs `fetch-depth: 2`, for the base, which is the
+// first parent of GitHub's merge commit. Its tests (test.mjs) set
+// FIND_RUN_GH_STUB to a script that stands in for gh, and
+// FIND_RUN_MINUTE_MS to make its minutes shorter.
 //
 // Which run counts:
 // - On a pull request that changes native/<os>, that pull request's own
-//   run, at its head commit. Nothing on main was built from its recipe.
+//   run, at its head commit, built from the same merge commit as this
+//   checkout. Nothing on main was built from its recipe.
 // - Everywhere else, a run started by a push to main. A pull request from
 //   a fork whose branch is called main has "main" as its branch too, but not
 //   the push event. The newest one built from a native/<os> that is the
@@ -33,7 +39,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const OSES = {
@@ -57,7 +63,7 @@ export const OSES = {
   },
 };
 
-const SHA = /^[0-9a-f]{40}$/;
+export const SHA = /^[0-9a-f]{40}$/;
 const RUN_FIELDS = 'databaseId,event,headBranch,headSha,status,conclusion,workflowName';
 
 const finished = (run) => run.status === 'completed';
@@ -65,12 +71,30 @@ const succeeded = (run) => finished(run) && run.conclusion === 'success';
 export const fromMain = (run) => run.event === 'push' && run.headBranch === 'main';
 export const ownRun = (run, context) => run.event === 'pull_request' && run.headSha === context.prHead;
 
-// Whether this is a pull request that changes native/<os>: whether the
-// tree of the checkout, GitHub's merge of the pull request into its base,
-// differs from the base's.
-export function changes(context, look) {
-  if (context.event !== 'pull_request') return false;
-  return look.treeOf(context.baseSha) !== context.headTree;
+// A run ID as the workflows pass it: digits only.
+export const validRunId = (id) => typeof id === 'string' && /^[0-9]+$/.test(id);
+
+// native/<os>'s tree in GitHub's listing of native/ at a commit, or null.
+export function treeIn(entries, os) {
+  if (!Array.isArray(entries)) return null;
+  return entries.find((e) => e.name === os && e.type === 'dir')?.sha ?? null;
+}
+
+// Whether GitHub's comparison of a commit with main says the commit is part
+// of main. "behind" and "diverged" mean it is not.
+export const isOnMain = (status) => status === 'ahead' || status === 'identical';
+
+// Whether this is a pull request that changes native/<os>: whether the tree
+// of the checkout, GitHub's merge of the pull request into its base,
+// differs from the base's, the merge commit's first parent.
+export function changes(context) {
+  return context.event === 'pull_request' && context.baseTree !== context.headTree;
+}
+
+// Whether find stops waiting: after ten minutes with no run listed to wait
+// for, as the workflows of one push start together, or after seventy.
+export function giveUp(choice, minutes) {
+  return (!choice.run && minutes > 10) || minutes > 70;
 }
 
 // What to do with the runs gh lists: { use: run }, { wait: why, run } with
@@ -98,19 +122,26 @@ export function choose(runs, os, context, look) {
   return { wait: `no ${OSES[os].workflow} run on main was built from this native/${os}` };
 }
 
-// Whether the run and the manifest of its artifact may be used: the same
-// rules as choose, and the commit the manifest names must have the
-// checkout's native/<os>. Returns the reason it may not, or nothing.
-export function refuse(run, manifest, os, context, look) {
+// Whether the run may be used, by the same rules as choose: checked before
+// anything is downloaded. Returns the reason it may not, or nothing.
+export function refuseRun(run, os, context) {
   if (run.workflowName !== OSES[os].name) return `run ${run.databaseId} is not of ${OSES[os].workflow}`;
   if (!succeeded(run)) return `run ${run.databaseId} did not succeed`;
-  if (context.changed ? !ownRun(run, context) : !fromMain(run)) {
-    return context.changed
-      ? `run ${run.databaseId} is not this pull request's own, at its head`
-      : `run ${run.databaseId} was not started by a push to main`;
-  }
+  if (context.changed && !ownRun(run, context)) return `run ${run.databaseId} is not this pull request's own, at its head`;
+  if (!context.changed && !fromMain(run)) return `run ${run.databaseId} was not started by a push to main`;
+  return undefined;
+}
+
+// Whether the manifest of its artifact may be used: the commit it names
+// must be this checkout's on a pull request that changes native/<os>, as
+// both workflows ran on the same merge commit, and on main otherwise; and
+// it must have the checkout's native/<os>. Returns the reason, or nothing.
+export function refuseManifest(manifest, os, context, look) {
   const commit = OSES[os].commit(manifest);
   if (typeof commit !== 'string' || !SHA.test(commit)) return 'the manifest names no commit';
+  if (context.changed && commit !== context.headSha) {
+    return `the library was built from ${commit}, not from this checkout, ${context.headSha}`;
+  }
   if (look.treeOf(commit) !== context.headTree) {
     return `the library was built from ${commit}, whose native/${os} differs from the checkout's`;
   }
@@ -123,7 +154,9 @@ export function refuse(run, manifest, os, context, look) {
 const log = (line) => console.error(line);
 
 function gh(...args) {
-  return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+  const stub = process.env.FIND_RUN_GH_STUB;
+  const [file, argv] = stub ? [process.execPath, [stub, ...args]] : ['gh', args];
+  return execFileSync(file, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 16 << 20 });
 }
 
 function lookup(os) {
@@ -132,36 +165,38 @@ function lookup(os) {
   const onMain = new Map();
   return {
     treeOf(commit) {
-      if (!trees.has(commit)) {
-        const entries = JSON.parse(gh('api', `repos/${repo}/contents/native?ref=${commit}`, '--jq', '[.[] | {name, type, sha}]'));
-        trees.set(commit, entries.find((e) => e.name === os && e.type === 'dir')?.sha ?? null);
-      }
+      if (!trees.has(commit)) trees.set(commit, treeIn(JSON.parse(gh('api', `repos/${repo}/contents/native?ref=${commit}`)), os));
       return trees.get(commit);
     },
     onMain(commit) {
       if (!onMain.has(commit)) {
-        // "behind" and "diverged" mean the commit is not part of main.
         // Only the status: the whole comparison can be megabytes.
-        const status = gh('api', `repos/${repo}/compare/${commit}...main`, '--jq', '.status').trim();
-        onMain.set(commit, status === 'ahead' || status === 'identical');
+        onMain.set(commit, isOnMain(gh('api', `repos/${repo}/compare/${commit}...main`, '--jq', '.status').trim()));
       }
       return onMain.get(commit);
     },
   };
 }
 
-function contextFor(os, look) {
+function contextFor(os) {
   const event = process.env.GITHUB_EVENT_NAME;
   const payload = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
   const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
-  const headTree = execFileSync('git', ['-C', workspace, 'rev-parse', `HEAD:native/${os}`], { encoding: 'utf8' }).trim();
+  const git = (...args) => execFileSync('git', ['-C', workspace, ...args], { encoding: 'utf8' }).trim();
   const context = {
     event,
-    headTree,
-    prHead: event === 'pull_request' ? payload.pull_request.head.sha : undefined,
-    baseSha: event === 'pull_request' ? payload.pull_request.base.sha : undefined,
+    headSha: git('rev-parse', 'HEAD'),
+    headTree: git('rev-parse', `HEAD:native/${os}`),
   };
-  context.changed = changes(context, look);
+  if (event === 'pull_request') {
+    context.prHead = payload.pull_request.head.sha;
+    try {
+      context.baseTree = git('rev-parse', `HEAD^1:native/${os}`);
+    } catch {
+      throw new Error('the checkout has no parent commit: check it out with fetch-depth: 2');
+    }
+  }
+  context.changed = changes(context);
   return context;
 }
 
@@ -172,9 +207,12 @@ function listRuns(os, context) {
   return JSON.parse(gh(...args, '--json', RUN_FIELDS));
 }
 
+// find asks GitHub again each minute. The tests make a minute shorter.
+const MINUTE = Number(process.env.FIND_RUN_MINUTE_MS) || 60000;
+
 async function find(os) {
   const look = lookup(os);
-  const context = contextFor(os, look);
+  const context = contextFor(os);
   log(
     context.changed
       ? `This pull request changes native/${os}: taking its own ${OSES[os].workflow} run.`
@@ -188,30 +226,33 @@ async function find(os) {
       return choice.use.databaseId;
     }
     if (choice.fail) throw new Error(choice.fail);
-    const minutes = (Date.now() - start) / 60000;
-    // A run that is not listed after ten minutes never will be: the
-    // workflows of one push start together.
-    if ((!choice.run && minutes > 10) || minutes > 70) throw new Error(`gave up waiting: ${choice.wait}`);
+    if (giveUp(choice, (Date.now() - start) / MINUTE)) throw new Error(`gave up waiting: ${choice.wait}`);
     log(`Waiting: ${choice.wait}.`);
-    await new Promise((done) => setTimeout(done, 60000));
+    await new Promise((done) => setTimeout(done, MINUTE));
   }
 }
 
 function fetch(os, id, folder) {
-  if (!/^[0-9]+$/.test(id)) throw new Error(`the run ID must be a number: ${id}`);
-  if (existsSync(folder)) throw new Error(`${folder} already exists`);
-  const look = lookup(os);
-  const context = contextFor(os, look);
-  const run = JSON.parse(gh('run', 'view', id, '--repo', process.env.GITHUB_REPOSITORY, '--json', RUN_FIELDS));
-  const { artifact } = OSES[os];
+  if (!validRunId(id)) throw new Error(`the run ID must be a number: ${id}`);
   const download = `${folder}.download`;
+  if (existsSync(folder) || existsSync(download)) throw new Error(`${folder} already exists`);
+  const look = lookup(os);
+  const context = contextFor(os);
+  const run = JSON.parse(gh('run', 'view', id, '--repo', process.env.GITHUB_REPOSITORY, '--json', RUN_FIELDS));
+  const refused = refuseRun(run, os, context);
+  if (refused) throw new Error(refused);
+  const { artifact } = OSES[os];
   gh('run', 'download', id, '--repo', process.env.GITHUB_REPOSITORY, '--name', artifact, '--dir', download);
   // Windows uploads the folder itself. The others upload a tarball, to keep
-  // symbolic links; the macOS one has a top-level folder.
+  // symbolic links; the macOS one has a top-level folder. tar is given
+  // paths relative to the parent folder: GNU tar reads "C:" as a host.
   const tarball = join(download, `${artifact}.tar.gz`);
   if (existsSync(tarball)) {
     mkdirSync(folder);
-    execFileSync('tar', ['-xzf', tarball, '-C', folder], { stdio: 'inherit' });
+    execFileSync('tar', ['-xzf', `${basename(download)}/${artifact}.tar.gz`, '-C', basename(folder)], {
+      cwd: dirname(folder),
+      stdio: 'inherit',
+    });
     rmSync(download, { recursive: true });
     const inside = readdirSync(folder);
     if (inside.length === 1 && inside[0] === artifact) {
@@ -222,31 +263,37 @@ function fetch(os, id, folder) {
   } else {
     renameSync(download, folder);
   }
-  const manifest = JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8'));
-  const why = refuse(run, manifest, os, context, look);
+  let why;
+  try {
+    why = refuseManifest(JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')), os, context, look);
+  } catch (error) {
+    why = `the manifest cannot be read: ${error.message}`;
+  }
   if (why) {
     rmSync(folder, { recursive: true });
     throw new Error(why);
   }
-  log(`Run ${id} of ${OSES[os].workflow}; the library was built from ${OSES[os].commit(manifest)}.`);
+  log(`Run ${id} of ${OSES[os].workflow}, checked; the library is in ${folder}.`);
 }
 
+const USAGE = 'usage: find-run.mjs changed <os> | find <os> | fetch <os> <run-id> <folder>, <os> windows, macos or linux';
+
 async function main([command, os, ...rest]) {
-  if (!Object.hasOwn(OSES, os ?? '')) throw new Error(`usage: find-run.mjs changed|find|fetch <windows|macos|linux> ...`);
+  if (!Object.hasOwn(OSES, os ?? '')) throw new Error(USAGE);
   if (command === 'changed' && rest.length === 0) {
-    console.log(String(contextFor(os, lookup(os)).changed));
+    console.log(String(contextFor(os).changed));
   } else if (command === 'find' && rest.length === 0) {
     console.log(String(await find(os)));
   } else if (command === 'fetch' && rest.length === 2) {
     fetch(os, rest[0], resolve(rest[1]));
   } else {
-    throw new Error(`usage: find-run.mjs changed|find|fetch <windows|macos|linux> ...`);
+    throw new Error(USAGE);
   }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2)).catch((error) => {
-    console.error(error.message);
+    console.error(`error: ${error.message}`);
     process.exit(1);
   });
 }

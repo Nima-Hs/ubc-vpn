@@ -197,7 +197,9 @@ jobs:
   # libopenconnect from: built from this checkout's native/<os>, by this
   # pull request's own run if it changes that folder, by a run on main
   # otherwise (.github/native/find-run.mjs). It may have to wait for those
-  # runs to finish, so it waits here, on one Linux machine.
+  # runs to finish, so it waits here, on one Linux machine, for both at
+  # once: each has its own 70 minutes, so a slow queue on one system cannot
+  # use up the other's.
   native:
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -211,15 +213,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The base too: on a pull request, the merge commit's first parent.
+          fetch-depth: 2
       - name: Find the native library runs
         id: find
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          declare -A pids
           for os in linux macos; do
-            run=$(node .github/native/find-run.mjs find "$os")
-            echo "$os=$run" >>"$GITHUB_OUTPUT"
+            node .github/native/find-run.mjs find "$os" >"$RUNNER_TEMP/$os.run" &
+            pids[$os]=$!
           done
+          failed=0
+          for os in linux macos; do
+            if wait "${pids[$os]}"; then
+              echo "$os=$(cat "$RUNNER_TEMP/$os.run")" >>"$GITHUB_OUTPUT"
+            else
+              echo "No native library run for $os."
+              failed=1
+            fi
+          done
+          [ "$failed" = 0 ]
 
   # The systemd unit, installed by `ubc-vpn-service install` from a release
   # build placed where the Linux packages will put it, and tried for real by
@@ -244,6 +259,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       # find-run.mjs checks the run again and that the library was built
       # from this checkout's native/linux.
@@ -369,6 +385,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       # find-run.mjs checks the run again and that the library was built
       # from this checkout's native/macos.
