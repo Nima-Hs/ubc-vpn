@@ -15,14 +15,21 @@ import type { ActionResult, LinkState } from "@shared/api";
 import type { ProfileId } from "@shared/protocol/ProfileId";
 import type { InstallNotice } from "@shared/updates";
 import { checkInstaller, type UpdateFile, UpdateRefused } from "./list";
+import { launchMacos } from "./macos";
 import { clearNote, leaveNote } from "./resume";
 import type { ReadyInstaller } from "./updater";
 
 /** What starting the setup program came to. */
 export type Launched = "started" | "cancelled" | "failed";
 
+/**
+ * What the list says of the installer: its size and SHA-256, which the macOS
+ * helper checks again, and the version, which the macOS prompt names.
+ */
+export type ListedInstaller = Pick<UpdateFile, "size" | "sha256"> & { version: string };
+
 /** Starts the setup program at `path`, silently, behind the system's administrator prompt. */
-export type Launcher = (path: string) => Promise<Launched>;
+export type Launcher = (path: string, listed: ListedInstaller) => Promise<Launched>;
 
 /** What asking the service to disconnect came to. */
 export type Disconnected =
@@ -136,7 +143,9 @@ export async function installUpdate(
     } catch (error) {
         return giveUp(error instanceof UpdateRefused ? "changed" : "failed");
     }
-    const launched = await steps.launch(copy).catch((): Launched => "failed");
+    const launched = await steps
+        .launch(copy, { ...ready.entry, version: ready.version })
+        .catch((): Launched => "failed");
     if (launched !== "started") {
         return giveUp(launched);
     }
@@ -150,11 +159,16 @@ export const SETUP_LIMIT_MS = 10 * 60 * 1000;
 export const SETUP_FALLBACK_MS = 2 * 60 * 1000;
 /** How long it waits for the program file to be there, if it is not. */
 export const APP_FILE_WAIT_MS = 2 * 60 * 1000;
+/**
+ * What the launcher says, on every system, if it cannot start the app again. No
+ * quotes of either kind: each launcher puts it in its own quoted string.
+ */
+export const NOT_STARTED =
+    "UBC VPN could not be started after the update. Install it again from the releases page on GitHub.";
 /** How it tells the user if it cannot start the app. */
-const TELL_USER =
-    "[void](New-Object -ComObject WScript.Shell).Popup('UBC VPN could not be started after the update. Install it again from the releases page on GitHub.', 0, 'UBC VPN', 48)";
+const TELL_USER = `[void](New-Object -ComObject WScript.Shell).Popup('${NOT_STARTED}', 0, 'UBC VPN', 48)`;
 /** Said by the launcher once the setup program has been started. */
-const STARTED_LINE = "started";
+export const STARTED_LINE = "started";
 
 /**
  * The launcher, as a PowerShell script. It uses .NET directly, because
@@ -346,31 +360,45 @@ export function launchedFrom(code: number | null): Launched {
 
 /** Starts the launcher on Windows. `start` is passed in by tests; none starts a real one. */
 export function launchWindows(launcher: WindowsLauncher, start: typeof spawn = spawn): Launcher {
-    return (path) =>
-        new Promise((done) => {
-            const { file, args, env, options } = windowsLaunch(path, launcher);
-            const child = start(file, args, { ...options, env });
-            child.on("error", () => done("failed"));
-            child.on("close", (code) => done(launchedFrom(code)));
-            let said = "";
-            child.stdout?.on("data", (chunk) => {
-                said = (said + String(chunk)).slice(-64);
-                if (said.includes(STARTED_LINE)) {
-                    child.stdout?.destroy();
-                    child.unref();
-                    done("started");
-                }
-            });
-        });
+    return (path) => {
+        const { file, args, env, options } = windowsLaunch(path, launcher);
+        return untilStarted(start(file, args, { ...options, env }));
+    };
 }
 
-/** How the setup program is started on this system. Only Windows can install yet. */
+/**
+ * What a launcher came to: "started" as soon as it says so, after which it is
+ * left to outlive the app, or what its exit code means if it ends first.
+ */
+export function untilStarted(child: ReturnType<typeof spawn>): Promise<Launched> {
+    return new Promise((done) => {
+        child.on("error", () => done("failed"));
+        child.on("close", (code) => done(launchedFrom(code)));
+        let said = "";
+        child.stdout?.on("data", (chunk) => {
+            said = (said + String(chunk)).slice(-64);
+            if (said.includes(STARTED_LINE)) {
+                child.stdout?.destroy();
+                child.unref();
+                done("started");
+            }
+        });
+    });
+}
+
+/** How the setup program is started on this system. Linux cannot install yet. */
 export function launcherFor(
     platform: NodeJS.Platform,
     launcher: WindowsLauncher,
     start: typeof spawn = spawn,
 ): Launcher {
-    return platform === "win32" ? launchWindows(launcher, start) : async () => "failed";
+    if (platform === "win32") {
+        return launchWindows(launcher, start);
+    }
+    if (platform === "darwin") {
+        return launchMacos({ app: launcher.app, pid: launcher.pid, env: launcher.env }, start);
+    }
+    return async () => "failed";
 }
 
 /** What `restartToUpdate` needs of the updater. */

@@ -44,6 +44,7 @@ import {
 } from "./update-launcher-guard";
 
 const PROFILE = "0123456789abcdef0123456789abcdef";
+const LISTED = { size: 1, sha256: "0".repeat(64), version: "0.2.0" };
 const NOW = 1_800_000_000_000;
 const installer = Buffer.from("a stand-in for the setup program, never run");
 let folder: string;
@@ -75,6 +76,7 @@ function steps(
     const seen: {
         launchedPath?: string;
         launchedBytes?: Buffer;
+        listed?: unknown;
         note?: unknown;
         late?: string | null;
         reconnected?: string | null;
@@ -91,9 +93,10 @@ function steps(
             done.push("watch");
             seen.late = profile;
         },
-        launch: async (path) => {
+        launch: async (path, listed) => {
             done.push("launch");
             seen.launchedPath = path;
+            seen.listed = listed;
             seen.launchedBytes = readFileSync(path);
             seen.note = await readNote(folder);
             return options.launched ?? "started";
@@ -118,6 +121,12 @@ describe("restart to update", () => {
         expect(dirname(seen.launchedPath ?? "")).toMatch(/[\\/]run-[^\\/]+$/);
         expect(dirname(dirname(seen.launchedPath ?? ""))).toBe(folder);
         expect(seen.launchedBytes).toEqual(installer);
+        // What the list says of it, which the macOS helper checks again as root.
+        expect(seen.listed).toMatchObject({
+            size: installer.length,
+            sha256: sha256(installer),
+            version: "0.2.0",
+        });
     });
 
     it("makes a new folder for every run", async () => {
@@ -375,7 +384,7 @@ describe("how the setup program is started on Windows", () => {
 
     it("runs the launcher with the real options, from the one place they are", async () => {
         const { child, start, calls } = fakeSpawn();
-        const launched = launchWindows(LAUNCHER, start)("x.exe");
+        const launched = launchWindows(LAUNCHER, start)("x.exe", LISTED);
         const [file, args, options] = calls.mock.calls[0] as unknown as [
             string,
             string[],
@@ -398,25 +407,25 @@ describe("how the setup program is started on Windows", () => {
             [1, "failed"],
         ] as const) {
             const { child, start } = fakeSpawn();
-            const launched = launchWindows(LAUNCHER, start)("x.exe");
+            const launched = launchWindows(LAUNCHER, start)("x.exe", LISTED);
             child.emit("close", code);
             await expect(launched).resolves.toBe(outcome);
         }
         const { child, start } = fakeSpawn();
-        const launched = launchWindows(LAUNCHER, start)("x.exe");
+        const launched = launchWindows(LAUNCHER, start)("x.exe", LISTED);
         child.emit("error", new Error("no such program"));
         await expect(launched).resolves.toBe("failed");
     });
 
     it("uses that launcher only on Windows", async () => {
         const windows = fakeSpawn();
-        void launcherFor("win32", LAUNCHER, windows.start)("x.exe");
+        void launcherFor("win32", LAUNCHER, windows.start)("x.exe", LISTED);
         expect(windows.calls).toHaveBeenCalledTimes(1);
         for (const platform of ["darwin", "linux"] as const) {
             const other = fakeSpawn();
-            await expect(launcherFor(platform, LAUNCHER, other.start)("x.exe")).resolves.toBe(
-                "failed",
-            );
+            await expect(
+                launcherFor(platform, LAUNCHER, other.start)("x.exe", LISTED),
+            ).resolves.toBe("failed");
             expect(other.calls).not.toHaveBeenCalled();
         }
     });
