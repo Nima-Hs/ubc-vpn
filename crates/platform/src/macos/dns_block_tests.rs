@@ -926,6 +926,7 @@ fn passes_the_shared_dns_block_check() {
                     "macOS has no layer-2 tunnel without a kernel extension",
                 )),
                 bridge: Ok(BRIDGE),
+                forwarded: Ok(()),
                 ipsec: Err(Missing::Machine {
                     why: "only a configured IKEv2 or Network Extension VPN makes one",
                     tested: "by its kind alone, in pf_tests' \
