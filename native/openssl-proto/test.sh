@@ -40,13 +40,24 @@ fail() {
 limit() { perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$@"; }
 
 # --- A throwaway authority and a gateway certificate it signs ------------------
-"$openssl" req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=UBC VPN throwaway prototype authority" \
+# The build installs no configuration file, and req needs one.
+printf '[req]
+distinguished_name = dn
+[dn]
+' > setup.cnf
+{
+"$openssl" req -config setup.cnf -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=UBC VPN throwaway prototype authority" \
     -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" \
-    -keyout authority-key.pem -out authority.pem 2> /dev/null
-"$openssl" req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout key.pem -out request.pem 2> /dev/null
+    -keyout authority-key.pem -out authority.pem
+"$openssl" req -config setup.cnf -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout key.pem -out request.pem
 printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' > extensions
 "$openssl" x509 -req -in request.pem -CA authority.pem -CAkey authority-key.pem -CAcreateserial \
-    -days 2 -extfile extensions -out cert.pem 2> /dev/null
+    -days 2 -extfile extensions -out cert.pem
+} > setup.log 2>&1 || {
+    cat setup.log >&2
+    echo "error: could not make the test certificates" >&2
+    exit 1
+}
 hash=$("$openssl" x509 -hash -noout -in authority.pem)
 mkdir certdir
 cp authority.pem "certdir/$hash.0"
