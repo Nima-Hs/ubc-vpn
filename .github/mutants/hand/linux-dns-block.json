@@ -1,0 +1,134 @@
+{
+  "os" : ["linux"],
+  "timeout" : 1800,
+  "mutants" : [
+    {
+      "expect" : "forwarded: false, v6: false, tcp: true, port: 53",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "        for protocol in [UDP, TCP] {",
+      "id" : "linux-dns-block-no-tcp",
+      "replace" : "        for protocol in [UDP] {",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
+    },
+    {
+      "expect" : "forwarded: false, v6: false, tcp: false, port: 53",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "        for protocol in [UDP, TCP] {",
+      "id" : "linux-dns-block-no-udp",
+      "replace" : "        for protocol in [TCP] {",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
+    },
+    {
+      "expect" : "forwarded: false, v6: true, tcp: false, port: 53",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "                meta(META_L4),\n                cmp(CMP_EQ, &[protocol]),",
+      "id" : "linux-dns-block-no-ipv6",
+      "replace" : "                meta(META_FAMILY),\n                cmp(CMP_EQ, &[FAMILY_V4]),\n                meta(META_L4),\n                cmp(CMP_EQ, &[protocol]),",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
+    },
+    {
+      "expect" : "forwarded: false, v6: false, tcp: false, port: 853",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "    for port in DNS_PORTS {",
+      "id" : "linux-dns-block-no-853",
+      "replace" : "    for port in [53u16] {",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
+    },
+    {
+      "expect" : "removed by name",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "const OWNED: u32 = 2;",
+      "id" : "linux-dns-block-not-owned",
+      "replace" : "const OWNED: u32 = 0;",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::only_its_owner_removes_the_block --nocapture"
+    },
+    {
+      "expect" : "hooked true",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "        let same = of_chain.len() == rules.len()",
+      "id" : "linux-dns-block-matches-tampered-rules",
+      "replace" : "        let same = true || of_chain.len() == rules.len()",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::a_block_taken_off_its_hooks_does_not_match --nocapture"
+    },
+    {
+      "expect" : "a default route on another tunnel",
+      "file" : "crates/platform/src/linux/full_tunnel.rs",
+      "find" : "    Ok(foreign_halves(&table, &rules, oif) || default_on_a_tunnel(&table, &links, oif))",
+      "id" : "linux-dns-block-another-tunnels-default-ignored",
+      "replace" : "    Ok(foreign_halves(&table, &rules, oif) || links.is_empty())",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::full_tunnel_tests::another_vpns_rules_are_seen --nocapture"
+    },
+    {
+      "expect" : "block over theirs",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "                Ok(Some(_)) => Err(Error::AlreadyExists),",
+      "id" : "linux-dns-block-over-theirs",
+      "replace" : "                Ok(Some(_)) => Ok(()),",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
+    },
+    {
+      "expect" : "unblocked",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "        let removed = send(&socket, vec![delete()]);\n        // Closing it removes the table whatever came of that.\n        drop(socket);",
+      "id" : "linux-dns-block-unblock-keeps-table",
+      "replace" : "        let removed: io::Result<()> = Ok(());\n        *held = Some(socket);",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
+    },
+    {
+      "expect" : "take theirs away",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "        // Closing it removes the table whatever came of that.\n        drop(socket);",
+      "id" : "linux-dns-block-unblock-keeps-socket",
+      "replace" : "        *held = Some(socket);",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
+    },
+    {
+      "expect" : "dormant",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "    if !is(find(&attrs, 2), OWNED) || !is(find(&attrs, 7), port) {",
+      "id" : "linux-dns-block-any-owned-flags",
+      "replace" : "    let owned = |f: &[u8]| f.len() == 4 && u32::from_be_bytes([f[0], f[1], f[2], f[3]]) & OWNED != 0;\n    if !find(&attrs, 2).is_some_and(owned) || !is(find(&attrs, 7), port) {",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block::tests::only_exactly_our_table_counts"
+    },
+    {
+      "expect" : "read back",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "        Err(_) => Verified::Unknown,",
+      "id" : "linux-dns-block-unread-counts",
+      "replace" : "        Err(_) => Verified::Yes,",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block::tests::the_block_is_in_effect_only_as_far_as_every_answer_says"
+    },
+    {
+      "expect" : "failed: uvk-tap",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "        meta(META_OIFTYPE),\n        cmp(CMP_EQ, &netlink::ARPHRD_NONE.to_ne_bytes()),\n",
+      "id" : "linux-dns-block-tunnel-kind-only",
+      "replace" : "",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::only_software_tunnels_are_let_through --nocapture"
+    },
+    {
+      "expect" : "refusals",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "    chains.push(chain(\"forward\", HOOK_FORWARD, 0, reject, false));",
+      "id" : "linux-dns-block-forward-accepts",
+      "replace" : "    chains.push(chain(\"forward\", HOOK_FORWARD, 0, || verdict(ACCEPT), false));",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block::tests::every_chain_refuses_both_ports_and_protocols"
+    },
+    {
+      "expect" : "refusals",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "    chains.push(chain(\"last\", HOOK_POSTROUTING, 300, dropped, true));",
+      "id" : "linux-dns-block-last-accepts",
+      "replace" : "    chains.push(chain(\"last\", HOOK_POSTROUTING, 300, || verdict(ACCEPT), true));",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block::tests::every_chain_refuses_both_ports_and_protocols"
+    },
+    {
+      "expect" : "block again",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "            return send(socket, install(tunnel, resolver, true)).map_err(|e| os(&e));",
+      "id" : "linux-dns-block-again-without-replace",
+      "replace" : "            return send(socket, install(tunnel, resolver, false)).map_err(|e| os(&e));",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
+    }
+  ]
+}

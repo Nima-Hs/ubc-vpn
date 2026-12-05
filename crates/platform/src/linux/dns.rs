@@ -22,9 +22,9 @@ pub(super) mod resolved;
 
 use std::net::{IpAddr, Ipv4Addr};
 
+use super::dns_block::Block;
 use super::netlink::{self, Link};
-use crate::unsupported::Native;
-use crate::{Dns, Error, PhysicalNetwork, Result, SplitDns, Verified};
+use crate::{Dns, DnsBlock, Error, PhysicalNetwork, Result, SplitDns, Verified};
 
 /// How the name of every tunnel device of the product's starts.
 pub(super) const TUN_PREFIX: &str = "ubcvpn";
@@ -32,20 +32,35 @@ pub(super) const TUN_PREFIX: &str = "ubcvpn";
 /// What the kernel makes a tunnel device as.
 const TUN: &str = "tun";
 
-/// Linux DNS: [`Resolved`] for the product's tunnel devices.
-pub(super) struct LinuxDns;
+/// The most announced domains that are claimed.
+const MOST_CLAIMED: usize = 64;
 
-const PRODUCT: Resolved = Resolved::new(TUN_PREFIX);
-
-/// Split DNS in resolved, on links whose names start with `prefix`. Tests
-/// give their own devices' prefix, so they never touch the product's.
-pub(super) struct Resolved {
+/// Split DNS in resolved, on links whose names start with `prefix`, and full
+/// mode's DNS block. Tests give their own devices' prefix, so they never
+/// touch the product's.
+///
+/// The service uses this type itself, with nothing between, so the shared
+/// checks are of what it runs.
+pub(super) struct LinuxDns {
     prefix: &'static str,
+    /// Goes with this value, as with the process.
+    block: Block,
 }
 
-impl Resolved {
+impl LinuxDns {
     pub(super) const fn new(prefix: &'static str) -> Self {
-        Self { prefix }
+        Self::with(prefix, Block::new(resolved::user))
+    }
+
+    /// With a block of the caller's.
+    pub(super) const fn with(prefix: &'static str, block: Block) -> Self {
+        Self { prefix, block }
+    }
+
+    /// The block itself. For tests.
+    #[cfg(test)]
+    pub(super) const fn block(&self) -> &Block {
+        &self.block
     }
 
     /// The links whose names mark them as ours.
@@ -61,7 +76,7 @@ impl Resolved {
 /// The link the one tunnel's DNS is on, and what it holds.
 type Target = (Link, resolved::LinkState);
 
-impl Resolved {
+impl LinuxDns {
     /// Every link of ours, and what resolved holds for it.
     fn states(&self) -> Result<Vec<Target>> {
         let state = |link: Link| Ok((resolved::link_state(link.index)?, link));
@@ -90,6 +105,40 @@ impl Resolved {
     fn taken_by_others(&self) -> Result<bool> {
         let ours: Vec<u32> = self.ours()?.iter().map(|link| link.index).collect();
         resolved::taken_by_others(&ours)
+    }
+}
+
+impl LinuxDns {
+    /// Claims what `physical`'s network announced, beside the catch-all.
+    pub(super) fn claim(&self, physical: &PhysicalNetwork) -> Result<()> {
+        let (link, state) = self.target()?;
+        if !state.takes_all() {
+            return Err(Error::NotFound);
+        }
+        let links = netlink::links().map_err(|error| Error::Failed(error.to_string()))?;
+        let Some(wire) = links.iter().find(|l| l.name == physical.interface()) else {
+            return Ok(());
+        };
+        let names = state.names();
+        let mut claimed: Vec<String> = resolved::every_domain()?
+            .into_iter()
+            .filter(|(index, name)| *index == wire.index && resolved::is_claimable(name))
+            .map(|(_, name)| name)
+            .filter(|name| !names.contains(name))
+            .collect();
+        claimed.sort_unstable();
+        claimed.dedup();
+        claimed.truncate(MOST_CLAIMED);
+        resolved::claim(link.index, &names, &claimed)
+    }
+
+    /// Whether any link of ours holds a claim, as resolved says now. It holds
+    /// none once the tunnel is gone, or where resolved does not run.
+    fn is_claimed(&self) -> Result<bool> {
+        if self.ours()?.is_empty() || !resolved::running()? {
+            return Ok(false);
+        }
+        Ok(self.states()?.iter().any(|(_, state)| state.has_claim()))
     }
 }
 
@@ -169,7 +218,7 @@ fn check(dns: &SplitDns) -> Result<()> {
     }
 }
 
-impl Dns for Resolved {
+impl Dns for LinuxDns {
     fn set_split_dns(&self, tunnel: &str, dns: &SplitDns) -> Result<()> {
         check(dns)?;
         // Security rule: a link not named as ours is never changed, so that
@@ -314,24 +363,34 @@ impl Dns for Resolved {
         self.taken_by_others()
     }
 
+    fn dns_block_possible(&self) -> Result<DnsBlock> {
+        self.block.possible()
+    }
+
     fn block_dns(&self, tunnel: &str) -> Result<()> {
-        Native.block_dns(tunnel)
+        self.block.install(tunnel)
     }
 
     fn refresh_dns_block(&self, tunnel: &str) -> Result<()> {
-        Native.refresh_dns_block(tunnel)
+        self.block.refresh(tunnel)
     }
 
     fn unblock_dns(&self) -> Result<()> {
-        Native.unblock_dns()
+        if self.is_claimed()? {
+            return Err(Error::InvalidInput);
+        }
+        self.block.remove()
     }
 
     fn dns_block_matches(&self, tunnel: &str) -> Verified {
-        Native.dns_block_matches(tunnel)
+        self.block.matches(tunnel)
     }
 
     fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
-        Native.claim_announced(physical)
+        if !self.block.is_there()? {
+            return Err(Error::NotFound);
+        }
+        self.claim(physical)
     }
 }
 
@@ -349,56 +408,6 @@ fn revert(link: &Link) -> Result<()> {
                 false => Ok(()),
             }
         }
-    }
-}
-
-impl Dns for LinuxDns {
-    fn set_split_dns(&self, tunnel: &str, dns: &SplitDns) -> Result<()> {
-        PRODUCT.set_split_dns(tunnel, dns)
-    }
-
-    fn clear_split_dns(&self) -> Result<()> {
-        PRODUCT.clear_split_dns()
-    }
-
-    fn split_dns_matches(&self, dns: &SplitDns) -> Verified {
-        PRODUCT.split_dns_matches(dns)
-    }
-
-    fn set_catch_all_dns(&self, resolvers: &[Ipv4Addr]) -> Result<()> {
-        PRODUCT.set_catch_all_dns(resolvers)
-    }
-
-    fn clear_catch_all_dns(&self) -> Result<()> {
-        PRODUCT.clear_catch_all_dns()
-    }
-
-    fn catch_all_dns_matches(&self, resolvers: &[Ipv4Addr]) -> Verified {
-        PRODUCT.catch_all_dns_matches(resolvers)
-    }
-
-    fn foreign_catch_all(&self) -> Result<bool> {
-        PRODUCT.foreign_catch_all()
-    }
-
-    fn block_dns(&self, tunnel: &str) -> Result<()> {
-        PRODUCT.block_dns(tunnel)
-    }
-
-    fn refresh_dns_block(&self, tunnel: &str) -> Result<()> {
-        PRODUCT.refresh_dns_block(tunnel)
-    }
-
-    fn unblock_dns(&self) -> Result<()> {
-        PRODUCT.unblock_dns()
-    }
-
-    fn dns_block_matches(&self, tunnel: &str) -> Verified {
-        PRODUCT.dns_block_matches(tunnel)
-    }
-
-    fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
-        PRODUCT.claim_announced(physical)
     }
 }
 
