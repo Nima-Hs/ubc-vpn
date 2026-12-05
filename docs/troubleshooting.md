@@ -51,3 +51,5 @@ To check a server, run `ubc-vpn diagnostics --host <name>` with its name. It loo
 
 1. If it says "Covered: no", add a network that holds the address to the routes in the app, then connect again.
 2. If it says the tunnel was set up with other routes, disconnect and connect again to use the saved ones.
+
+<!-- Throwaway line for a CI filter test. -->
