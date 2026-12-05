@@ -57,9 +57,9 @@ pub(super) fn step(what: &str) {
 }
 
 /// How long all the tests in one process that make adapters may take
-/// together: the routing tests and the DNS block's, about four minutes on a
-/// runner.
-const DEADLINE: std::time::Duration = std::time::Duration::from_secs(420);
+/// together: the routing tests and the DNS block's, with the shared check,
+/// about six minutes on a runner.
+const DEADLINE: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// The child process the crash test started, so the watchdog can end it.
 static CHILD_PROCESS: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);

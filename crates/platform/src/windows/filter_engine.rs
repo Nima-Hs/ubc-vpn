@@ -52,6 +52,21 @@ static PROVIDER_KEY: GUID = GUID::from_u128(PROVIDER);
 /// Our sublayer's key, kept as [`PROVIDER_KEY`] is.
 static SUBLAYER_KEY: GUID = GUID::from_u128(SUBLAYER);
 
+/// The provider and sublayer objects are added under, and the sublayer's
+/// weight.
+struct Keys {
+    provider: &'static GUID,
+    sublayer: &'static GUID,
+    weight: u16,
+}
+
+/// Ours.
+static OURS: Keys = Keys {
+    provider: &PROVIDER_KEY,
+    sublayer: &SUBLAYER_KEY,
+    weight: SUBLAYER_WEIGHT,
+};
+
 /// A pointer to `key` where Windows asks for one it may change. It reads it
 /// only.
 fn key_pointer(key: &'static GUID) -> *mut GUID {
@@ -204,7 +219,10 @@ impl Engine {
         checked(unsafe {
             FwpmEngineOpen0(null(), RPC_C_AUTHN_WINNT, null(), &session, &mut engine)
         })?;
-        Ok(Self(engine))
+        Ok(Self {
+            _session: engine,
+            filter,
+        })
     }
 
     /// Runs `work` in one transaction, which an error takes back.
@@ -297,32 +315,32 @@ impl Engine {
         gone(unsafe { FwpmProviderDeleteByKey0(self.0, &PROVIDER_KEY) })
     }
 
-    fn add_provider(&self, descriptor: &Descriptor) -> Result<()> {
+    fn add_provider(&self, keys: &Keys, descriptor: &Descriptor) -> Result<()> {
         let mut name = wide(NAME);
         // SAFETY: plain data for which all zeroes is valid.
         let mut provider: FWPM_PROVIDER0 = unsafe { std::mem::zeroed() };
-        provider.providerKey = PROVIDER_KEY;
+        provider.providerKey = *keys.provider;
         provider.displayData.name = name.as_mut_ptr();
         // SAFETY: the session is open; the provider, what it points to and
         // the descriptor outlive the call.
         checked(unsafe { FwpmProviderAdd0(self.0, &provider, descriptor.as_ptr()) })
     }
 
-    fn add_sublayer(&self, descriptor: &Descriptor) -> Result<()> {
+    fn add_sublayer(&self, keys: &Keys, descriptor: &Descriptor) -> Result<()> {
         let mut name = wide(NAME);
         // SAFETY: plain data for which all zeroes is valid.
         let mut sublayer: FWPM_SUBLAYER0 = unsafe { std::mem::zeroed() };
-        sublayer.subLayerKey = SUBLAYER_KEY;
+        sublayer.subLayerKey = *keys.sublayer;
         sublayer.displayData.name = name.as_mut_ptr();
-        sublayer.providerKey = key_pointer(&PROVIDER_KEY);
-        sublayer.weight = SUBLAYER_WEIGHT;
+        sublayer.providerKey = key_pointer(keys.provider);
+        sublayer.weight = keys.weight;
         // SAFETY: the session is open; the sublayer, what it points to and
         // the descriptor outlive the call.
         checked(unsafe { FwpmSubLayerAdd0(self.0, &sublayer, descriptor.as_ptr()) })
     }
 
     /// Adds `filter` and answers its id.
-    fn add_filter(&self, filter: &Filter, descriptor: &Descriptor) -> Result<u64> {
+    fn add_filter(&self, keys: &Keys, filter: &Filter, descriptor: &Descriptor) -> Result<u64> {
         let mut name = wide(NAME);
         // The numbers that conditions point to. It is not changed again, so
         // they stay where they are.
@@ -338,9 +356,9 @@ impl Engine {
         let mut raw: FWPM_FILTER0 = unsafe { std::mem::zeroed() };
         raw.displayData.name = name.as_mut_ptr();
         raw.flags = filter.flags;
-        raw.providerKey = key_pointer(&PROVIDER_KEY);
+        raw.providerKey = key_pointer(keys.provider);
         raw.layerKey = GUID::from_u128(filter.layer);
-        raw.subLayerKey = SUBLAYER_KEY;
+        raw.subLayerKey = *keys.sublayer;
         raw.weight.r#type = FWP_UINT8;
         raw.weight.Anonymous.uint8 = filter.weight.ok_or(Error::InvalidInput)?;
         raw.numFilterConditions = conditions.len() as u32;
@@ -370,9 +388,9 @@ impl Session for OpenSession {
         let engine = &self.engine;
         engine.transaction(0, || {
             engine.take_away(old)?;
-            engine.add_provider(&descriptor)?;
-            engine.add_sublayer(&descriptor)?;
-            let add = |filter| engine.add_filter(filter, &descriptor);
+            engine.add_provider(&OURS, &descriptor)?;
+            engine.add_sublayer(&OURS, &descriptor)?;
+            let add = |filter| engine.add_filter(&OURS, filter, &descriptor);
             filters.iter().map(add).collect()
         })
     }
@@ -380,6 +398,86 @@ impl Session for OpenSession {
     fn remove(&mut self, old: &[u64]) -> Result<()> {
         let engine = &self.engine;
         engine.transaction(0, || engine.take_away(old))
+    }
+}
+
+/// Objects of somebody else's, in a dynamic session of theirs: they go when
+/// it is dropped.
+#[cfg(test)]
+pub(super) struct Others {
+    _session: Engine,
+    /// The id of their filter.
+    pub(super) filter: u64,
+}
+
+/// A neighbour's provider and sublayer, lighter than ours.
+#[cfg(test)]
+static NEIGHBOUR: Keys = Keys {
+    provider: &NEIGHBOUR_PROVIDER,
+    sublayer: &NEIGHBOUR_SUBLAYER,
+    weight: 0x100,
+};
+#[cfg(test)]
+static NEIGHBOUR_PROVIDER: GUID = GUID::from_u128(0xd3c2b1a0_9f8e_4d7c_b6a5_948372615e0b);
+#[cfg(test)]
+pub(super) static NEIGHBOUR_SUBLAYER: GUID =
+    GUID::from_u128(0xd3c2b1a0_9f8e_4d7c_b6a5_948372615e0c);
+
+#[cfg(test)]
+impl Others {
+    /// A permit for remote port 9 only, which lets no DNS out.
+    fn harmless() -> Filter {
+        Filter {
+            layer: number(&FWPM_LAYER_OUTBOUND_TRANSPORT_V4),
+            action: FWP_ACTION_PERMIT,
+            flags: 0,
+            weight: Some(0),
+            conditions: vec![Condition {
+                field: number(&FWPM_CONDITION_IP_REMOTE_PORT),
+                matching: FWP_MATCH_EQUAL,
+                value: Value::U16(9),
+            }],
+        }
+    }
+
+    /// Adds, in a session of their own, a filter under our identifiers, and
+    /// our provider and sublayer too unless they are `beside` ours.
+    pub(super) fn under_ours(beside: bool) -> Result<Self> {
+        Self::add(&OURS, !beside)
+    }
+
+    /// Adds a neighbour's provider, sublayer and filter.
+    pub(super) fn neighbour() -> Result<Self> {
+        Self::add(&NEIGHBOUR, true)
+    }
+
+    fn add(keys: &Keys, with_sublayer: bool) -> Result<Self> {
+        let mut key = GUID::from_u128(0);
+        // SAFETY: the out pointer is valid.
+        let code = unsafe { CoCreateGuid(&mut key) };
+        if code != 0 {
+            return Err(os_error(code.cast_unsigned()));
+        }
+        let engine = Engine::open(Some(key))?;
+        let descriptor = Descriptor::parse(SDDL)?;
+        let filter = engine.transaction(0, || {
+            if with_sublayer {
+                engine.add_provider(keys, &descriptor)?;
+                engine.add_sublayer(keys, &descriptor)?;
+            }
+            engine.add_filter(keys, &Self::harmless(), &descriptor)
+        })?;
+        Ok(Self {
+            _session: engine,
+            filter,
+        })
+    }
+
+    /// Deletes the filter `id`, whoever's it is, as somebody else.
+    pub(super) fn delete(id: u64) -> Result<()> {
+        let engine = Engine::open(None)?;
+        // SAFETY: the session is open.
+        checked(unsafe { FwpmFilterDeleteById0(engine.0, id) })
     }
 }
 
