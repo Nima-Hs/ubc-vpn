@@ -23,7 +23,7 @@ use super::dns_block::{
 use super::full_tunnel_tests::{WIRE, give_ipv6, namespace, tunnel};
 use super::netlink::{self, Socket};
 use super::routes_tests::{Tun, as_root_in, ip_ok, say};
-use crate::suite::{self, BlockInterfaces, BlockWorld, Probe};
+use crate::suite::{self, BlockInterfaces, BlockWorld, Missing, Probe};
 use crate::{Dns, Error, PhysicalNetwork, Verified};
 
 /// Names the process the crash test kills.
@@ -406,10 +406,14 @@ impl BlockWorld for World {
         })
     }
 
-    fn put_theirs(&self, _beside: bool) -> std::result::Result<(), &'static str> {
+    fn put_theirs(&self, beside: bool) -> std::result::Result<(), Missing> {
         match send(&self.stranger, vec![bare_table(TABLE)]) {
             Ok(()) => Ok(()),
-            Err(_) => Err("the kernel keeps others from an owned table's name"),
+            // The owner's table is there, under the same name.
+            Err(error) if beside && error.raw_os_error() == Some(libc::EEXIST) => Err(Missing::Os(
+                "the kernel keeps others from an owned table's name",
+            )),
+            Err(error) => panic!("put theirs, beside ours {beside}: {error}"),
         }
     }
 
