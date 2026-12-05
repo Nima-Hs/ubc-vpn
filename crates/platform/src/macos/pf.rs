@@ -1,9 +1,10 @@
 //! Full mode's DNS block on macOS: packet filter (pf) rules in an anchor of
 //! the product's own.
 //!
-//! macOS's own `/etc/pf.conf` evaluates every anchor under `com.apple/`, so
-//! the rules live in `com.apple/<the product's id>` and the system's own
-//! ruleset is never changed. The rules let DNS (TCP and UDP to
+//! macOS's own `/etc/pf.conf` evaluates every anchor under `com.apple/`, in
+//! the order of their names, so the rules live in `com.apple/000.<the
+//! product's id>`, which comes before Apple's own (`100.`, `200.`, ...), and
+//! the system's own ruleset is never changed. The rules let DNS (TCP and UDP to
 //! [`DNS_PORTS`], either family) out by the loopback interface and by
 //! software tunnels, and reject it by every other interface, as a packet
 //! leaves. pf judges forwarded packets as they leave too.
@@ -26,8 +27,8 @@
 //! earlier run's, and is replaced. Nobody but root can put rules there.
 //!
 //! The check reads everything back each time: the rules, that pf is on, and
-//! that the system's ruleset still reaches the anchor. It never answers from
-//! what was set.
+//! that pf reaches the anchor with nothing before it that could let DNS out
+//! ([`reaches`]). It never answers from what was set.
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -41,11 +42,11 @@ use crate::{DNS_PORTS, Error, Result, Verified, lock};
 /// The product's anchor. Never change it: a later version must find an
 /// earlier one's rules to remove them.
 #[cfg_attr(all(feature = "fake", not(test)), allow(dead_code))]
-pub(super) const PRODUCT_ANCHOR: &str = "com.apple/io.github.nima-hs.ubc-vpn";
+pub(super) const PRODUCT_ANCHOR: &str = "com.apple/000.io.github.nima-hs.ubc-vpn";
 /// The anchor tests use instead, for the same reason as the DNS service id's
 /// (see `dns.rs`).
 #[cfg(any(test, feature = "fake"))]
-pub(super) const TEST_ANCHOR: &str = "com.apple/io.github.nima-hs.ubc-vpn.test";
+pub(super) const TEST_ANCHOR: &str = "com.apple/000.io.github.nima-hs.ubc-vpn.test";
 /// The anchor this build uses.
 #[cfg(not(any(test, feature = "fake")))]
 pub(super) const ANCHOR: &str = PRODUCT_ANCHOR;
@@ -56,6 +57,7 @@ const PFCTL: &str = "/sbin/pfctl";
 /// The loopback interface.
 pub(super) const LOOPBACK: &str = "lo0";
 /// The rule of `/etc/pf.conf` that evaluates the anchor.
+#[cfg(test)]
 const APPLE_ANCHORS: &str = "anchor \"com.apple/*\" all";
 /// `IFT_OTHER` in `<net/if_types.h>`: the type the kernel gives a utun
 /// (`if_utun.c`).
@@ -184,7 +186,7 @@ impl Pf {
             return Verified::No;
         }
         let on = pfctl(&["-s", "info"], None).map(|info| is_on(&info));
-        let reached = pfctl(&["-s", "rules"], None).map(|main| reaches(&main));
+        let reached = reaches(self.anchor, &mut show);
         match (on, reached) {
             (Ok(true), Ok(true)) => Verified::Yes,
             (Ok(_), Ok(_)) => Verified::No,
@@ -286,20 +288,199 @@ pub(super) fn is_on(info: &str) -> bool {
         .is_some_and(|line| line.starts_with("Status: Enabled"))
 }
 
-/// Whether the main ruleset `pfctl -s rules` shows evaluates the anchor:
-/// it holds macOS's own anchor rule, and no rule before it passes with
-/// `quick`, which would end the evaluation first.
-pub(super) fn reaches(main: &str) -> bool {
-    for line in rule_lines(main) {
-        if line == APPLE_ANCHORS {
-            return true;
-        }
-        let words: Vec<&str> = line.split_whitespace().collect();
-        if words.first() == Some(&"pass") && words.contains(&"quick") {
-            return false;
-        }
+/// What pfctl shows of one ruleset: its filter rules, its translation
+/// rules, or the anchors under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shown {
+    Rules,
+    Nat,
+    Anchors,
+}
+
+/// What pfctl shows of the ruleset at `path`, the main one when empty.
+fn show(path: &str, what: Shown) -> Result<String> {
+    let what = match what {
+        Shown::Rules => "rules",
+        Shown::Nat => "nat",
+        Shown::Anchors => "Anchors",
+    };
+    match path.is_empty() {
+        true => pfctl(&["-s", what], None),
+        false => pfctl(&["-a", path, "-s", what], None),
     }
-    false
+}
+
+/// The most rulesets [`reaches`] reads, and how deep it goes, before it
+/// answers no.
+const MOST_RULESETS: usize = 64;
+const DEEPEST: usize = 8;
+
+/// Whether pf reaches the anchor `ours` with nothing evaluated before it
+/// that could let DNS out unblocked.
+///
+/// Security rule (#396, condition 4): any rule pf evaluates before ours that
+/// passes with `quick`, in the main ruleset or in any anchor it reaches
+/// first (an anchor's own `quick` makes every pass in it end the
+/// evaluation too), ends it before our rules, unless it cannot match DNS
+/// going out ([`could_pass_dns`]). A translation rule with `pass` skips
+/// filtering altogether, wherever it is. Every such ruleset is read, and
+/// what cannot be read is an error, so the answer is never yes unseen.
+pub(super) fn reaches(
+    ours: &str,
+    show: &mut dyn FnMut(&str, Shown) -> Result<String>,
+) -> Result<bool> {
+    let mut walk = Walk {
+        ours,
+        show,
+        read: 0,
+    };
+    if walk.translation_passes("", 0)? {
+        return Ok(false);
+    }
+    Ok(walk.filter("", false, 0)? == Ended::Ours)
+}
+
+/// How a ruleset's evaluation ended, for [`reaches`].
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    /// At our anchor.
+    Ours,
+    /// At a rule that could pass DNS first, or with too much to read.
+    Passed,
+    /// At its end, with neither.
+    Through,
+}
+
+struct Walk<'a> {
+    ours: &'a str,
+    show: &'a mut dyn FnMut(&str, Shown) -> Result<String>,
+    read: usize,
+}
+
+impl Walk<'_> {
+    fn show(&mut self, path: &str, what: Shown) -> Result<Vec<String>> {
+        self.read += 1;
+        Ok(rule_lines(&(self.show)(path, what)?))
+    }
+
+    fn too_much(&self, depth: usize) -> bool {
+        depth > DEEPEST || self.read >= MOST_RULESETS
+    }
+
+    /// The filter rules at `path`, in order, down to our anchor.
+    fn filter(&mut self, path: &str, quick: bool, depth: usize) -> Result<Ended> {
+        if self.too_much(depth) {
+            return Ok(Ended::Passed);
+        }
+        for line in self.show(path, Shown::Rules)? {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words.first() {
+                Some(&"anchor") => {
+                    let inner = words.contains(&"quick");
+                    for child in self.called(path, &line, depth)? {
+                        if child == self.ours {
+                            return Ok(Ended::Ours);
+                        }
+                        match self.filter(&child, inner, depth + 1)? {
+                            Ended::Through => {}
+                            ended => return Ok(ended),
+                        }
+                    }
+                }
+                Some(&"pass") if (quick || words.contains(&"quick")) && could_pass_dns(&words) => {
+                    return Ok(Ended::Passed);
+                }
+                _ => {}
+            }
+        }
+        Ok(Ended::Through)
+    }
+
+    /// Whether a translation rule at `path`, or in an anchor it calls,
+    /// passes what it translates.
+    fn translation_passes(&mut self, path: &str, depth: usize) -> Result<bool> {
+        if self.too_much(depth) {
+            return Ok(true);
+        }
+        for line in self.show(path, Shown::Nat)? {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words.first() {
+                Some(&("nat-anchor" | "rdr-anchor" | "binat-anchor")) => {
+                    for child in self.called(path, &line, depth)? {
+                        if self.translation_passes(&child, depth + 1)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Some(&("nat" | "rdr" | "binat")) if words.get(1) == Some(&"pass") => {
+                    return Ok(true);
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
+    /// The anchors the anchor rule `line` at `path` evaluates, in order: the
+    /// one it names, or every one under it for `/*`, by name.
+    fn called(&mut self, path: &str, line: &str, depth: usize) -> Result<Vec<String>> {
+        let name = line.split('"').nth(1).ok_or_else(|| unclear(line))?;
+        if name.split('/').any(|part| part == "..") {
+            return Err(unclear(line));
+        }
+        let full = match (name.strip_prefix('/'), path) {
+            (Some(absolute), _) => absolute.to_string(),
+            (None, "") => name.to_string(),
+            (None, _) => format!("{path}/{name}"),
+        };
+        let Some(parent) = full.strip_suffix("/*").or((full == "*").then_some("")) else {
+            return Ok(vec![full]);
+        };
+        if self.too_much(depth) {
+            return Ok(Vec::new());
+        }
+        let mut children: Vec<String> = self
+            .show(parent, Shown::Anchors)?
+            .iter()
+            .map(|shown| {
+                let shown = shown.trim();
+                match parent.is_empty() || shown.starts_with(&format!("{parent}/")) {
+                    true => shown.to_string(),
+                    false => format!("{parent}/{shown}"),
+                }
+            })
+            .collect();
+        children.sort();
+        Ok(children)
+    }
+}
+
+/// Whether the pass rule `words` could match DNS going out: unless it is
+/// for packets coming in, only for protocols other than TCP and UDP, or only
+/// to one port that is not a DNS port. Anything not understood could.
+pub(super) fn could_pass_dns(words: &[&str]) -> bool {
+    if words.get(1) == Some(&"in") {
+        return false;
+    }
+    let after = |word: &str| {
+        let at = words.iter().position(|w| *w == word)?;
+        words.get(at + 1).copied()
+    };
+    if let Some(proto) = after("proto")
+        && !matches!(proto, "tcp" | "udp" | "{")
+    {
+        return false;
+    }
+    let to = words.iter().position(|w| *w == "to");
+    let port = to.and_then(|to| {
+        let rest = &words[to..];
+        let at = rest.iter().position(|w| *w == "port")?;
+        match (rest.get(at + 1), rest.get(at + 2)) {
+            (Some(&"="), Some(number)) => number.parse::<u16>().ok(),
+            _ => None,
+        }
+    });
+    port.is_none_or(|port| DNS_PORTS.contains(&port))
 }
 
 /// The reference `pfctl -E` gave, in what it wrote.

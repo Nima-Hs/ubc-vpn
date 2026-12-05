@@ -33,14 +33,6 @@
       "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::pf::tests::a_block_that_pf_no_longer_applies_is_not_in_effect --nocapture"
     },
     {
-      "expect" : "a quick pass before it",
-      "file" : "crates/platform/src/macos/pf.rs",
-      "find" : "words.first() == Some(&\"pass\") && words.contains(&\"quick\")",
-      "id" : "pf-anchor-reached-always",
-      "replace" : "false",
-      "test" : "cargo test --locked -q -p ubc-vpn-platform --features dev-mode os::pf::tests::"
-    },
-    {
       "expect" : "Ok(ipsec)",
       "file" : "crates/platform/src/macos/pf.rs",
       "find" : "k.kind == IFT_OTHER && k.family == FAMILY_UTUN",
@@ -55,6 +47,54 @@
       "id" : "pf-block-udp-only",
       "replace" : "text += &format!(\"block return out quick proto udp to any port {{ {ports} }}\\n\");",
       "test" : "cargo test --locked -q -p ubc-vpn-platform --features dev-mode os::pf::tests::"
+    },
+    {
+      "expect" : "a quick pass before it",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "Some(&\"pass\") if (quick || words.contains(&\"quick\")) && could_pass_dns(&words) => {",
+      "id" : "pf-quick-pass-before-ignored",
+      "replace" : "Some(&\"never\") => {",
+      "test" : "cargo test --locked -q -p ubc-vpn-platform --features dev-mode os::pf::tests::"
+    },
+    {
+      "expect" : "failed: a pass in an earlier anchor",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "match self.filter(&child, inner, depth + 1)? {",
+      "id" : "pf-earlier-anchors-not-read",
+      "replace" : "match Ended::Through {",
+      "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::pf::tests::a_block_that_pf_no_longer_applies_is_not_in_effect --nocapture"
+    },
+    {
+      "expect" : "a pass in a quick anchor",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "(quick || words.contains(&\"quick\"))",
+      "id" : "pf-quick-anchor-ignored",
+      "replace" : "words.contains(&\"quick\")",
+      "test" : "cargo test --locked -q -p ubc-vpn-platform --features dev-mode os::pf::tests::"
+    },
+    {
+      "expect" : "failed: a nat pass",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "if walk.translation_passes(\"\", 0)? {",
+      "id" : "pf-nat-pass-ignored",
+      "replace" : "if false {",
+      "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::pf::tests::a_block_that_pf_no_longer_applies_is_not_in_effect --nocapture"
+    },
+    {
+      "expect" : "a quick pass before it",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "port.is_none_or(|port| DNS_PORTS.contains(&port))",
+      "id" : "pf-unknown-port-harmless",
+      "replace" : "port.is_some_and(|port| DNS_PORTS.contains(&port))",
+      "test" : "cargo test --locked -q -p ubc-vpn-platform --features dev-mode os::pf::tests::"
+    },
+    {
+      "expect" : "failed: a card let through",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "if !ours || !free.iter().all(allowed) {",
+      "id" : "pf-other-interfaces-let-through",
+      "replace" : "if !ours {",
+      "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::pf::tests::a_block_that_pf_no_longer_applies_is_not_in_effect --nocapture"
     }
   ],
   "os" : [
