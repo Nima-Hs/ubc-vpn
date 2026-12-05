@@ -33,19 +33,9 @@ on:
       - "!**/*.md"
   push:
     branches: [main]
-    paths:
-      - app/**
-      - packaging/macos/**
-      - packaging/windows/policy.json
-      - crates/**
-      - native/macos/**
-      - native/check-patches.sh
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .github/workflows/installer-macos.yml
-      - .github/ran/check.sh
-      - .github/ran/installer-macos/**
-      - "!**/*.md"
+    # Every push to main runs this in full, whatever changed: a pull
+    # request runs only what its changes reach, and a filter that was
+    # wrong shows here the same day.
   workflow_dispatch:
 
 permissions:
@@ -60,9 +50,16 @@ defaults:
     shell: bash
 
 jobs:
+  # What a pull request's changes reach (changes.yml). The jobs below start
+  # only where they reach; a push to main runs everything.
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   # The check the package's scripts make before they run anything as root, with
   # stand-ins for stat, ls and grep, so it needs no Mac.
   ownership:
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     name: Only root can change a folder (linux)
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -73,6 +70,8 @@ jobs:
       - run: bash packaging/macos/tests/ownership.sh
 
   package:
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     name: Build the package
     # The image native-macos.yml builds the library on.
     runs-on: macos-15

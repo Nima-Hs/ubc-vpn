@@ -26,16 +26,9 @@ on:
       - "!**/*.md"
   push:
     branches: [main]
-    paths:
-      - app/**
-      - packaging/windows/**
-      - crates/**
-      - native/windows/**
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .github/workflows/installer-windows.yml
-      - .github/native/**
-      - "!**/*.md"
+    # Every push to main runs this in full, whatever changed: a pull
+    # request runs only what its changes reach, and a filter that was
+    # wrong shows here the same day.
   workflow_dispatch:
 
 # `actions: read` is for finding the native library's run and downloading
@@ -56,12 +49,19 @@ defaults:
     shell: bash
 
 jobs:
+  # What a pull request's changes reach (changes.yml). The jobs below start
+  # only where they reach; a push to main runs everything.
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   # The Native library (Windows) run to take the libraries from: built from
   # this checkout's native/windows, by this pull request's own run if it
   # changes that folder, by a run on main otherwise (.github/native/
   # find-run.mjs). It may have to wait for that run to finish, so it waits
   # here, on a Linux machine.
   native:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     outputs:

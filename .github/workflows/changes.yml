@@ -1,0 +1,68 @@
+name: Changes
+
+# Which systems and checks a pull request's changes reach, for the other
+# workflows' jobs to start only what is needed (.github/changes/affected.sh
+# says how). Pushes to main and runs started by hand get everything, so a
+# filter that wrongly skips a check is caught on main the same day.
+
+on:
+  workflow_call:
+    outputs:
+      linux:
+        value: ${{ jobs.affected.outputs.linux }}
+      windows:
+        value: ${{ jobs.affected.outputs.windows }}
+      macos:
+        value: ${{ jobs.affected.outputs.macos }}
+      rust:
+        value: ${{ jobs.affected.outputs.rust }}
+      deps:
+        value: ${{ jobs.affected.outputs.deps }}
+      scripts:
+        value: ${{ jobs.affected.outputs.scripts }}
+      runners:
+        value: ${{ jobs.affected.outputs.runners }}
+      rust_runners:
+        value: ${{ jobs.affected.outputs.rust_runners }}
+      unix_runners:
+        value: ${{ jobs.affected.outputs.unix_runners }}
+      rust_systems:
+        value: ${{ jobs.affected.outputs.rust_systems }}
+
+permissions:
+  contents: read
+
+jobs:
+  affected:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      linux: ${{ steps.affected.outputs.linux }}
+      windows: ${{ steps.affected.outputs.windows }}
+      macos: ${{ steps.affected.outputs.macos }}
+      rust: ${{ steps.affected.outputs.rust }}
+      deps: ${{ steps.affected.outputs.deps }}
+      scripts: ${{ steps.affected.outputs.scripts }}
+      runners: ${{ steps.affected.outputs.runners }}
+      rust_runners: ${{ steps.affected.outputs.rust_runners }}
+      unix_runners: ${{ steps.affected.outputs.unix_runners }}
+      rust_systems: ${{ steps.affected.outputs.rust_systems }}
+    steps:
+      # A pull request's merge commit and its first parent, the base it is
+      # compared with.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: What the changes reach
+        id: affected
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            bash .github/changes/changed.sh HEAD^1 HEAD | tee "$RUNNER_TEMP/changed"
+            bash .github/changes/affected.sh < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
+          else
+            bash .github/changes/affected.sh all | tee -a "$GITHUB_OUTPUT"
+          fi

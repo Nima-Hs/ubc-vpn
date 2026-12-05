@@ -29,23 +29,9 @@ on:
       - "!**/*.md"
   push:
     branches: [main]
-    paths:
-      - crates/engine/**
-      - crates/test-lines/**
-      - native/linux/test-packages.sh
-      - crates/core/**
-      - crates/platform/**
-      - crates/service/**
-      - crates/cli/**
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .github/workflows/engine.yml
-      - .github/native/**
-      - .github/ran/check.sh
-      - .github/ran/engine/**
-      - .github/ran/engine-device/**
-      - "!**/*.md"
+    # Every push to main runs this in full, whatever changed: a pull
+    # request runs only what its changes reach, and a filter that was
+    # wrong shows here the same day.
   workflow_dispatch:
 
 # `actions: read` is for listing the native-library runs and downloading
@@ -71,6 +57,11 @@ env:
   PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
+  # What a pull request's changes reach (changes.yml). The jobs below start
+  # only where they reach; a push to main runs everything.
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   # The run of each native-library workflow to take the library from: built
   # from this checkout's native/<os>, by this pull request's own run if it
   # changes that folder, by a run on main otherwise (.github/native/
@@ -78,6 +69,8 @@ jobs:
   # waits here, on one Linux machine, for the three at once: each has its
   # own 70 minutes, so a slow queue on one system cannot use up the others'.
   native:
+    needs: changes
+    if: needs.changes.outputs.rust_systems != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     outputs:
@@ -113,19 +106,19 @@ jobs:
 
   load:
     name: load (${{ matrix.name }})
-    needs: native
-    runs-on: ${{ matrix.os }}
+    needs: [changes, native]
+    if: needs.changes.outputs.rust_systems != '[]'
+    runs-on: ${{ matrix.name == 'windows' && 'windows-latest' || matrix.name == 'macos' && 'macos-15' || 'ubuntu-22.04' }}
     # A run takes about two minutes. This stops one that hangs, such as on
     # a stand-in gateway that never answers.
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # The runners the native-library workflows test on.
-          - { name: windows, os: windows-latest }
-          - { name: macos, os: macos-15 }
-          - { name: linux, os: ubuntu-22.04 }
+        # The systems the changes reach. Each runs on the runner its
+        # native-library workflow tests on: windows-latest, macos-15 and
+        # ubuntu-22.04.
+        name: ${{ fromJSON(needs.changes.outputs.rust_systems) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -190,7 +183,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /var/tmp/ubc-vpn-test-packages
-          key: test-packages-${{ matrix.os }}-${{ hashFiles('native/linux/test-packages.sh') }}-pkg-config-libdbus-1-dev-ocserv
+          key: test-packages-${{ matrix.name == 'windows' && 'windows-latest' || matrix.name == 'macos' && 'macos-15' || 'ubuntu-22.04' }}-${{ hashFiles('native/linux/test-packages.sh') }}-pkg-config-libdbus-1-dev-ocserv
       # The command-line client's keyring links the system's libdbus-1 on
       # Linux: its headers and pkg-config, at the versions pinned in
       # test-packages.sh, from its dated Ubuntu snapshot.
