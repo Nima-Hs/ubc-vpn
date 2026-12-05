@@ -61,7 +61,8 @@ defaults:
 
 jobs:
   # The check the package's scripts make before they run anything as root, with
-  # stand-ins for stat, ls and grep, so it needs no Mac.
+  # stand-ins for stat, ls and grep, and the update script's rules, with
+  # stand-ins for the installer and that check, so they need no Mac.
   ownership:
     name: Only root can change a folder (linux)
     runs-on: ubuntu-latest
@@ -71,6 +72,7 @@ jobs:
         with:
           persist-credentials: false
       - run: bash packaging/macos/tests/ownership.sh
+      - run: bash packaging/macos/tests/update.sh
 
   package:
     name: Build the package
