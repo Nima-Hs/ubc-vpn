@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds and gathers our part of what the macOS package installs, for
 # electron-builder to pick up (app/electron-builder.mac.yml). Run on macOS,
-# from the repository root:
+# from the repository root.
+#
+# Usage:
 #
 #   packaging/macos/stage.sh <native-folder> <native-build> <sources-archive>
 #
@@ -26,10 +28,13 @@
 # Everything is a real file: the service refuses to run beside a link, and
 # bundle.sh's link for the linker is left out. The ad-hoc signatures the linker
 # and bundle.sh gave stay as they are (decision G21); nothing here signs.
+#
+# Exits with 2 when it is not given three arguments.
 set -euo pipefail
 
 if [ $# -ne 3 ]; then
-  echo "usage: $0 <native-folder> <native-build> <sources-archive>" >&2
+  echo "error: expected three arguments." \
+    "Usage: $0 <native-folder> <native-build> <sources-archive>" >&2
   exit 2
 fi
 native=$(cd "$1" && pwd)
@@ -104,11 +109,13 @@ chmod 755 "$stage/bin/ubc-vpn" "$scripts/postinstall" \
   "$scripts/service/ubc-vpn-service" "$scripts/service/uninstall.sh"
 
 if find "$stage" ! -type f ! -type d | grep .; then
-  echo "The stage holds something that is not a file or a folder." >&2
+  echo "error: the stage holds something that is not a file or a folder, listed above." \
+    "Leave it out of the stage." >&2
   exit 1
 fi
 [ "$(find "$stage/bin" -name '*.dylib' | wc -l | tr -d ' ')" = 5 ] || {
-  echo "The stage does not hold the five libraries." >&2
+  echo "error: the stage does not hold the five libraries." \
+    "Check that <native-folder> is a whole output of bundle.sh." >&2
   exit 1
 }
 

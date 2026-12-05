@@ -17,6 +17,11 @@
 #
 # The first line's -p keeps a root shell from reading anything from the
 # environment before this script starts.
+#
+# Usage: postinstall <package> <install-location> <target-volume>
+#   As macOS's installer runs it, with the target volume /, the only one the
+#   package allows. It leaves the service installed and running, or what was
+#   there before. Messages go to /var/log/install.log.
 set -euo pipefail
 
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -34,23 +39,29 @@ JOB=/Library/LaunchDaemons/$LABEL.plist
 LINK=/usr/local/bin/ubc-vpn
 CLIENT="/Applications/UBC VPN.app/Contents/Resources/bin/ubc-vpn"
 
-fail() { echo "ubc-vpn postinstall: $*" >&2; exit 1; }
+fail() { echo "error: ubc-vpn postinstall: $*" >&2; exit 1; }
+# For a folder this relies on, which only root must be able to change.
+refuse_folder() {
+    fail "only root must be able to change $1, so nothing was installed." \
+        "Make it root's, with no group or other write and no access list, and install again."
+}
 
 # only_root_changes and only_root_changes_up, from beside the service in this
 # folder, which this script itself came from.
 # shellcheck source=../ownership.sh
 . "$here/service/ownership.sh"
 
-[ "$(id -u)" = 0 ] || fail "not root"
+[ "$(id -u)" = 0 ] || fail "not root. Install the package with the Installer app."
 # $3 is the volume being installed on. The package allows only the startup disk.
-[ "${3:-/}" = / ] || fail "UBC VPN installs only on the startup disk, not $3"
+[ "${3:-/}" = / ] ||
+    fail "UBC VPN installs only on the startup disk, not $3. Choose the startup disk."
 
 # Everything below works in this folder and runs the service from it as root, so
 # it is judged before anything is touched. The service's own check comes later.
-only_root_changes / || fail "only root must be able to change /"
-only_root_changes /Library || fail "only root must be able to change /Library"
+only_root_changes / || refuse_folder /
+only_root_changes /Library || refuse_folder /Library
 if [ -e "$HELPERS" ] || [ -L "$HELPERS" ]; then
-    only_root_changes "$HELPERS" || fail "only root must be able to change $HELPERS"
+    only_root_changes "$HELPERS" || refuse_folder "$HELPERS"
 fi
 
 # For the record, in /var/log/install.log: the folder this script and the service
@@ -78,7 +89,8 @@ rm -rf "$NEXT" "$OLD" "$KEPT"
 
 install -d -o root -g wheel -m 755 "$NEXT"
 for file in "$here"/service/*; do
-    [ -f "$file" ] && [ ! -L "$file" ] || fail "$file is not a file"
+    [ -f "$file" ] && [ ! -L "$file" ] ||
+        fail "$file is not a file. Download the package again."
     case $file in
         *.dylib | */ownership.sh) mode=644 ;;
         *) mode=755 ;;
@@ -95,7 +107,8 @@ if only_root_changes_up "$DATA" && [ -f "$DATA/policy.json" ] &&
     back_to=$KEPT
     echo "ubc-vpn postinstall: the policy in use is kept, to put back if this fails"
 else
-    echo "ubc-vpn postinstall: the policy in use is not kept; the package's is put back if this fails"
+    echo "ubc-vpn postinstall: the policy in use is not kept;" \
+        "the package's is put back if this fails"
 fi
 
 updating=
@@ -107,7 +120,8 @@ mv "$NEXT" "$FOLDER"
 
 # shellcheck disable=SC2086 # $fresh is one word or none.
 if ! /usr/bin/env -i "$FOLDER/ubc-vpn-service" install --policy "$here/policy.json" $fresh; then
-    echo "ubc-vpn postinstall: the install failed; putting back what was there" >&2
+    echo "error: ubc-vpn postinstall: the install failed, so what was there is put back." \
+        "The service's reason is above: fix it and install again." >&2
     if [ -n "$updating" ]; then
         rm -rf "$FOLDER"
         mv "$OLD" "$FOLDER"
@@ -140,9 +154,11 @@ rm -rf "$OLD" "$KEPT"
 # The command `ubc-vpn` (decision G19), which runs as the user, so it is the
 # app's client, and nothing here ever runs it. Nothing is changed in /usr/local
 # but the link itself, and that only if both folders are real, root's and
-# changeable by root alone. Anything else there is left as it is, and said.
+# changeable by root alone. Anything else there is left as it is, and said: as a
+# warning, not an error, since the install itself has worked.
 not_linked() {
-    echo "ubc-vpn postinstall: the ubc-vpn command is not linked: $1. Run it as yourself, not with sudo, by its full path: \"$CLIENT\"" >&2
+    echo "warning: ubc-vpn postinstall: the ubc-vpn command is not linked: $1." \
+        "Run it as yourself, not with sudo, by its full path: \"$CLIENT\"" >&2
 }
 if ! only_root_changes /usr/local || ! only_root_changes /usr/local/bin; then
     not_linked "/usr/local/bin is not a folder only root can change"

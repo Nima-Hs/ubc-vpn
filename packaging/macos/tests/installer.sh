@@ -42,11 +42,13 @@ STATE=$DATA/state.json
 APP="/Applications/UBC VPN.app"
 BIN="$APP/Contents/Resources/bin"
 LINK=/usr/local/bin/ubc-vpn
-LIBRARIES="libgmp.10.dylib libgnutls.30.dylib libhogweed.7.dylib libnettle.9.dylib libopenconnect.5.dylib"
+LIBRARIES="libgmp.10.dylib libgnutls.30.dylib libhogweed.7.dylib libnettle.9.dylib"
+LIBRARIES="$LIBRARIES libopenconnect.5.dylib"
 # The account's settings, which no removal may touch.
 SETTINGS="$HOME/Library/Application Support/UBC VPN"
 
-[ ! -e "$APP" ] && [ ! -e "$FOLDER" ] && [ ! -e "$DATA" ] && [ ! -e "$PLIST" ] || fail "UBC VPN is installed here"
+[ ! -e "$APP" ] && [ ! -e "$FOLDER" ] && [ ! -e "$DATA" ] && [ ! -e "$PLIST" ] ||
+    fail "UBC VPN is installed here"
 
 # The owner's and anyone else's view, as a person types it: nothing of this
 # script's environment, through the command's link.
@@ -57,7 +59,8 @@ stranger() {
     sudo -u nobody env -i HOME=/nonexistent PATH=/usr/bin:/bin "$LINK" "$@"
 }
 install_pkg() {
-    sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/sbin/installer -pkg "$pkg" -target /
+    sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+        /usr/sbin/installer -pkg "$pkg" -target /
 }
 owner_and_mode() {
     sudo stat -f '%u:%g %Lp' "$1"
@@ -74,7 +77,8 @@ sha() {
 service_is_right() {
     [ "$(job_setting state)" = running ] || fail "the job is $(job_setting state)"
     [ "$(job_setting program)" = "$SERVICE" ] || fail "launchd runs $(job_setting program)"
-    [ "$(ps -o user= -p "$(job_setting pid)" | tr -d ' ')" = root ] || fail "the service does not run as root"
+    [ "$(ps -o user= -p "$(job_setting pid)" | tr -d ' ')" = root ] ||
+        fail "the service does not run as root"
     [ "$(ps -o comm= -p "$(job_setting pid)")" = "$SERVICE" ] || fail "launchd runs another program"
 }
 # Each of these files is a real file, and has the ad-hoc signature it was built
@@ -90,18 +94,21 @@ signed_as_built() { # <folder> <name>...
         if otool -l "$folder/$name" | grep -q LC_RPATH; then
             fail "$folder/$name has a search path: the loader would search a folder no one checked"
         fi
-        minos=$(otool -l "$folder/$name" | awk '/LC_BUILD_VERSION/ { found = 1 } found && $1 == "minos" { print $2; exit }')
+        minos=$(otool -l "$folder/$name" |
+            awk '/LC_BUILD_VERSION/ { found = 1 } found && $1 == "minos" { print $2; exit }')
         [ "$minos" = 14.0 ] || fail "$folder/$name declares macOS $minos, not 14.0"
     done
 }
 files_are_right() {
     # The service's folder is the stage's, byte for byte, and nothing else.
-    [ "$(ls -A "$FOLDER" | sort)" = "$(ls -A "$stage/pkg-scripts/service" | sort)" ] || fail "$FOLDER holds other files than the stage"
+    [ "$(ls -A "$FOLDER" | sort)" = "$(ls -A "$stage/pkg-scripts/service" | sort)" ] ||
+        fail "$FOLDER holds other files than the stage"
     for name in $(ls -A "$FOLDER"); do
         cmp "$stage/pkg-scripts/service/$name" "$FOLDER/$name"
     done
     # The app's programs too, and every file of the package's.
-    [ "$(ls -A "$BIN" | sort)" = "$(ls -A "$stage/bin" | sort)" ] || fail "$BIN holds other files than the stage"
+    [ "$(ls -A "$BIN" | sort)" = "$(ls -A "$stage/bin" | sort)" ] ||
+        fail "$BIN holds other files than the stage"
     for name in $(ls -A "$BIN"); do
         cmp "$stage/bin/$name" "$BIN/$name"
     done
@@ -140,7 +147,8 @@ who_can_change() {
     # why the service does not run from there.
     open=$(sudo find "$APP" \( ! -uid 0 -o \( -perm +022 ! -type l \) \) -print)
     [ -z "$open" ] || fail "others can change: $open"
-    [ "$(owner_and_mode "$LINK" | cut -d' ' -f1)" = 0:0 ] || fail "$LINK is $(owner_and_mode "$LINK")"
+    [ "$(owner_and_mode "$LINK" | cut -d' ' -f1)" = 0:0 ] ||
+        fail "$LINK is $(owner_and_mode "$LINK")"
 }
 
 # A system's own /usr/local and /usr/local/bin. The runner's may not be, and the
@@ -158,18 +166,22 @@ sudo chmod 755 /usr/local /usr/local/bin
 newer=$(mktemp -d "$work/newer-XXXXXX")
 rmdir "$newer"
 pkgutil --expand "$pkg" "$newer"
-grep -q 'os-version min="14.0"' "$newer/Distribution" || fail "the package does not ask for macOS 14.0"
+grep -q 'os-version min="14.0"' "$newer/Distribution" ||
+    fail "the package does not ask for macOS 14.0"
 sed 's/os-version min="14.0"/os-version min="99.0"/' "$newer/Distribution" > "$work/Distribution"
 cp "$work/Distribution" "$newer/Distribution"
 pkgutil --flatten "$newer" "$work/too-new.pkg"
-sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/sbin/installer -pkg "$work/too-new.pkg" -target / > "$work/too-new.txt" 2>&1 || true
+sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    /usr/sbin/installer -pkg "$work/too-new.pkg" -target / > "$work/too-new.txt" 2>&1 || true
 cat "$work/too-new.txt"
 if grep -q 'The install was successful' "$work/too-new.txt"; then
     fail "a package asking for a newer macOS installed"
 fi
 # For that reason, not because flattening it again broke it.
-grep -qF 'macOS version 99 or later is required' "$work/too-new.txt" || fail "it was refused for another reason"
-[ ! -e "$APP" ] && [ ! -e "$FOLDER" ] && [ ! -e "$DATA" ] && [ ! -e "$PLIST" ] || fail "the refused package left something behind"
+grep -qF 'macOS version 99 or later is required' "$work/too-new.txt" ||
+    fail "it was refused for another reason"
+[ ! -e "$APP" ] && [ ! -e "$FOLDER" ] && [ ! -e "$DATA" ] && [ ! -e "$PLIST" ] ||
+    fail "the refused package left something behind"
 if pkgutil --pkgs | grep -F "$LABEL"; then fail "the refused package left a record"; fi
 rm -rf "$newer" "$work/too-new.pkg" "$work/Distribution"
 ran "minimum stops an install"
@@ -197,10 +209,13 @@ ran "install"
 sudo grep -F 'ubc-vpn postinstall: scripts folder: ' /var/log/install.log |
     sed 's/.*scripts folder: //' > "$work/scripts-folder.txt"
 cat "$work/scripts-folder.txt"
-[ "$(wc -l < "$work/scripts-folder.txt")" -ge 10 ] || fail "the log does not hold the script's record"
-awk '$3 != 0 || substr($1, 6, 1) == "w" || substr($1, 9, 1) == "w" { print; bad = 1 } END { exit bad }' \
-    "$work/scripts-folder.txt" || fail "something the script ran from can be changed by others"
-grep -qF "Scripts/$LABEL" "$work/scripts-folder.txt" || fail "that is not macOS's folder for the package's scripts"
+[ "$(wc -l < "$work/scripts-folder.txt")" -ge 10 ] ||
+    fail "the log does not hold the script's record"
+awk '$3 != 0 || substr($1, 6, 1) == "w" || substr($1, 9, 1) == "w" { print; bad = 1 }
+    END { exit bad }' "$work/scripts-folder.txt" ||
+    fail "something the script ran from can be changed by others"
+grep -qF "Scripts/$LABEL" "$work/scripts-folder.txt" ||
+    fail "that is not macOS's folder for the package's scripts"
 ran "only root can change the scripts"
 
 # --- 2. Everything landed as packaged and staged ----------------------------
@@ -314,8 +329,10 @@ pkgutil --expand-full "$pkg" "$broken"
 bad_scripts="$broken/$LABEL.pkg/Scripts"
 : > "$bad_scripts/service/libopenconnect.5.dylib"
 # The update brings another policy, which must not stay with the old service.
-sed 's/"gateway": *"[^"]*"/"gateway":"other.example.test"/' "$stage/pkg-scripts/policy.json" > "$bad_scripts/policy.json"
-! cmp -s "$bad_scripts/policy.json" "$stage/pkg-scripts/policy.json" || fail "the new policy is the same"
+sed 's/"gateway": *"[^"]*"/"gateway":"other.example.test"/' "$stage/pkg-scripts/policy.json" \
+    > "$bad_scripts/policy.json"
+! cmp -s "$bad_scripts/policy.json" "$stage/pkg-scripts/policy.json" ||
+    fail "the new policy is the same"
 running_postinstall() {
     sudo /usr/bin/env -i "$bad_scripts/postinstall" "$pkg" /Applications /
 }
@@ -327,7 +344,8 @@ files_are_right
 cmp "$DATA/policy.json" "$stage/pkg-scripts/policy.json"
 [ "$(sha "$STATE")" = "$state" ] || fail "the failed update changed state.json"
 [ "$(client status)" = Disconnected ] || fail "the owner lost it"
-[ ! -e "$FOLDER.old" ] && [ ! -e "$FOLDER.next" ] && [ ! -e "$FOLDER.policy" ] || fail "the failed update left something behind"
+[ ! -e "$FOLDER.old" ] && [ ! -e "$FOLDER.next" ] && [ ! -e "$FOLDER.policy" ] ||
+    fail "the failed update left something behind"
 ran "failed update, service cannot start"
 
 # --- 10c. The job cannot be written: the old job comes back ----------------------
@@ -336,7 +354,8 @@ ran "failed update, service cannot start"
 pkgutil --expand-full "$pkg" "$work/good-expanded"
 sudo chflags uchg "$PLIST"
 before=$(job_setting pid)
-if sudo /usr/bin/env -i "$work/good-expanded/$LABEL.pkg/Scripts/postinstall" "$pkg" /Applications /; then
+if sudo /usr/bin/env -i "$work/good-expanded/$LABEL.pkg/Scripts/postinstall" \
+    "$pkg" /Applications /; then
     sudo chflags nouchg "$PLIST"
     fail "an install that could not write its job passed"
 fi
@@ -389,14 +408,22 @@ nothing_done() { # <what it is about>: the script and the removal both refuse
     if sudo /usr/bin/env -i "$postinstall_again" "$pkg" /Applications / 2> "$work/refused.txt"; then
         fail "$about: the install went ahead"
     fi
-    grep -qF "only root must be able to change" "$work/refused.txt" || { cat "$work/refused.txt"; fail "$about: refused for another reason"; }
+    grep -qF "only root must be able to change" "$work/refused.txt" || {
+        cat "$work/refused.txt"
+        fail "$about: refused for another reason"
+    }
     if sudo /usr/bin/env -i "$UNINSTALL" 2> "$work/refused.txt"; then
         fail "$about: the removal went ahead"
     fi
-    grep -qiF "only root must be able to change" "$work/refused.txt" || { cat "$work/refused.txt"; fail "$about: the removal refused for another reason"; }
+    grep -qF "error: only root must be able to change" "$work/refused.txt" || {
+        cat "$work/refused.txt"
+        fail "$about: the removal refused for another reason"
+    }
     [ "$(job_setting pid)" = "$pid" ] || fail "$about: the service was touched"
-    [ "$(sudo cat "$DATA/service.log" | wc -l)" = "$lines" ] || fail "$about: the service logged something"
-    [ "$(sudo ls -lnT "$HELPERS_REAL" 2>&1 || true)" = "$listing" ] || fail "$about: the folder changed"
+    [ "$(sudo cat "$DATA/service.log" | wc -l)" = "$lines" ] ||
+        fail "$about: the service logged something"
+    [ "$(sudo ls -lnT "$HELPERS_REAL" 2>&1 || true)" = "$listing" ] ||
+        fail "$about: the folder changed"
 }
 HELPERS=/Library/PrivilegedHelperTools
 HELPERS_REAL=$HELPERS
@@ -432,7 +459,8 @@ ran "helpers folder others could change"
 # --- 10f. The script's other refusals, and its environment ------------------------
 
 before=$(job_setting pid)
-if sudo /usr/bin/env -i "$postinstall_again" "$pkg" /Applications /Volumes/Other 2> "$work/refused.txt"; then
+if sudo /usr/bin/env -i "$postinstall_again" "$pkg" /Applications /Volumes/Other \
+    2> "$work/refused.txt"; then
     fail "the install went ahead on another disk"
 fi
 grep -qF "only on the startup disk" "$work/refused.txt" || fail "it was refused for another reason"
@@ -488,7 +516,8 @@ cat "$work/kept.txt"
 grep -qF "the policy in use is not kept" "$work/kept.txt" ||
     fail "the policy in use was kept from under a folder others can change"
 sudo /usr/bin/env -i "$postinstall_again" "$pkg" /Applications / > "$work/kept.txt" 2>&1
-grep -qF "the policy in use is kept" "$work/kept.txt" || fail "this tested nothing: no policy is kept"
+grep -qF "the policy in use is kept" "$work/kept.txt" ||
+    fail "this tested nothing: no policy is kept"
 service_is_right
 [ "$(sha "$STATE")" = "$state" ] || fail "the owner was lost"
 ran "policy kept only from root's folders"
@@ -499,7 +528,8 @@ ran "policy kept only from root's folders"
 sudo mkdir "$FOLDER.old" "$FOLDER.next"
 sudo touch "$FOLDER.policy"
 sudo /usr/bin/env -i "$FOLDER/uninstall.sh"
-for path in "$APP" "$FOLDER" "$FOLDER.old" "$FOLDER.next" "$FOLDER.policy" "$DATA" "$PLIST" "$LINK"; do
+for path in "$APP" "$FOLDER" "$FOLDER.old" "$FOLDER.next" "$FOLDER.policy" "$DATA" "$PLIST" \
+    "$LINK"; do
     [ ! -e "$path" ] && [ ! -L "$path" ] || fail "$path is left"
 done
 status=0
@@ -590,7 +620,8 @@ installed_without_link() { # <what it is about> <paths to compare, as they were>
     cat "$work/place.txt"
     service_is_right
     grep -qF "the ubc-vpn command is not linked" "$work/place.txt" || fail "$about: nothing said so"
-    grep -qF "\"$BIN/ubc-vpn\"" "$work/place.txt" || fail "$about: the full path was not given, quoted"
+    grep -qF "\"$BIN/ubc-vpn\"" "$work/place.txt" ||
+        fail "$about: the full path was not given, quoted"
     grep -qF "not with sudo" "$work/place.txt" || fail "$about: it did not say not to use sudo"
     after=$(describe "$@")
     [ "$after" = "$before" ] || fail "$about: it changed: $after"
@@ -618,7 +649,8 @@ installed_without_link "/usr/local/bin the user's" /usr/local/bin
 # Our own link, in such a folder: it is not ours to change or remove there.
 sudo -u "#501" ln -s "$BIN/ubc-vpn" "$LINK"
 installed_without_link "our link in the user's folder" "$LINK" /usr/local/bin
-[ "$(readlink "$LINK")" = "$BIN/ubc-vpn" ] || fail "the removal took a link in a folder the user can change"
+[ "$(readlink "$LINK")" = "$BIN/ubc-vpn" ] ||
+    fail "the removal took a link in a folder the user can change"
 sudo rm -f "$LINK"
 sudo chown root:wheel /usr/local/bin
 sudo chmod 755 /usr/local/bin
@@ -655,7 +687,8 @@ installed_without_link "no /usr/local/bin" /usr/local
 [ ! -e /usr/local/bin ] || fail "the install made /usr/local/bin"
 sudo mv "$work/bin-aside" /usr/local/bin
 
-[ "$(stat -f '%Su:%Sg %Lp' /usr/local/bin)" = "$owned_by_root" ] || fail "the test left /usr/local/bin as $(stat -f '%Su:%Sg %Lp' /usr/local/bin)"
+left=$(stat -f '%Su:%Sg %Lp' /usr/local/bin)
+[ "$left" = "$owned_by_root" ] || fail "the test left /usr/local/bin as $left"
 sudo rm -rf "$place"
 ran "nothing else changed in /usr/local"
 
@@ -680,7 +713,8 @@ sudo chmod 755 "$APP/Contents/MacOS/UBC VPN"
 for name in $LIBRARIES; do
     echo planted | sudo tee "$BIN/$name" > /dev/null
 done
-echo '{"gateway":"planted.example.test","pins":[]}' | sudo tee "$APP/Contents/Resources/policy.json" > /dev/null
+echo '{"gateway":"planted.example.test","pins":[]}' |
+    sudo tee "$APP/Contents/Resources/policy.json" > /dev/null
 sudo /usr/bin/env -i "$postinstall" "$pkg" /Applications /
 [ ! -e "$work/ran-from-app" ] || fail "the install ran something from the app"
 service_is_right

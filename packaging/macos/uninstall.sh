@@ -1,13 +1,15 @@
 #!/bin/bash -p
-# Removes UBC VPN from this Mac: a .pkg has no uninstall of its own. Run it in
-# Terminal:
+# Removes UBC VPN from this Mac: a .pkg has no uninstall of its own.
+#
+# Usage, in Terminal, with no arguments:
 #
 #   sudo /Library/PrivilegedHelperTools/io.github.nima-hs.ubc-vpn/uninstall.sh
 #
 # It stops the service, which removes its routes and DNS first, and removes the
 # service and its folder, the policy and the state, the app, the `ubc-vpn`
 # command and the record of the package. Each user's own settings stay in their
-# ~/Library/Application Support/UBC VPN, as on the other systems.
+# ~/Library/Application Support/UBC VPN, as on the other systems. It reads
+# nothing from the environment.
 set -euo pipefail
 
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -25,10 +27,14 @@ CLIENT="$APP/Contents/Resources/bin/ubc-vpn"
 # shellcheck source=ownership.sh
 . "$FOLDER/ownership.sh"
 
-[ "$(id -u)" = 0 ] || { echo "Run this with sudo." >&2; exit 1; }
+fail() { echo "error: $*" >&2; exit 1; }
+
+[ "$(id -u)" = 0 ] || fail "run this with sudo: sudo \"$FOLDER/uninstall.sh\""
 # This runs the service as root, and removes things, from these folders.
 for folder in / /Library "$HELPERS"; do
-    only_root_changes "$folder" || { echo "Only root must be able to change $folder." >&2; exit 1; }
+    only_root_changes "$folder" ||
+        fail "only root must be able to change $folder, so nothing was removed." \
+            "Make it root's, with no group or other write and no access list, and run this again."
 done
 
 /usr/bin/env -i "$FOLDER/ubc-vpn-service" uninstall
