@@ -1159,8 +1159,11 @@ fn full_looking_every(millis: u64) -> (Rig, Peer) {
     (rig, alice)
 }
 
+/// Something played on a rig.
+type Spoil = fn(&Rig);
+
 /// The ways a block in effect can stop holding, each played on a rig.
-const BLOCK_LOST: [(&str, fn(&Rig)); 6] = [
+const BLOCK_LOST: [(&str, Spoil); 6] = [
     ("tampered with", |rig| rig.fake.tamper_with_dns_block()),
     ("taken over", |rig| rig.fake.set_foreign_block(true)),
     ("another port", |rig| rig.fake.set_other_port(true)),
@@ -1248,8 +1251,9 @@ fn a_block_that_cannot_be_removed_is_removed_before_the_next_connect() {
     assert!(left.dns_block.is_some(), "the block went");
     assert_eq!(left.full_tunnel, None);
     rig.fake.set_failure(Op::UnblockDns, None);
-    let state = alice.connect_ends(good());
-    assert_eq!(mode_of(&state), TunnelMode::Split, "{state:?}");
+    // The session was logged off, so this connect needs a new login. It
+    // cleans up before it gets that far.
+    assert_eq!(alice.connect_ends(good()), ConnState::LoginNeeded);
     assert_eq!(rig.fake.applied().dns_block, None);
 }
 
@@ -1258,7 +1262,7 @@ fn a_block_that_cannot_be_removed_is_removed_before_the_next_connect() {
 // never added before the block is there.
 #[test]
 fn a_block_that_cannot_be_made_fails_the_connect() {
-    let spoils: [(&str, fn(&Rig), bool); 3] = [
+    let spoils: [(&str, Spoil, bool); 3] = [
         (
             "refused",
             |rig| {
