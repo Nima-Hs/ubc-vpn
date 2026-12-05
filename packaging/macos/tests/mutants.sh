@@ -62,6 +62,13 @@ fi
 sudo chmod go-w /Library
 pkill -x "UBC VPN" 2> /dev/null || true
 sudo launchctl bootout "system/$LABEL" 2> /dev/null || true
+# A job left that ignores SIGTERM, as installer.sh's section 12c loads, would
+# hold the label for a minute.
+sudo launchctl kill SIGKILL "system/$LABEL" 2> /dev/null || true
+for _ in $(seq 150); do
+    sudo launchctl print "system/$LABEL" > /dev/null 2>&1 || break
+    sleep 0.5
+done
 sudo rm -f "/Library/LaunchDaemons/$LABEL.plist" /usr/local/bin/ubc-vpn
 sudo rm -rf "/Applications/UBC VPN.app" "$FOLDER" "$FOLDER.next" "$FOLDER.old" \
     "$FOLDER.policy" "/Library/Application Support/UBC VPN"

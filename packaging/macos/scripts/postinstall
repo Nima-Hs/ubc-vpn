@@ -154,6 +154,9 @@ if ! /usr/bin/env -i "$FOLDER/ubc-vpn-service" install --policy "$here/policy.js
                 fi
                 sleep 0.2
             done
+            # The hint works even when bootout failed after the job's file
+            # went: uninstall.sh runs `ubc-vpn-service uninstall`, which
+            # boots the job out by its label, not by its file.
             if [ -n "$known" ] || [ -e "$JOB" ] || [ -L "$JOB" ]; then
                 rm -f "$KEPT"
                 echo "error: ubc-vpn postinstall: the failed install could not be removed." \

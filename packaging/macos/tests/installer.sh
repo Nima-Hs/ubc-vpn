@@ -697,7 +697,15 @@ run_stuck() { # <what it is about>: the install fails, and says why
         "$work/stuck.txt" || fail "$1: launchctl was not tried"
 }
 # The job a failed install may leave loaded: under our label, doing nothing.
+# With "stubborn", one that ignores SIGTERM, which launchd kills only after
+# ExitTimeOut, a minute: past the ten seconds postinstall waits for it.
 load_a_job() {
+    local program="<string>/bin/sleep</string><string>3600</string>" extra=""
+    if [ "${1:-}" = stubborn ]; then
+        program="<string>/bin/sh</string><string>-c</string>"
+        program="$program<string>trap '' TERM; while :; do /bin/sleep 1; done</string>"
+        extra="<key>ExitTimeOut</key><integer>60</integer>"
+    fi
     sudo tee "$PLIST" > /dev/null << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -706,9 +714,10 @@ load_a_job() {
   <key>Label</key>
   <string>$LABEL</string>
   <key>ProgramArguments</key>
-  <array><string>/bin/sleep</string><string>3600</string></array>
+  <array>$program</array>
   <key>RunAtLoad</key>
   <true/>
+  $extra
 </dict>
 </plist>
 EOF
@@ -718,11 +727,11 @@ EOF
     [ -n "$(print_job)" ] || fail "this tests nothing: the job is not loaded"
 }
 removed_by_launchctl() { # <what it is about>
+    [ ! -e "$PLIST" ] || fail "$1: the job's file is left"
+    [ -z "$(print_job)" ] || fail "$1: launchd still knows the job"
     if grep -qF "the failed install could not be removed" "$work/stuck.txt"; then
         fail "$1: it said the removal failed, when launchctl removed it"
     fi
-    [ ! -e "$PLIST" ] || fail "$1: the job's file is left"
-    [ -z "$(print_job)" ] || fail "$1: launchd still knows the job"
     [ ! -e "$FOLDER" ] || fail "$1: the folder stays, with no job to need it"
     [ ! -e "$FOLDER.next" ] && [ ! -e "$FOLDER.old" ] && [ ! -e "$FOLDER.policy" ] ||
         fail "$1: the failed install left something else behind"
@@ -738,6 +747,26 @@ removed_by_launchctl "a job loaded"
 ran "failed first install, removal fails, job loaded"
 
 # --- 12c. When launchctl cannot remove it either, the folder stays, and it says so ---
+
+# A job that will not stop within the wait: its file goes, but launchd still
+# knows it, so the folder stays for it.
+load_a_job stubborn
+run_stuck "a job that will not stop"
+grep -qF "error: ubc-vpn postinstall: the failed install could not be removed" "$work/stuck.txt" ||
+    fail "a job that will not stop: nothing said the removal failed"
+grep -qF "sudo \"$FOLDER/uninstall.sh\"" "$work/stuck.txt" ||
+    fail "a job that will not stop: it did not say what to run"
+[ -f "$SERVICE" ] || fail "a job that will not stop: the folder went, while launchd still has the job"
+[ -n "$(print_job)" ] || fail "this tested nothing: the job stopped within the wait"
+sudo launchctl kill SIGKILL "$JOB" 2> /dev/null || true
+for _ in $(seq 150); do
+    if [ -z "$(print_job)" ]; then break; fi
+    sleep 0.5
+done
+[ -z "$(print_job)" ] || fail "the job that would not stop is still there"
+sudo rm -f "$PLIST"
+sudo rm -rf "$FOLDER"
+ran "failed first install, job will not stop"
 
 # The job's file cannot be removed, even by root, while it is immutable.
 load_a_job

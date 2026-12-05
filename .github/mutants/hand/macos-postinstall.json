@@ -25,6 +25,38 @@
       "id" : "postinstall-s2-helpers-unchecked",
       "replace" : "    :\n",
       "test" : "UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash packaging/macos/tests/mutants.sh"
+    },
+    {
+      "expect" : "error: a job loaded: launchd still knows the job",
+      "file" : "packaging/macos/scripts/postinstall",
+      "find" : "            /bin/launchctl bootout \"system/$LABEL\" > /dev/null 2>&1 || true\n",
+      "id" : "postinstall-fallback-no-bootout",
+      "replace" : "            :\n",
+      "test" : "UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash packaging/macos/tests/mutants.sh"
+    },
+    {
+      "expect" : "error: a job loaded: the job's file is left",
+      "file" : "packaging/macos/scripts/postinstall",
+      "find" : "            rm -f \"$JOB\" || true\n",
+      "id" : "postinstall-fallback-plist-kept",
+      "replace" : "            :\n",
+      "test" : "UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash packaging/macos/tests/mutants.sh"
+    },
+    {
+      "expect" : "error: a job that will not stop: nothing said the removal failed",
+      "file" : "packaging/macos/scripts/postinstall",
+      "find" : "            known=1\n",
+      "id" : "postinstall-fallback-still-loaded-ignored",
+      "replace" : "            known=\n",
+      "test" : "UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash packaging/macos/tests/mutants.sh"
+    },
+    {
+      "expect" : "error: nothing said the removal failed",
+      "file" : "packaging/macos/scripts/postinstall",
+      "find" : " || [ -e \"$JOB\" ] || [ -L \"$JOB\" ]; then",
+      "id" : "postinstall-fallback-plist-unchecked",
+      "replace" : "; then",
+      "test" : "UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash packaging/macos/tests/mutants.sh"
     }
   ],
   "os" : [
