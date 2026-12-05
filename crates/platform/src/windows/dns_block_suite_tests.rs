@@ -10,12 +10,15 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use windows_sys::Win32::Foundation::FWP_E_WRONG_SESSION;
+
 use super::dns::WinDns;
 use super::dns_block::{Found, Interface, PROVIDER, Session, System};
 use super::filter_engine::{NEIGHBOUR_SUBLAYER, Others, Windows, number};
 use super::filter_engine_tests::{adapters, address, is_for, leaves, on_runner};
 use super::routes::luid;
 use super::routes_tests::{ran, step, turn, wintun};
+use super::security::os_error;
 use super::wintun::drain;
 use super::{hyperv_firewall, hyperv_rules};
 use crate::suite::{BlockInterfaces, BlockWorld, Missing, Probe, check_dns_block};
@@ -132,9 +135,19 @@ impl BlockWorld for Runner {
     }
 
     fn put_theirs(&self, beside: bool) -> std::result::Result<(), Missing> {
-        let theirs = Others::under_ours(beside).expect("somebody else's objects");
-        *lock(&self.theirs) = Some(theirs);
-        Ok(())
+        let wrong_session = os_error(FWP_E_WRONG_SESSION.cast_unsigned());
+        match Others::under_ours(beside) {
+            Ok(theirs) => {
+                *lock(&self.theirs) = Some(theirs);
+                Ok(())
+            }
+            // Seen on a runner: the sublayer of a dynamic session takes no
+            // filter of another session's.
+            Err(error) if beside && error == wrong_session => Err(Missing::Os(
+                "Windows refuses another session's filter in our session's sublayer",
+            )),
+            Err(error) => panic!("somebody else's objects: {error:?}"),
+        }
     }
 
     fn theirs_are_there(&self) -> bool {
