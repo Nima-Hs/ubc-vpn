@@ -165,7 +165,7 @@ const FOREIGN: &str = "{0D1E2F3A-4B5C-4D6E-8F70-81929A0B0C0D}";
 
 impl Drop for DnsCleanup {
     fn drop(&mut self) {
-        let _ = WinDns.clear_split_dns();
+        let _ = WinDns::new().clear_split_dns();
         let _ = delete_rule_at(POLICY, FOREIGN);
         let _ = delete_rule_at(LOCAL, FOREIGN);
         // A group-policy table left empty still makes Windows ignore every
@@ -195,7 +195,7 @@ fn passes_the_shared_dns_suite_with_servers_of_its_own() {
     std::thread::sleep(Duration::from_secs(3));
     let asked = Asked::default();
     let _servers = SERVERS.map(|server| Server::start(server, asked.clone()));
-    suite::check_dns(&WinDns, tunnel, &|name| resolvers_for(&asked, name));
+    suite::check_dns(&WinDns::new(), tunnel, &|name| resolvers_for(&asked, name));
     ran("dns");
 }
 
@@ -221,45 +221,51 @@ fn refuses_split_dns_while_group_policy_rules_exist() {
     };
     let catch_all = [SERVERS[1]];
     write_rule_at(POLICY, FOREIGN, &theirs, None, Lifetime::Lasting).unwrap();
-    assert_eq!(WinDns.set_split_dns("", &chosen()), Err(Error::Unsupported));
-    assert_eq!(WinDns.split_dns_matches(&chosen()), Verified::No);
     assert_eq!(
-        WinDns.set_catch_all_dns(&catch_all),
+        WinDns::new().set_split_dns("", &chosen()),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(WinDns::new().split_dns_matches(&chosen()), Verified::No);
+    assert_eq!(
+        WinDns::new().set_catch_all_dns(&catch_all),
         Err(Error::Unsupported),
         "catch-all under a policy table with rules"
     );
     // The table is empty now, and still there.
     delete_rule_at(POLICY, FOREIGN).unwrap();
     assert_eq!(
-        WinDns.set_split_dns("", &chosen()),
+        WinDns::new().set_split_dns("", &chosen()),
         Err(Error::Unsupported),
         "set under an empty policy table"
     );
     assert_eq!(
-        WinDns.set_catch_all_dns(&catch_all),
+        WinDns::new().set_catch_all_dns(&catch_all),
         Err(Error::Unsupported),
         "catch-all under an empty policy table"
     );
     let catch_all_key = super::dns::read_rule_at(LOCAL, super::dns::CATCH_ALL);
     assert_eq!(catch_all_key, Ok(None), "a refused catch-all wrote nothing");
     rules.remove_policy_table();
-    WinDns
+    WinDns::new()
         .set_split_dns("", &chosen())
         .expect("set once the policy is gone");
-    assert_eq!(WinDns.split_dns_matches(&chosen()), Verified::Unobservable);
-    WinDns
+    assert_eq!(
+        WinDns::new().split_dns_matches(&chosen()),
+        Verified::Unobservable
+    );
+    WinDns::new()
         .set_catch_all_dns(&catch_all)
         .expect("catch-all once the policy is gone");
     assert_eq!(
-        WinDns.catch_all_dns_matches(&catch_all),
+        WinDns::new().catch_all_dns_matches(&catch_all),
         Verified::Unobservable
     );
     // An empty table appearing after the rules were set: not in effect.
     write_rule_at(POLICY, FOREIGN, &theirs, None, Lifetime::Lasting).unwrap();
     delete_rule_at(POLICY, FOREIGN).unwrap();
-    assert_eq!(WinDns.split_dns_matches(&chosen()), Verified::No);
+    assert_eq!(WinDns::new().split_dns_matches(&chosen()), Verified::No);
     assert_eq!(
-        WinDns.catch_all_dns_matches(&catch_all),
+        WinDns::new().catch_all_dns_matches(&catch_all),
         Verified::No,
         "catch-all check under an empty policy table"
     );
@@ -369,9 +375,9 @@ fn records_whether_the_effective_rule_table_follows_our_keys() {
     let _rules = DnsCleanup::new();
     let namespace = ".suite.example";
     let before = effective_lists(namespace);
-    WinDns.set_split_dns("", &chosen()).unwrap();
+    WinDns::new().set_split_dns("", &chosen()).unwrap();
     let appeared = until_effective(namespace, true);
-    WinDns.clear_split_dns().unwrap();
+    WinDns::new().clear_split_dns().unwrap();
     let removed = until_effective(namespace, false);
     println!("NRPT-EFFECTIVE before={before} appeared={appeared:?} removed={removed:?}");
     ran("dns effective");
@@ -384,8 +390,11 @@ fn another_rule_for_our_domain_is_not_in_effect() {
     let _turn = turn();
     let Some(_wintun) = wintun() else { return };
     let _rules = DnsCleanup::new();
-    WinDns.set_split_dns("", &chosen()).unwrap();
-    assert_eq!(WinDns.split_dns_matches(&chosen()), Verified::Unobservable);
+    WinDns::new().set_split_dns("", &chosen()).unwrap();
+    assert_eq!(
+        WinDns::new().split_dns_matches(&chosen()),
+        Verified::Unobservable
+    );
     let rule = |name: &str| Rule {
         names: vec![name.to_string()],
         servers: "192.0.2.99".to_string(),
@@ -399,13 +408,17 @@ fn another_rule_for_our_domain_is_not_in_effect() {
         ".SUITE.example.",
     ] {
         write_rule_at(LOCAL, FOREIGN, &rule(taken), None, Lifetime::Lasting).unwrap();
-        assert_eq!(WinDns.split_dns_matches(&chosen()), Verified::No, "{taken}");
+        assert_eq!(
+            WinDns::new().split_dns_matches(&chosen()),
+            Verified::No,
+            "{taken}"
+        );
     }
     // A rule above ours, or beside it, takes nothing.
     for apart in [".example", ".notsuite.example"] {
         write_rule_at(LOCAL, FOREIGN, &rule(apart), None, Lifetime::Lasting).unwrap();
         assert_eq!(
-            WinDns.split_dns_matches(&chosen()),
+            WinDns::new().split_dns_matches(&chosen()),
             Verified::Unobservable,
             "{apart}"
         );
@@ -413,7 +426,7 @@ fn another_rule_for_our_domain_is_not_in_effect() {
     let theirs = rule(".host.suite.example");
     write_rule_at(LOCAL, FOREIGN, &theirs, None, Lifetime::Lasting).unwrap();
     // Clearing ours leaves theirs alone.
-    WinDns.clear_split_dns().unwrap();
+    WinDns::new().clear_split_dns().unwrap();
     let still = super::dns::read_rule_at(LOCAL, FOREIGN).unwrap();
     assert_eq!(still.map(|rule| rule.names), Some(theirs.names));
     ran("dns foreign");
@@ -440,9 +453,12 @@ fn a_rule_key_another_owner_made_first_is_not_ours() {
         Lifetime::Lasting,
     )
     .unwrap();
-    assert_eq!(WinDns.split_dns_matches(&chosen()), Verified::No);
-    WinDns.set_split_dns("", &chosen()).unwrap();
-    assert_eq!(WinDns.split_dns_matches(&chosen()), Verified::Unobservable);
+    assert_eq!(WinDns::new().split_dns_matches(&chosen()), Verified::No);
+    WinDns::new().set_split_dns("", &chosen()).unwrap();
+    assert_eq!(
+        WinDns::new().split_dns_matches(&chosen()),
+        Verified::Unobservable
+    );
     ran("dns owner");
 }
 
@@ -492,8 +508,11 @@ fn our_rules_do_not_outlast_a_restart() {
     let first = super::dns::RULES[0];
     write_rule_at(LOCAL, first, &ours[0], None, Lifetime::Lasting).unwrap();
     assert_eq!(lasting_child_of(&format!(r"{LOCAL}\{first}")), 0);
-    WinDns.set_split_dns("", &many).unwrap();
-    assert_eq!(WinDns.split_dns_matches(&many), Verified::Unobservable);
+    WinDns::new().set_split_dns("", &many).unwrap();
+    assert_eq!(
+        WinDns::new().split_dns_matches(&many),
+        Verified::Unobservable
+    );
     assert_eq!(ours.len(), 2);
     for id in &super::dns::RULES[..ours.len()] {
         assert_eq!(
@@ -544,7 +563,7 @@ fn passes_the_shared_catch_all_dns_check() {
         }
     };
     suite::check_catch_all_dns(
-        &WinDns,
+        &WinDns::new(),
         tunnel,
         &|name| resolvers_for(&asked, name),
         &theirs,
@@ -552,9 +571,9 @@ fn passes_the_shared_catch_all_dns_check() {
 
     let catch_all = super::dns::CATCH_ALL;
     assert_eq!(super::dns::read_rule_at(LOCAL, catch_all), Ok(None));
-    WinDns.set_catch_all_dns(&[SERVERS[1]]).unwrap();
+    WinDns::new().set_catch_all_dns(&[SERVERS[1]]).unwrap();
     let volatile = lasting_child_of(&format!(r"{LOCAL}\{catch_all}"));
-    WinDns.clear_split_dns().unwrap();
+    WinDns::new().clear_split_dns().unwrap();
     assert_eq!(volatile, ERROR_CHILD_MUST_BE_VOLATILE);
     assert_eq!(super::dns::read_rule_at(LOCAL, catch_all), Ok(None));
     ran("dns catch all");
@@ -581,8 +600,83 @@ fn passes_the_shared_live_route_change_check() {
     let asked = Asked::default();
     let _servers = SERVERS.map(|server| Server::start(server, asked.clone()));
     let routes = WinRoutes::unchecked(&dir);
-    suite::check_live_route_change(&routes, &WinDns, tunnel, &|name| {
+    suite::check_live_route_change(&routes, &WinDns::new(), tunnel, &|name| {
         resolvers_for(&asked, name)
     });
     ran("live route change");
+}
+
+/// A route to `server` alone, by the interface and router of the route
+/// Windows would take to it now, taken away when dropped.
+struct HostRoute(windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPFORWARD_ROW2);
+
+impl HostRoute {
+    fn add(server: Ipv4Addr) -> Self {
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            CreateIpForwardEntry2, InitializeIpForwardEntry, MIB_IPFORWARD_ROW2,
+        };
+        let best = super::routes::best_route(server).expect("a route to the server");
+        // SAFETY: plain data for which all zeroes is valid; then initialised.
+        let mut row: MIB_IPFORWARD_ROW2 = unsafe { std::mem::zeroed() };
+        // SAFETY: the pointer is to a valid row.
+        unsafe { InitializeIpForwardEntry(&mut row) };
+        row.InterfaceLuid = best.InterfaceLuid;
+        row.NextHop = best.NextHop;
+        row.DestinationPrefix.Prefix = super::routes::v4(server);
+        row.DestinationPrefix.PrefixLength = 32;
+        // SAFETY: the row is valid and initialised.
+        super::routes::checked(unsafe { CreateIpForwardEntry2(&row) }).expect("add the route");
+        Self(row)
+    }
+}
+
+impl Drop for HostRoute {
+    fn drop(&mut self) {
+        use windows_sys::Win32::NetworkManagement::IpHelper::DeleteIpForwardEntry2;
+        // SAFETY: the row is the one added.
+        let _ = unsafe { DeleteIpForwardEntry2(&self.0) };
+    }
+}
+
+// Security rule: Windows asks a server it knows over HTTPS, which the block
+// does not see, so full mode is refused when another program's rule names
+// one that a route around the halves reaches by the card.
+#[test]
+fn a_known_https_server_reached_by_the_card_refuses_the_block() {
+    if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted") {
+        return println!("not on a GitHub-hosted runner");
+    }
+    let _turn = turn();
+    let Some(_wintun) = wintun() else { return };
+    let _rules = DnsCleanup::new();
+    let server = Ipv4Addr::new(1, 1, 1, 1);
+    let known = super::dns::known_servers().unwrap();
+    assert!(known.contains(&server.into()), "{known:?}");
+    let theirs = Rule {
+        names: vec![".https.example".to_string()],
+        servers: server.to_string(),
+    };
+    write_rule_at(LOCAL, FOREIGN, &theirs, None, Lifetime::Lasting).unwrap();
+    let lists = super::dns::others_servers().unwrap();
+    assert!(
+        lists.iter().any(|list| list.contains("1.1.1.1")),
+        "{lists:?}"
+    );
+    // Only the default route reaches it, which the halves beat.
+    assert_eq!(
+        WinDns::new().dns_block_possible(),
+        Ok(crate::DnsBlock::Possible)
+    );
+    let route = HostRoute::add(server);
+    assert_eq!(
+        WinDns::new().dns_block_possible(),
+        Ok(crate::DnsBlock::OtherPort)
+    );
+    drop(route);
+    delete_rule_at(LOCAL, FOREIGN).unwrap();
+    assert_eq!(
+        WinDns::new().dns_block_possible(),
+        Ok(crate::DnsBlock::Possible)
+    );
+    ran("dns block https");
 }

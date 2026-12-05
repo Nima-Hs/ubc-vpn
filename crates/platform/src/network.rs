@@ -755,6 +755,10 @@ pub trait Dns: Send + Sync {
     /// catch-all drops it. An OS whose catch-all takes those names changes
     /// nothing, and fails all the same without the block or the catch-all.
     ///
+    /// What is claimed is read from the OS each time: where it shows none,
+    /// there is none, so an OS that takes nothing here never has a claim. A
+    /// claim goes with its tunnel.
+    ///
     /// # Errors
     ///
     /// [`Error::NotFound`] without the block or the catch-all. After any
