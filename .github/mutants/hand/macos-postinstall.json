@@ -1,0 +1,38 @@
+{
+  "artifacts" : [
+    {
+      "name" : "ubc-vpn-macos-arm64-pkg-unsigned",
+      "workflow" : "installer-macos.yml"
+    },
+    {
+      "name" : "installer-stage-macos",
+      "workflow" : "installer-macos.yml"
+    }
+  ],
+  "mutants" : [
+    {
+      "expect" : "error: /Library open to its group: postinstall did not refuse /Library itself",
+      "file" : "packaging/macos/scripts/postinstall",
+      "find" : "only_root_changes /Library || refuse_folder /Library\n",
+      "id" : "postinstall-s1-library-unchecked",
+      "replace" : ":\n",
+      "test" : "UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash packaging/macos/tests/mutants.sh"
+    },
+    {
+      "expect" : "error: /Library/PrivilegedHelperTools open to its group: postinstall did not refuse /Library/PrivilegedHelperTools itself",
+      "file" : "packaging/macos/scripts/postinstall",
+      "find" : "    only_root_changes \"$HELPERS\" || refuse_folder \"$HELPERS\"\n",
+      "id" : "postinstall-s2-helpers-unchecked",
+      "replace" : "    :\n",
+      "test" : "UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash packaging/macos/tests/mutants.sh"
+    }
+  ],
+  "os" : [
+    "macos"
+  ],
+  "paths" : [
+    "packaging/macos/"
+  ],
+  "setup" : "UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash packaging/macos/tests/mutants.sh setup",
+  "timeout" : 1800
+}

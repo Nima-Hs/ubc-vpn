@@ -181,6 +181,12 @@ jobs:
           read -r hash file < ubc-vpn.pkg.sha256
           printf '### %s\n\nSHA-256: `%s`\n\n' "$file" "$hash" >> "$GITHUB_STEP_SUMMARY"
 
+      # SHA256SUMS lists every file of an artifact, for the hand-written
+      # mutants (.github/mutants/hand/macos-postinstall.json), which check
+      # what they download against it.
+      - name: List the .pkg's files
+        working-directory: app/dist
+        run: shasum -a 256 ubc-vpn-*-arm64.pkg ubc-vpn.pkg.sha256 > SHA256SUMS
       - name: Keep the .pkg
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -188,16 +194,20 @@ jobs:
           path: |
             app/dist/ubc-vpn-*-arm64.pkg
             app/dist/ubc-vpn.pkg.sha256
+            app/dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
-      # A tarball, to keep the modes. For the job below only.
+      # A tarball, to keep the modes. For the jobs below and the mutants only.
       - name: Pack the stage
-        run: tar -C app -czf stage.tar.gz stage
+        run: |
+          mkdir stage-artifact
+          tar -C app -czf stage-artifact/stage.tar.gz stage
+          (cd stage-artifact && shasum -a 256 stage.tar.gz > SHA256SUMS)
       - name: Pass the stage on
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer-stage-macos
-          path: stage.tar.gz
+          path: stage-artifact/
           if-no-files-found: error
           retention-days: 1
       - name: Keep the source of the LGPL libraries
