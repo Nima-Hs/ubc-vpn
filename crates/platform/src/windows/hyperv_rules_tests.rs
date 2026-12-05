@@ -69,6 +69,21 @@ fn routes_that_touch_are_one_range() {
     assert_eq!(blocked(&inside, &[], &edges), ["192.0.2.1-192.0.2.254"]);
 }
 
+// A half of another interface's ties with ours, and the halves win.
+#[test]
+fn a_route_as_wide_as_a_half_is_not_around_it() {
+    let halves = [route("0.0.0.0", 1, CARD), route("8000::", 1, CARD)];
+    assert_eq!(blocked(&halves, &[], &[]), Vec::<String>::new());
+}
+
+#[test]
+fn an_address_cuts_only_its_own_family() {
+    // `::/96` holds numbers as small as IPv4 addresses.
+    let routes = [route("::", 96, CARD)];
+    let host = [ip("192.0.2.10")];
+    assert_eq!(blocked(&routes, &[], &host), ["::-::ffff:ffff"]);
+}
+
 #[test]
 fn nothing_to_block_writes_no_rule() {
     assert_eq!(
