@@ -353,6 +353,17 @@ thread_local! {
     /// Runs on this thread between writing an add's journal row and adding
     /// its route, where a crash would stop it.
     pub(super) static BEFORE_ADD: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+    /// Makes the next read of the IPv6 table on this thread fail, once.
+    pub(super) static TABLE6_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The IPv6 table, or the failure a test asked for.
+fn read_table6() -> Result<Vec<route_socket::Route6>> {
+    #[cfg(test)]
+    if TABLE6_FAILS.with(|fails| fails.replace(false)) {
+        return Err(Error::Failed("the IPv6 table, failed by a test".into()));
+    }
+    route_socket::table6()
 }
 
 /// The routing table, with the journal of the routes this product added.
@@ -435,7 +446,7 @@ impl MacRoutes {
                 Prefix::V4(_) => present(&table, &row),
                 // An IPv6 table that cannot be read is no reason to leave
                 // the IPv4 routes: the IPv6 rows stay, and it is said.
-                Prefix::V6(..) => match table6.get_or_insert_with(route_socket::table6) {
+                Prefix::V6(..) => match table6.get_or_insert_with(read_table6) {
                     Ok(table6) => present(table6, &row),
                     Err(error) => {
                         failed = Some(error.clone());

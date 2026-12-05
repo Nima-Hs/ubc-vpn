@@ -15,8 +15,8 @@ use std::path::Path;
 
 use super::route_socket::{self, Change, Interface, Route, Route6};
 use super::routes::{
-    MacRoutes, OURS, Present, Tables, counts, foreign_half, halves, ipv6_block, present, through,
-    winners,
+    MacRoutes, OURS, Present, TABLE6_FAILS, Tables, counts, foreign_half, halves, ipv6_block,
+    present, through, winners,
 };
 use super::routes_tests::{
     Cleanup, Outsider, UP, Utun, alone_as_root_in, dumped, find, index_of, interface, ip,
@@ -200,10 +200,12 @@ fn ipv6_is_refused_only_when_it_could_leak() {
     let leaks = [
         route6("::/0", 4, 0),
         route6("2001:db8:1::/48", 4, 0),
-        // Teredo's, one on a down interface, and one wider than link-local.
+        // Teredo's, one on a down interface, and two wider than link-local:
+        // one beside it, and one holding it, which is not local either.
         route6("2001::/32", 4, 0),
         route6("2001:db8:1::/48", 5, 0),
         route6("fe00::/9", 4, 0),
+        route6("fe80::/9", 4, 0),
         route6("fd00::/8", 4, 0),
         route6("::2/128", 1, 0),
     ];
@@ -409,6 +411,26 @@ fn passes_the_shared_full_tunnel_check() {
         assert_eq!((added, removed), (Ok(Ipv6Block::Blocked), Ok(())));
         assert_eq!(before.len(), 1, "the tunnel route");
         assert_eq!(after, before, "the tunnel route went too");
+
+        say("STEP: an IPv6 table that cannot be read");
+        let added = routes.add_full_tunnel(&device.name);
+        TABLE6_FAILS.with(|fails| fails.set(true));
+        let failed = routes.remove_full_tunnel(&device.name);
+        TABLE6_FAILS.with(|fails| fails.set(false));
+        let (kept, there) = (journal_rows(&dir), halves_there());
+        let removed = routes.remove_full_tunnel(&device.name);
+        assert_eq!(added, Ok(Ipv6Block::Blocked));
+        assert!(
+            matches!(failed, Err(Error::Failed(_))),
+            "the unread table was not said: {failed:?}"
+        );
+        let dests: Vec<String> = kept.iter().map(|r| r.dest.to_string()).collect();
+        assert_eq!(dests, ["::/1", "8000::/1"], "the IPv6 rows were not kept");
+        let v6 = ["::/1", "8000::/1"].map(|half| (half.to_string(), index, true));
+        assert_eq!(there, v6, "only the IPv4 halves go");
+        assert_eq!(removed, Ok(()));
+        assert_eq!(journal_rows(&dir), [], "rows left after the table is read");
+        assert_eq!(halves_there(), []);
     });
 }
 
