@@ -378,7 +378,7 @@ fn hardware(name: &str) -> [u8; 6] {
 
 /// Starts a TCP connection from `sport` to `dest`, and leaves it: only its
 /// first packet is wanted.
-fn syn(sport: u16, dest: SocketAddr) {
+fn syn(sport: u16, dest: SocketAddr) -> bool {
     let family = if dest.is_ipv4() {
         libc::AF_INET
     } else {
@@ -397,13 +397,18 @@ fn syn(sport: u16, dest: SocketAddr) {
     let (local, local_len) = raw(any);
     // SAFETY: the address is live and its length is passed.
     let bound = unsafe { libc::bind(socket.as_raw_fd(), local.as_ptr().cast(), local_len) };
-    assert_eq!(bound, 0, "bind: {}", std::io::Error::last_os_error());
+    if bound != 0 {
+        let error = std::io::Error::last_os_error();
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse, "bind: {error}");
+        return false;
+    }
     // SAFETY: plain flags on a live socket.
     unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
     let (remote, remote_len) = raw(dest);
     // SAFETY: as above. In progress, refused or unreachable: all the same.
     unsafe { libc::connect(socket.as_raw_fd(), remote.as_ptr().cast(), remote_len) };
     thread::sleep(Duration::from_millis(20));
+    true
 }
 
 /// A socket address as the system calls take it: its bytes and length.
@@ -478,7 +483,8 @@ impl World {
         } else {
             dest.v4.into()
         };
-        let sport = next_port();
+        // A port something on the runner holds already is passed over.
+        let mut sport = next_port();
         if probe.forwarded {
             let from: IpAddr = if probe.v6 {
                 SENDER.v6.into()
@@ -489,14 +495,24 @@ impl World {
             self.ingress
                 .write(&frame(self.ingress_mac, from, addr, probe.tcp, segment));
         } else if probe.tcp {
-            syn(sport, (addr, probe.port).into());
+            while !syn(sport, (addr, probe.port).into()) {
+                sport = next_port();
+            }
         } else {
             let any: IpAddr = if probe.v6 {
                 Ipv6Addr::UNSPECIFIED.into()
             } else {
                 Ipv4Addr::UNSPECIFIED.into()
             };
-            let socket = UdpSocket::bind((any, sport)).expect("a socket");
+            let socket = loop {
+                match UdpSocket::bind((any, sport)) {
+                    Ok(socket) => break socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                        sport = next_port();
+                    }
+                    Err(error) => panic!("bind: {error}"),
+                }
+            };
             let _ = socket.send_to(b"dns?", (addr, probe.port));
         }
         sport
