@@ -134,7 +134,7 @@ impl Pf {
 
     pub(super) fn refresh(&self, tunnel: &str) -> Result<()> {
         match self.listed()? {
-            Some(free) if free.iter().any(|name| name == tunnel) => self.block(tunnel),
+            Some(free) if free.first().is_some_and(|first| first == tunnel) => self.block(tunnel),
             _ => Err(Error::NotFound),
         }
     }
@@ -154,7 +154,8 @@ impl Pf {
         Ok(())
     }
 
-    /// Whether any rules are under the anchor, ours or not.
+    /// Whether any rules are under the anchor, ours or not. Errors are
+    /// pf's own: it answers only to root.
     pub(super) fn any(&self) -> Result<bool> {
         let shown = pfctl(&["-a", self.anchor, "-s", "rules"], None)?;
         Ok(!rule_lines(&shown).is_empty())
@@ -178,7 +179,8 @@ impl Pf {
             name == LOOPBACK
                 || device.is_some_and(|device| is_software_tunnel(device, route_socket::kind(name)))
         };
-        if !free.iter().any(|name| name == tunnel) || !free.iter().all(allowed) {
+        let ours = free.first().is_some_and(|first| first == tunnel);
+        if !ours || !free.iter().all(allowed) {
             return Verified::No;
         }
         let on = pfctl(&["-s", "info"], None).map(|info| is_on(&info));
@@ -200,8 +202,10 @@ pub(super) fn is_software_tunnel(device: &Interface, kind: Result<Kind>) -> bool
     point_to_point && made && device.name != LOOPBACK
 }
 
-/// The interfaces DNS may leave by: the loopback one, `tunnel`, and every
-/// other software tunnel in `interfaces`, sorted, each once.
+/// The interfaces DNS may leave by: `tunnel`, the block's own, first; then
+/// the loopback one, and every other software tunnel in `interfaces`,
+/// sorted, each once. The order is how the rules say whose block it is:
+/// pf itself lets every one of them through alike.
 pub(super) fn let_through(
     interfaces: &[Interface],
     tunnel: &str,
@@ -211,13 +215,13 @@ pub(super) fn let_through(
         .iter()
         .filter(|i| is_software_tunnel(i, kind(&i.name)))
         .map(|i| i.name.clone());
-    let mut free: Vec<String> = [LOOPBACK.to_string(), tunnel.to_string()]
-        .into_iter()
+    let mut others: Vec<String> = std::iter::once(LOOPBACK.to_string())
         .chain(tunnels)
+        .filter(|name| name != tunnel)
         .collect();
-    free.sort();
-    free.dedup();
-    free
+    others.sort();
+    others.dedup();
+    std::iter::once(tunnel.to_string()).chain(others).collect()
 }
 
 /// The rules, as pfctl takes them, that let DNS out by `free` alone.

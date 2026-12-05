@@ -108,7 +108,13 @@ fn only_software_tunnels_are_let_through() {
         _ => Ok(ethernet),
     };
     let free = let_through(&interfaces, "utun4", kind);
-    assert_eq!(free, names(&["lo0", "utun3", "utun4"]));
+    assert_eq!(
+        free,
+        names(&["utun4", "lo0", "utun3"]),
+        "the block's own first"
+    );
+    let free = let_through(&interfaces, "utun3", kind);
+    assert_eq!(free, names(&["utun3", "lo0", "utun4"]));
 }
 
 // Security rule: the block is in effect only when pf is on and its own
