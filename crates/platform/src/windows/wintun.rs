@@ -23,6 +23,8 @@ type StartSession = unsafe extern "system" fn(*mut c_void, u32) -> *mut c_void;
 type EndSession = unsafe extern "system" fn(*mut c_void);
 type Receive = unsafe extern "system" fn(*mut c_void, *mut u32) -> *mut u8;
 type Release = unsafe extern "system" fn(*mut c_void, *const u8);
+type Allocate = unsafe extern "system" fn(*mut c_void, u32) -> *mut u8;
+type SendPacket = unsafe extern "system" fn(*mut c_void, *const u8);
 type Found = unsafe extern "system" fn() -> isize;
 
 /// The library, loaded from the path CI gives.
@@ -34,6 +36,8 @@ pub(super) struct Wintun {
     end_session: EndSession,
     receive: Receive,
     release: Release,
+    allocate: Allocate,
+    send: SendPacket,
 }
 
 // SAFETY: the functions are documented as callable from any thread, and the
@@ -70,6 +74,10 @@ impl Wintun {
                 release: std::mem::transmute::<Found, Release>(find(
                     b"WintunReleaseReceivePacket\0",
                 )),
+                allocate: std::mem::transmute::<Found, Allocate>(find(
+                    b"WintunAllocateSendPacket\0",
+                )),
+                send: std::mem::transmute::<Found, SendPacket>(find(b"WintunSendPacket\0")),
             })
         }
     }
@@ -91,6 +99,8 @@ impl Wintun {
             end: self.end_session,
             receive: self.receive,
             release: self.release,
+            allocate: self.allocate,
+            send: self.send,
         });
         let adapter = Adapter {
             wintun: self,
@@ -119,6 +129,8 @@ struct Link {
     end: EndSession,
     receive: Receive,
     release: Release,
+    allocate: Allocate,
+    send: SendPacket,
 }
 
 /// Every open adapter's link. An adapter adds its entry when it is created
@@ -149,6 +161,26 @@ pub(super) fn drain(name: &str) -> Vec<Vec<u8>> {
         bytes += size;
     }
     packets
+}
+
+/// Hands `packet` to Windows as if it had come in by the test adapter named
+/// `name`.
+pub(super) fn inject(name: &str, packet: &[u8]) {
+    let links = lock(&LINKS);
+    let link = links.iter().find(|link| link.name == name);
+    let link = link.unwrap_or_else(|| panic!("{name} is not an open test adapter"));
+    let session = link.session as *mut c_void;
+    assert!(!session.is_null(), "{name} has no session");
+    let size = u32::try_from(packet.len()).expect("a packet of a sane size");
+    // SAFETY: the session is running while its entry says so.
+    let room = unsafe { (link.allocate)(session, size) };
+    assert!(!room.is_null(), "the adapter's ring is full");
+    // SAFETY: the ring gave `size` writable bytes, which the packet does not
+    // overlap, and they are handed back once.
+    unsafe {
+        std::ptr::copy_nonoverlapping(packet.as_ptr(), room, packet.len());
+        (link.send)(session, room);
+    }
 }
 
 /// Starts the session of the test adapter named `name`, so that Windows sees

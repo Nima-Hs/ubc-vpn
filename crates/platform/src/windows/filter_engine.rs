@@ -42,6 +42,18 @@ const TRANSACTION_WAIT_MS: u32 = 5000;
 /// How many objects are read at once.
 const PAGE: u32 = 256;
 
+/// Our provider's key, kept in the program in the form Windows takes, where
+/// CI looks for it.
+static PROVIDER_KEY: GUID = GUID::from_u128(PROVIDER);
+/// Our sublayer's key, kept as [`PROVIDER_KEY`] is.
+static SUBLAYER_KEY: GUID = GUID::from_u128(SUBLAYER);
+
+/// A pointer to `key` where Windows asks for one it may change. It reads it
+/// only.
+fn key_pointer(key: &'static GUID) -> *mut GUID {
+    std::ptr::from_ref(key).cast_mut()
+}
+
 /// A GUID as a number, which can be compared.
 pub(super) const fn number(guid: &GUID) -> u128 {
     let [a, b, c, d, e, f, g, h] = guid.data4;
@@ -203,11 +215,10 @@ impl Engine {
     }
 
     fn has_provider(&self) -> Result<bool> {
-        let key = GUID::from_u128(PROVIDER);
         let mut provider: *mut FWPM_PROVIDER0 = null_mut();
         // SAFETY: the session is open, the key outlives the call, and the
         // out pointer is valid.
-        let code = unsafe { FwpmProviderGetByKey0(self.0, &key, &mut provider) };
+        let code = unsafe { FwpmProviderGetByKey0(self.0, &PROVIDER_KEY, &mut provider) };
         match checked(code) {
             Err(Error::NotFound) => return Ok(false),
             other => other?,
@@ -271,19 +282,17 @@ impl Engine {
             // SAFETY: the session is open.
             gone(unsafe { FwpmFilterDeleteById0(self.0, *id) })?;
         }
-        let sublayer = GUID::from_u128(SUBLAYER);
         // SAFETY: the session is open and the key outlives the call.
-        gone(unsafe { FwpmSubLayerDeleteByKey0(self.0, &sublayer) })?;
-        let provider = GUID::from_u128(PROVIDER);
+        gone(unsafe { FwpmSubLayerDeleteByKey0(self.0, &SUBLAYER_KEY) })?;
         // SAFETY: as above.
-        gone(unsafe { FwpmProviderDeleteByKey0(self.0, &provider) })
+        gone(unsafe { FwpmProviderDeleteByKey0(self.0, &PROVIDER_KEY) })
     }
 
     fn add_provider(&self, descriptor: &Descriptor) -> Result<()> {
         let mut name = wide(NAME);
         // SAFETY: plain data for which all zeroes is valid.
         let mut provider: FWPM_PROVIDER0 = unsafe { std::mem::zeroed() };
-        provider.providerKey = GUID::from_u128(PROVIDER);
+        provider.providerKey = PROVIDER_KEY;
         provider.displayData.name = name.as_mut_ptr();
         // SAFETY: the session is open; the provider, what it points to and
         // the descriptor outlive the call.
@@ -292,12 +301,11 @@ impl Engine {
 
     fn add_sublayer(&self, descriptor: &Descriptor) -> Result<()> {
         let mut name = wide(NAME);
-        let mut provider = GUID::from_u128(PROVIDER);
         // SAFETY: plain data for which all zeroes is valid.
         let mut sublayer: FWPM_SUBLAYER0 = unsafe { std::mem::zeroed() };
-        sublayer.subLayerKey = GUID::from_u128(SUBLAYER);
+        sublayer.subLayerKey = SUBLAYER_KEY;
         sublayer.displayData.name = name.as_mut_ptr();
-        sublayer.providerKey = &mut provider;
+        sublayer.providerKey = key_pointer(&PROVIDER_KEY);
         sublayer.weight = SUBLAYER_WEIGHT;
         // SAFETY: the session is open; the sublayer, what it points to and
         // the descriptor outlive the call.
@@ -307,7 +315,6 @@ impl Engine {
     /// Adds `filter` and answers its id.
     fn add_filter(&self, filter: &Filter, descriptor: &Descriptor) -> Result<u64> {
         let mut name = wide(NAME);
-        let mut provider = GUID::from_u128(PROVIDER);
         // The numbers that conditions point to. It is not changed again, so
         // they stay where they are.
         let mut longs: Vec<u64> = filter
@@ -322,9 +329,9 @@ impl Engine {
         let mut raw: FWPM_FILTER0 = unsafe { std::mem::zeroed() };
         raw.displayData.name = name.as_mut_ptr();
         raw.flags = filter.flags;
-        raw.providerKey = &mut provider;
+        raw.providerKey = key_pointer(&PROVIDER_KEY);
         raw.layerKey = GUID::from_u128(filter.layer);
-        raw.subLayerKey = GUID::from_u128(SUBLAYER);
+        raw.subLayerKey = SUBLAYER_KEY;
         raw.weight.r#type = FWP_UINT8;
         raw.weight.Anonymous.uint8 = filter.weight.ok_or(Error::InvalidInput)?;
         raw.numFilterConditions = conditions.len() as u32;

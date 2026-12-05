@@ -157,10 +157,11 @@ jobs:
       # The tests write name resolution rules under identifiers of their own,
       # so that they cannot touch the product's. A build that ships must
       # hold only the product's, or it would write rules no later version
-      # knows to remove. The service holds every product identifier, which
-      # shows the search can find them. Each program is built on its own, as
-      # it ships: built together, they would share each other's features.
-      - name: The programs that ship hold none of the tests' DNS rule identifiers
+      # knows to remove. The DNS block's provider and sublayer are kept the
+      # same way. The service holds every product identifier, which shows the
+      # search can find them. Each program is built on its own, as it ships:
+      # built together, they would share each other's features.
+      - name: The programs that ship hold none of the tests' DNS identifiers
         if: matrix.profile == 'release'
         shell: bash
         run: |
@@ -177,6 +178,26 @@ jobs:
             echo "Could not read the rule identifiers from $source."
             exit 1
           fi
+          # The DNS block's provider and sublayer, as numbers, and the bytes
+          # of each as a GUID in memory, which is how the programs hold them:
+          # the first three parts with their bytes reversed.
+          block=crates/platform/src/windows/dns_block.rs
+          keys() {
+            grep -oP "const $1_(PROVIDER|SUBLAYER): u128 = \K0x[0-9a-f_]+" "$block"
+          }
+          bytes() {
+            local hex=${1//_/}
+            hex=${hex#0x}
+            local order=(6 4 2 0 10 8 14 12 16 18 20 22 24 26 28 30) out="" at
+            for at in "${order[@]}"; do out+="\\x${hex:$at:2}"; done
+            printf '%s' "$out"
+          }
+          mapfile -t product_keys < <(keys PRODUCT)
+          mapfile -t test_keys < <(keys TEST)
+          if [ "${#product_keys[@]}" -ne 2 ] || [ "${#test_keys[@]}" -ne 2 ]; then
+            echo "Could not read the DNS block's identifiers from $block."
+            exit 1
+          fi
           # Holds none of the tests' identifiers.
           check() {
             for id in "${tests[@]}"; do
@@ -185,11 +206,23 @@ jobs:
                 exit 1
               fi
             done
+            for key in "${test_keys[@]}"; do
+              if LC_ALL=C grep -qaP "$(bytes "$key")" "$1"; then
+                echo "$1 holds the tests' DNS block identifier $key."
+                exit 1
+              fi
+            done
           }
           cargo build --locked --release -p ubc-vpn-service
           for id in "${product[@]}"; do
             if ! grep -qaF "$id" target/release/ubc-vpn-service.exe; then
               echo "The service does not hold the product's rule $id."
+              exit 1
+            fi
+          done
+          for key in "${product_keys[@]}"; do
+            if ! LC_ALL=C grep -qaP "$(bytes "$key")" target/release/ubc-vpn-service.exe; then
+              echo "The service does not hold the product's DNS block identifier $key."
               exit 1
             fi
           done

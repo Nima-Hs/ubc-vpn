@@ -331,3 +331,170 @@ fn the_known_https_servers_are_where_we_look() {
     assert!(WinDns::new().dns_block_possible().is_ok());
     ran("dns block known servers");
 }
+
+/// Whether anything is under our identifiers.
+fn anything_ours() -> bool {
+    let found = Windows.read().unwrap();
+    found.has_provider
+        || found.sublayers.iter().any(|one| one.key == SUBLAYER)
+        || found
+            .filters
+            .iter()
+            .any(|one| one.provider == Some(PROVIDER))
+}
+
+/// An IPv4 UDP packet from port 53 of `from` to `to`, with no UDP checksum,
+/// which IPv4 allows.
+fn reply_from_a_server(from: IpAddr, to: SocketAddr) -> Vec<u8> {
+    let (IpAddr::V4(from), IpAddr::V4(dest)) = (from, to.ip()) else {
+        panic!("IPv4 only");
+    };
+    let payload = b"name";
+    let total = u16::try_from(20 + 8 + payload.len()).unwrap();
+    let mut packet = vec![0x45, 0, 0, 0, 0, 0, 0, 0, 64, 17, 0, 0];
+    packet[2..4].copy_from_slice(&total.to_be_bytes());
+    packet.extend(from.octets());
+    packet.extend(dest.octets());
+    let sum = packet.chunks(2).fold(0u32, |sum, two| {
+        sum + u32::from(u16::from_be_bytes([two[0], two[1]]))
+    });
+    let folded = (sum & 0xffff) + (sum >> 16);
+    let checksum = !((folded & 0xffff) + (folded >> 16)) as u16;
+    packet[10..12].copy_from_slice(&checksum.to_be_bytes());
+    packet.extend(53u16.to_be_bytes());
+    packet.extend(to.port().to_be_bytes());
+    packet.extend((total - 20).to_be_bytes());
+    packet.extend([0, 0]);
+    packet.extend(payload);
+    packet
+}
+
+/// An inbound firewall rule of the test's own, removed when dropped.
+struct Inbound(String);
+
+impl Inbound {
+    fn allow(port: u16) -> Self {
+        let name = format!("name=ubc-vpn-test-dns-{port}");
+        let port = format!("localport={port}");
+        let rule = ["dir=in", "action=allow", "protocol=UDP", &port];
+        netsh(
+            &[
+                &["advfirewall", "firewall", "add", "rule", &name][..],
+                &rule,
+            ]
+            .concat(),
+        );
+        Self(name)
+    }
+}
+
+impl Drop for Inbound {
+    fn drop(&mut self) {
+        let _ = Command::new("netsh")
+            .args(["advfirewall", "firewall", "delete", "rule", &self.0])
+            .output();
+    }
+}
+
+/// Whether a socket that a packet from a server's port 53 reached gets its
+/// answer out: the flow began inbound, so no connection was authorized.
+fn answer_leaves() -> bool {
+    let socket = UdpSocket::bind((address(HIDDEN, false, 2), 0)).unwrap();
+    let own = socket.local_addr().unwrap();
+    let _rule = Inbound::allow(own.port());
+    let server = address(HIDDEN, false, 9);
+    super::wintun::inject(HIDDEN, &reply_from_a_server(server, own));
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut buffer = [0; 64];
+    let (_, from) = socket.recv_from(&mut buffer).expect("the packet came in");
+    assert_eq!(from, SocketAddr::new(server, 53));
+    seen(HIDDEN, from, &|| drop(socket.send_to(b"answer", from)))
+}
+
+/// Security rule: a flow that began inbound, for which no connection was
+/// authorized, carries no DNS out either.
+#[test]
+fn a_flow_that_began_inbound_carries_no_dns_out() {
+    if !on_runner() {
+        return println!("not on a GitHub-hosted runner");
+    }
+    let _turn = turn();
+    let Some(wintun) = wintun() else { return };
+    let _adapters = adapters(&wintun);
+    assert!(answer_leaves(), "before");
+    let block = Block::new(Hiding);
+    assert_eq!(block.set(TUNNEL), Ok(()));
+    assert!(!answer_leaves(), "blocked");
+    assert_eq!(block.clear(), Ok(()));
+    ran("dns block inbound");
+}
+
+/// The environment variable that makes [`holds_a_block_until_killed`] run.
+const CHILD: &str = "UBC_VPN_TEST_DNS_BLOCK_CHILD";
+
+/// For [`a_killed_process_leaves_nothing_behind`]: blocks, says so, and waits
+/// to be killed. It does nothing in a run of the tests.
+#[test]
+fn holds_a_block_until_killed() {
+    if std::env::var_os(CHILD).is_none() || !on_runner() {
+        return;
+    }
+    let block = Block::new(Hiding);
+    assert_eq!(block.set(TUNNEL), Ok(()));
+    println!("BLOCKED");
+    std::thread::sleep(Duration::from_secs(120));
+}
+
+/// The child process, killed when dropped.
+struct Child(std::process::Child);
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Security rule: what a process that dies leaves is gone with it, so
+/// there is nothing to remove at start-up.
+#[test]
+fn a_killed_process_leaves_nothing_behind() {
+    use std::io::BufRead;
+    if !on_runner() {
+        return println!("not on a GitHub-hosted runner");
+    }
+    let _turn = turn();
+    let Some(wintun) = wintun() else { return };
+    let _adapters = adapters(&wintun);
+    let name = "os::filter_engine_tests::holds_a_block_until_killed";
+    let mut child = Child(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let output = child.0.stdout.take().unwrap();
+    let mut lines = std::io::BufReader::new(output).lines();
+    let blocked = lines.any(|line| line.is_ok_and(|line| line.trim() == "BLOCKED"));
+    assert!(blocked, "the child did not block");
+    assert!(anything_ours(), "the child's block");
+    check(HIDDEN, &[53], false, "the child's block");
+
+    step("kill the child");
+    drop(child);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while anything_ours() {
+        assert!(Instant::now() < deadline, "the block outlived its process");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    check(HIDDEN, &[53], true, "after the child");
+    let dns = WinDns::new();
+    assert_eq!(dns.unblock_dns(), Ok(()));
+    assert_eq!(dns.block_dns(TUNNEL), Ok(()));
+    assert_eq!(dns.unblock_dns(), Ok(()));
+    ran("dns block killed");
+}
