@@ -667,7 +667,7 @@ if pgrep -x ubc-vpn-service; then fail "the service still runs"; fi
 rm -rf "$fresh_broken"
 ran "failed first install"
 
-# --- 12b. When its removal fails too, the folder stays for its job, and it says so ---
+# --- 12b. When its removal fails too, launchctl removes the job --------------------
 
 # A service that fails at everything: the install, then the removal.
 stuck=$(mktemp -d "$work/stuck-XXXXXX")
@@ -675,20 +675,74 @@ rmdir "$stuck"
 pkgutil --expand-full "$pkg" "$stuck"
 printf '#!/bin/sh\nexit 1\n' > "$stuck/$LABEL.pkg/Scripts/service/ubc-vpn-service"
 chmod 755 "$stuck/$LABEL.pkg/Scripts/service/ubc-vpn-service"
-if sudo /usr/bin/env -i "$stuck/$LABEL.pkg/Scripts/postinstall" "$pkg" /Applications / \
-    2> "$work/stuck.txt"; then
-    fail "a first install whose removal failed passed"
-fi
-cat "$work/stuck.txt"
+run_stuck() { # <what it is about>: the install fails, and says why
+    if sudo /usr/bin/env -i "$stuck/$LABEL.pkg/Scripts/postinstall" "$pkg" /Applications / \
+        2> "$work/stuck.txt"; then
+        fail "$1: a first install whose removal failed passed"
+    fi
+    cat "$work/stuck.txt"
+    grep -qF "warning: ubc-vpn postinstall: the service could not remove its job" \
+        "$work/stuck.txt" || fail "$1: launchctl was not tried"
+}
+# The job a failed install may leave loaded: under our label, doing nothing.
+load_a_job() {
+    sudo tee "$PLIST" > /dev/null << EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/sleep</string><string>3600</string></array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+EOF
+    sudo chown root:wheel "$PLIST"
+    sudo chmod 644 "$PLIST"
+    sudo launchctl bootstrap system "$PLIST"
+    [ -n "$(print_job)" ] || fail "this tests nothing: the job is not loaded"
+}
+removed_by_launchctl() { # <what it is about>
+    if grep -qF "the failed install could not be removed" "$work/stuck.txt"; then
+        fail "$1: it said the removal failed, when launchctl removed it"
+    fi
+    [ ! -e "$PLIST" ] || fail "$1: the job's file is left"
+    [ -z "$(print_job)" ] || fail "$1: launchd still knows the job"
+    [ ! -e "$FOLDER" ] || fail "$1: the folder stays, with no job to need it"
+    [ ! -e "$FOLDER.next" ] && [ ! -e "$FOLDER.old" ] && [ ! -e "$FOLDER.policy" ] ||
+        fail "$1: the failed install left something else behind"
+}
+
+run_stuck "no job"
+removed_by_launchctl "no job"
+ran "failed first install, removal fails"
+
+load_a_job
+run_stuck "a job loaded"
+removed_by_launchctl "a job loaded"
+ran "failed first install, removal fails, job loaded"
+
+# --- 12c. When launchctl cannot remove it either, the folder stays, and it says so ---
+
+# The job's file cannot be removed, even by root, while it is immutable.
+load_a_job
+sudo chflags schg "$PLIST"
+run_stuck "the job's file stuck"
+sudo chflags noschg "$PLIST"
 grep -qF "error: ubc-vpn postinstall: the failed install could not be removed" "$work/stuck.txt" ||
     fail "nothing said the removal failed"
 grep -qF "sudo \"$FOLDER/uninstall.sh\"" "$work/stuck.txt" || fail "it did not say what to run"
 [ -f "$SERVICE" ] || fail "the folder went, and a job left behind would start nothing"
 [ ! -e "$FOLDER.next" ] && [ ! -e "$FOLDER.old" ] && [ ! -e "$FOLDER.policy" ] ||
     fail "the failed install left something else behind"
+sudo launchctl bootout "$JOB" 2> /dev/null || true
+sudo rm -f "$PLIST"
 sudo rm -rf "$FOLDER"
 rm -rf "$stuck"
-ran "failed first install, removal fails"
+ran "failed first install, job not removable"
 
 # --- 13. It installs over what that left, as a first install -----------------------
 
