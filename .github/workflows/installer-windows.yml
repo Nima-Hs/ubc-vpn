@@ -363,22 +363,87 @@ jobs:
   # take to build and unpack but not what they install or the steps they run;
   # the setup program people get is the compressed one the installer job
   # tests.
+  #
+  # The six legs on a clean machine share one runner and one setup, one after
+  # another: each runs even when one before it failed, and the job fails if
+  # any did. A leg that left something behind also fails the legs after it.
   failing-setup:
-    name: failing setup (${{ matrix.step }}${{ matrix.update && ', update' || '' }})
+    name: failing setup (each step)
     needs: stage
     runs-on: windows-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { step: owner, code: 3 }
-          - { step: reset, code: 3 }
-          - { step: "access list", code: 3 }
-          - { step: contents, code: 3 }
-          - { step: service, code: 4 }
-          - { step: "after service", code: 4 }
-          - { step: "after service", code: 4, update: true }
+    env:
+      CHECK: ../packaging/windows/tests/installer.ps1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: app/.node-version
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer-stage
+          path: app/stage
+      - name: Add Wintun, the Visual C++ runtime and the licence page
+        working-directory: .
+        run: packaging/windows/stage-redist.sh
+      # The app itself does not depend on the step made to fail: only the
+      # setup program around it does.
+      - name: Build the app
+        run: |
+          node node_modules/electron/install.js
+          pnpm build
+      - name: Each step made to fail stops with its own exit code and leaves nothing behind
+        run: |
+          legs=("owner 3" "reset 3" "access list 3" "contents 3" "service 4" "after service 4")
+          passed=()
+          failed=()
+          for leg in "${legs[@]}"; do
+            step=${leg% *}
+            code=${leg##* }
+            out="dist/fail-${step// /-}"
+            echo "::group::failing setup ($step)"
+            # A failing command in the condition does not end the script, so
+            # the next leg still runs.
+            if UBC_VPN_TEST_FAIL_STEP="$step" pnpm exec electron-builder --win --publish never \
+                -c.compression=store -c.nsis.include=../packaging/windows/tests/fail-step.nsh -c.directories.output="$out" &&
+              pwsh -NoProfile -File "$CHECK" install-fails "$out"/ubc-vpn-setup-*-x64.exe "$code"; then
+              passed+=("$step")
+              echo "::endgroup::"
+              echo "PASSED: failing setup ($step)"
+            else
+              failed+=("$step")
+              echo "::endgroup::"
+              echo "::error::FAILED: failing setup ($step)"
+            fi
+            # Each leg's build is a few hundred MB unpacked.
+            rm -rf "$out"
+          done
+          {
+            echo "### Failing setup"
+            for step in "${passed[@]}"; do echo "- passed: $step"; done
+            for step in "${failed[@]}"; do echo "- **failed: $step**"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Every leg was tried, and each either passed or failed.
+          [ $(( ${#passed[@]} + ${#failed[@]} )) -eq ${#legs[@]} ]
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "Failed: ${failed[*]}"
+            exit 1
+          fi
+          echo "All ${#legs[@]} legs passed."
+
+  failing-setup-update:
+    name: failing setup (after service, update)
+    needs: stage
+    runs-on: windows-latest
+    timeout-minutes: 30
     env:
       CHECK: ../packaging/windows/tests/installer.ps1
     steps:
@@ -404,7 +469,6 @@ jobs:
       # The update leg's starting point: the ordinary setup program
       # installed, with an owner in state.json.
       - name: Install the ordinary setup program first
-        if: matrix.update
         run: |
           pnpm package:win --config.compression=store
           pwsh -NoProfile -File "$CHECK" install dist/ubc-vpn-setup-*-x64.exe
@@ -413,24 +477,19 @@ jobs:
           pwsh -NoProfile -File "$CHECK" remember-state "$RUNNER_TEMP/state.sha256"
       - name: Build the setup program with the step made to fail
         env:
-          UBC_VPN_TEST_FAIL_STEP: ${{ matrix.step }}
+          UBC_VPN_TEST_FAIL_STEP: after service
         run: |
           node node_modules/electron/install.js
           pnpm build
           pnpm exec electron-builder --win --publish never -c.compression=store -c.nsis.include=../packaging/windows/tests/fail-step.nsh -c.directories.output=dist/fail
-      - name: It stops with its own exit code and leaves nothing behind
-        if: ${{ !matrix.update }}
-        run: pwsh -NoProfile -File "$CHECK" install-fails dist/fail/ubc-vpn-setup-*-x64.exe ${{ matrix.code }}
       - name: It stops with its own exit code, leaves nothing behind but keeps the owner
-        if: matrix.update
         run: |
-          pwsh -NoProfile -File "$CHECK" update-fails dist/fail/ubc-vpn-setup-*-x64.exe ${{ matrix.code }}
+          pwsh -NoProfile -File "$CHECK" update-fails dist/fail/ubc-vpn-setup-*-x64.exe 4
           pwsh -NoProfile -File "$CHECK" state-kept "$RUNNER_TEMP/state.sha256"
       # The undo removed our install entry, so the next setup program counts
       # as a first install and runs `install --fresh`. That must keep the
       # data folder the failed update left, owner and all (issue #184).
       - name: The next install keeps that owner
-        if: matrix.update
         run: |
           pwsh -NoProfile -File "$CHECK" install dist/ubc-vpn-setup-*-x64.exe
           pwsh -NoProfile -File "$CHECK" service
