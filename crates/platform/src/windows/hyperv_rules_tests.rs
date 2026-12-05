@@ -1,0 +1,279 @@
+//! Tests of the Hyper-V rules for forwarded DNS: what they block, and when
+//! they are in effect.
+
+use std::net::IpAddr;
+
+use super::dns_https::Route;
+use super::hyperv_rules::*;
+
+const CARD: u64 = 6;
+const TUNNEL: u64 = 100;
+const OTHER: u64 = 200;
+
+fn route(network: &str, prefix_len: u8, interface: u64) -> Route {
+    Route {
+        network: network.parse().unwrap(),
+        prefix_len,
+        interface,
+    }
+}
+
+fn ip(text: &str) -> IpAddr {
+    text.parse().unwrap()
+}
+
+/// A machine on a home network and a WSL network, with full mode's halves,
+/// another tunnel's network, loopback and a default route.
+fn routes() -> Vec<Route> {
+    vec![
+        route("0.0.0.0", 0, CARD),
+        route("0.0.0.0", 1, TUNNEL),
+        route("128.0.0.0", 1, TUNNEL),
+        route("::", 1, TUNNEL),
+        route("192.0.2.0", 24, CARD),
+        route("198.51.100.0", 24, 7),
+        route("100.64.0.0", 10, OTHER),
+        route("127.0.0.0", 8, 1),
+        route("::1", 128, 1),
+        route("2001:db8::", 64, CARD),
+    ]
+}
+
+// Security rule: forwarded DNS is blocked to every address a route more
+// specific than the halves takes by an interface that is not let through.
+// The numbers are written out, so a wrong rule fails.
+#[test]
+fn what_is_blocked_is_what_leaves_around_the_halves() {
+    let host = [ip("192.0.2.10"), ip("198.51.100.1"), ip("2001:db8::10")];
+    let blocked = blocked(&routes(), &[TUNNEL, OTHER], &host);
+    assert_eq!(
+        blocked,
+        [
+            "192.0.2.0-192.0.2.9",
+            "192.0.2.11-192.0.2.255",
+            "198.51.100.0",
+            "198.51.100.2-198.51.100.255",
+            "2001:db8::-2001:db8::f",
+            "2001:db8::11-2001:db8::ffff:ffff:ffff:ffff",
+        ]
+    );
+}
+
+#[test]
+fn routes_that_touch_are_one_range() {
+    let routes = [route("192.0.2.0", 25, CARD), route("192.0.2.128", 25, 7)];
+    assert_eq!(blocked(&routes, &[], &[]), ["192.0.2.0-192.0.2.255"]);
+    let inside = [route("192.0.2.0", 24, CARD), route("192.0.2.64", 26, 7)];
+    assert_eq!(blocked(&inside, &[], &[]), ["192.0.2.0-192.0.2.255"]);
+    let edges = [ip("192.0.2.0"), ip("192.0.2.255")];
+    assert_eq!(blocked(&inside, &[], &edges), ["192.0.2.1-192.0.2.254"]);
+}
+
+#[test]
+fn nothing_to_block_writes_no_rule() {
+    assert_eq!(
+        blocked(&routes()[..4], &[TUNNEL], &[]),
+        Vec::<String>::new()
+    );
+    assert_eq!(plan('a', &[]), []);
+}
+
+fn remote() -> Vec<String> {
+    vec!["192.0.2.0-192.0.2.255".to_string()]
+}
+
+// Security rule: the rules block outbound TCP and UDP to ports 53 and 853,
+// from every VM creator, before allow rules of the default priority.
+#[test]
+fn the_rules_block_dns_from_every_vm() {
+    let rules = plan('a', &remote());
+    assert_eq!(rules.len(), 2);
+    for (rule, protocol) in rules.iter().zip(["TCP", "UDP"]) {
+        assert_eq!(rule.protocol, protocol);
+        assert_eq!(rule.name, format!("{PREFIX}-a-{}", protocol.to_lowercase()));
+        assert_eq!((rule.enabled, rule.direction, rule.action), (1, 2, 4));
+        assert_eq!(rule.priority, 1);
+        assert_eq!(rule.creator, "{00000000-0000-0000-0000-000000000000}");
+        assert_eq!(rule.remote_ports, ["53", "853"]);
+        assert_eq!(rule.remote_addresses, remote());
+        assert!(rule.local_addresses.is_empty() && rule.local_ports.is_empty());
+        assert_eq!(rule.profiles, 0);
+    }
+}
+
+fn setting(creator: &str, enabled: u32, local_rules: Option<u32>) -> Setting {
+    Setting {
+        creator: creator.to_string(),
+        enabled,
+        local_rules,
+    }
+}
+
+/// What Windows shows with our rules in effect, beside WSL's settings.
+fn seen() -> Seen {
+    Seen {
+        rules: plan('a', &remote()),
+        settings: vec![setting(WSL, 1, None), setting(WSL, 1, Some(1))],
+    }
+}
+
+#[test]
+fn our_rules_in_effect_are_read_as_such() {
+    let wanted = plan('a', &remote());
+    assert_eq!(judge(&seen(), &wanted), Verdict::InEffect);
+    // As Windows may write them back.
+    let mut seen = seen();
+    for rule in &mut seen.rules {
+        rule.remote_addresses = vec!["192.0.2.0/24".to_string()];
+        rule.local_addresses = vec!["Any".to_string()];
+        rule.local_ports = vec!["Any".to_string()];
+        rule.creator = rule.creator.to_lowercase();
+        rule.protocol = rule.protocol.to_lowercase();
+    }
+    assert_eq!(judge(&seen, &wanted), Verdict::InEffect);
+}
+
+// Security rule: the answer is what Windows has.
+#[test]
+fn a_rule_changed_or_gone_is_seen() {
+    let wanted = plan('a', &remote());
+    type Change = fn(&mut Seen);
+    let changes: [(&str, Change); 9] = [
+        ("gone", |seen| drop(seen.rules.remove(0))),
+        ("none", |seen| seen.rules.clear()),
+        ("disabled", |seen| seen.rules[0].enabled = 2),
+        ("allowing", |seen| seen.rules[0].action = 2),
+        ("inbound", |seen| seen.rules[0].direction = 1),
+        ("later", |seen| seen.rules[0].priority = 3),
+        ("fewer addresses", |seen| {
+            seen.rules[0].remote_addresses = vec!["192.0.2.0".into()]
+        }),
+        ("one port", |seen| {
+            seen.rules[0].remote_ports = vec!["53".into()]
+        }),
+        ("one more of ours", |seen| {
+            let mut more = seen.rules[0].clone();
+            more.name = format!("{PREFIX}-b-tcp");
+            seen.rules.push(more);
+        }),
+    ];
+    for (what, change) in changes {
+        let mut seen = seen();
+        change(&mut seen);
+        assert_eq!(judge(&seen, &wanted), Verdict::Changed, "{what}");
+    }
+}
+
+// Security rule: with a VM creator's firewall off its rules do nothing, and
+// the owner chose to refuse full mode then.
+#[test]
+fn a_vm_creators_firewall_that_is_off_is_named() {
+    let wanted = plan('a', &remote());
+    let other = "{9E288F02-CE00-4D9E-BE2B-14CE463B0298}";
+    for (settings, wsl) in [
+        (vec![setting(WSL, 0, None)], true),
+        (vec![setting(&WSL.to_lowercase(), 0, None)], true),
+        (
+            vec![setting(WSL, 1, Some(1)), setting(WSL, 0, Some(1))],
+            true,
+        ),
+        (vec![setting(WSL, 1, None), setting(other, 0, None)], false),
+    ] {
+        let seen = Seen { settings, ..seen() };
+        assert_eq!(firewall_off(&seen), Some(wsl));
+        assert_eq!(judge(&seen, &wanted), Verdict::FirewallOff { wsl });
+    }
+    // Not configured is on.
+    let seen = Seen {
+        settings: vec![setting(WSL, 2, Some(2))],
+        ..seen()
+    };
+    assert_eq!(firewall_off(&seen), None);
+    assert_eq!(judge(&seen, &wanted), Verdict::InEffect);
+}
+
+#[test]
+fn a_policy_that_ignores_local_rules_is_seen() {
+    let wanted = plan('a', &remote());
+    let seen = Seen {
+        settings: vec![setting(WSL, 1, Some(0))],
+        ..seen()
+    };
+    assert_eq!(judge(&seen, &wanted), Verdict::LocalRulesIgnored);
+}
+
+/// Somebody else's outbound allow rule for DNS, evaluated with ours.
+fn theirs() -> Rule {
+    Rule {
+        name: "{AAAAAAAA-0000-0000-0000-000000000000}".to_string(),
+        action: 2,
+        remote_addresses: Vec::new(),
+        ..plan('a', &remote())[1].clone()
+    }
+}
+
+// Security rule: an allow rule evaluated before ours, or with them, lets
+// DNS out whatever ours say.
+#[test]
+fn an_allow_rule_first_for_dns_overrules() {
+    let wanted = plan('a', &remote());
+    type Change = fn(&mut Rule);
+    let changes: [Change; 7] = [
+        |_| {},
+        |rule| rule.remote_addresses = vec!["Any".into()],
+        |rule| rule.remote_addresses = vec!["192.0.2.53".into()],
+        |rule| rule.remote_addresses = vec!["nonsense".into()],
+        |rule| rule.remote_ports = vec!["1-100".into()],
+        |rule| rule.remote_ports = Vec::new(),
+        |rule| rule.protocol = "Any".into(),
+    ];
+    for change in changes {
+        let mut rule = theirs();
+        change(&mut rule);
+        let mut seen = seen();
+        seen.rules.push(rule.clone());
+        assert_eq!(judge(&seen, &wanted), Verdict::Overruled, "{rule:?}");
+    }
+}
+
+// What ordinary products and users add must not refuse full mode.
+#[test]
+fn other_rules_that_let_no_dns_out_first_are_harmless() {
+    let wanted = plan('a', &remote());
+    type Change = fn(&mut Rule);
+    let changes: [Change; 9] = [
+        |rule| rule.priority = 0,
+        |rule| rule.priority = 2,
+        |rule| rule.action = 4,
+        |rule| rule.direction = 1,
+        |rule| rule.enabled = 2,
+        |rule| rule.remote_ports = vec!["443".into()],
+        |rule| rule.remote_addresses = vec!["198.51.100.0/24".into()],
+        |rule| rule.protocol = "1".into(),
+        |rule| rule.protocol = "ICMPv4".into(),
+    ];
+    for change in changes {
+        let mut rule = theirs();
+        change(&mut rule);
+        let mut seen = seen();
+        seen.rules.push(rule.clone());
+        assert_eq!(judge(&seen, &wanted), Verdict::InEffect, "{rule:?}");
+    }
+    // A protocol this does not read is taken to match.
+    let mut seen = seen();
+    seen.rules.push(Rule {
+        protocol: "GRE?".into(),
+        ..theirs()
+    });
+    assert_eq!(judge(&seen, &wanted), Verdict::Overruled);
+}
+
+#[test]
+fn the_names_never_change_and_tests_have_their_own() {
+    assert_eq!(PRODUCT_PREFIX, "{6F3B1C2A-7E4D-4B19-9C55-0D1E2F3A4B0A}");
+    assert_eq!(PREFIX, TEST_PREFIX);
+    assert_ne!(PRODUCT_PREFIX, TEST_PREFIX);
+    assert!(is_ours(&rule_name('b', "UDP")));
+    assert!(!is_ours(&PRODUCT_PREFIX.to_lowercase()));
+    assert_eq!(WSL, "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}");
+}
