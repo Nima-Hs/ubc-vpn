@@ -1,7 +1,5 @@
 //! The routing table and the tunnel's address on macOS, through a routing
-//! socket and the interface ioctls (`route_socket.rs`). Full mode is not
-//! written yet: its operations report [`Error::Unsupported`]. Its check of
-//! IPv6 routes is.
+//! socket and the interface ioctls (`route_socket.rs`).
 //!
 //! # Which routes count
 //!
@@ -33,7 +31,28 @@
 //! prefix, so there are no metrics to compare. A route out of an interface
 //! that is not up never counts.
 //!
-//! IPv6 routes are read by the same rules.
+//! IPv6 routes are read by the same rules. So a scoped route is no IPv6
+//! leak path either (see [`Routes::full_tunnel_ipv6`]): full mode's halves
+//! would not take its traffic, since only a program that binds to the
+//! interface uses it, and every Mac has some, on system devices.
+//!
+//! # Full mode's IPv6 halves
+//!
+//! They go straight onto the tunnel device, as `wg-quick` adds them. macOS
+//! gives a new connection a source address of the interface it would leave
+//! by, and no other (`net.inet6.ip6.select_src_strong_end`). The tunnel has
+//! no IPv6 address, so the connection fails at once.
+//!
+//! The kernel refuses a route onto a device that has no address of the
+//! route's family (`ENETUNREACH`), but keeps a route whose device loses its
+//! address later. So the tunnel has a link-local anycast address, which
+//! nothing is ever sent from, while the halves are added, and no IPv6
+//! address before or after. An address that stays would be worse: a
+//! link-local one is used as a source, so connections would time out inside
+//! the tunnel instead of failing at once.
+//!
+//! "No IPv6 on the tunnel" means here that an administrator turned IPv6 off
+//! for the device ([`route_socket::ipv6_off`]).
 //!
 //! # Which routes are ours
 //!
@@ -83,13 +102,13 @@ use std::sync::Mutex;
 use libc::c_int;
 use ubc_vpn_core::routes::Ipv4Net;
 
-use super::route_socket::{self, Change, Interface, Route};
+use super::route_socket::{self, Change, Interface, Route, Route6};
 use crate::journal::{Boot, Journal, Prefix, Row, Store};
 use crate::network::{Zoned, known_servers};
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::{
-    Error, Ipv6Block, Mode, Paths, PhysicalNetwork, Result, Routes, TUNNEL_MTU, Verified, lock,
-    resolv_conf,
+    Error, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, Mode, Paths, PhysicalNetwork, Result, Routes,
+    TUNNEL_MTU, Verified, lock, resolv_conf,
 };
 
 /// The route flag that marks a route this product added.
@@ -225,6 +244,48 @@ fn read() -> Tables {
     Ok((route_socket::table()?, route_socket::interfaces()?))
 }
 
+/// The four halves of full mode, the IPv4 ones first.
+pub(super) fn halves() -> impl Iterator<Item = Prefix> {
+    let all = FULL_TUNNEL_V4.into_iter().chain(FULL_TUNNEL_V6);
+    all.map(|half| half.parse().expect("a constant prefix"))
+}
+
+/// Whether an IPv6 destination is one no leak path leads to: link-local,
+/// loopback or multicast.
+pub(super) fn stays_local(dest: &Prefix) -> bool {
+    let local = ["fe80::/10", "::1/128", "ff00::/8"].map(|net| net.parse::<Prefix>());
+    let Prefix::V6(addr, len) = *dest else {
+        return false;
+    };
+    local
+        .iter()
+        .flatten()
+        .any(|net| net.len() <= len && net.contains(addr.into()))
+}
+
+/// What full mode can do about IPv6, on what was read: whether IPv6 is
+/// `off` for the tunnel device, whose index is `tunnel`, and the IPv6 table.
+pub(super) fn ipv6_block(off: bool, table: &[Route6], tunnel: u16) -> Result<Ipv6Block> {
+    if !off {
+        return Ok(Ipv6Block::Blocked);
+    }
+    // Up or down does not matter: a down interface may come up.
+    let leak = |r: &Route6| counts(r) && r.index != tunnel && !stays_local(&r.dest);
+    match table.iter().any(leak) {
+        true => Err(Error::Unsupported),
+        false => Ok(Ipv6Block::NothingToBlock),
+    }
+}
+
+/// Whether a route of `table` that counts takes a half of full mode
+/// anywhere but straight onto the device whose index is `tunnel`.
+pub(super) fn foreign_half<D: Copy + Into<Prefix>, A>(table: &[Route<D, A>], tunnel: u16) -> bool {
+    table
+        .iter()
+        .filter(|r| counts(r) && (r.index != tunnel || r.router.is_some()))
+        .any(|r| halves().any(|half| half == r.dest.into()))
+}
+
 /// What is there already for one route.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Present {
@@ -240,20 +301,21 @@ pub(super) enum Present {
 }
 
 /// The next hop of a journal row as the table would show it.
-fn router_of(row: &Row) -> Option<Ipv4Addr> {
-    match row.next_hop {
-        IpAddr::V4(hop) if !hop.is_unspecified() => Some(hop),
-        _ => None,
-    }
+fn router_of(row: &Row) -> Option<IpAddr> {
+    Some(row.next_hop).filter(|hop| !hop.is_unspecified())
 }
 
-pub(super) fn present(table: &[Route], row: &Row) -> Present {
-    let Prefix::V4(dest) = row.dest else {
-        return Present::None;
-    };
+pub(super) fn present<D: Copy + Into<Prefix>, A: Copy + Into<IpAddr>>(
+    table: &[Route<D, A>],
+    row: &Row,
+) -> Present {
     let mut found = Present::None;
-    for route in table.iter().filter(|r| counts(r) && r.dest == dest) {
-        let same = u64::from(route.index) == row.luid && route.router == router_of(row);
+    for route in table
+        .iter()
+        .filter(|r| counts(r) && r.dest.into() == row.dest)
+    {
+        let router = route.router.map(Into::into);
+        let same = u64::from(route.index) == row.luid && router == router_of(row);
         if !same {
             return Present::Elsewhere;
         }
@@ -264,11 +326,44 @@ pub(super) fn present(table: &[Route], row: &Row) -> Present {
     found
 }
 
+/// What the kernel's table has now for `row`'s route.
+fn present_now(row: &Row) -> Result<Present> {
+    Ok(match row.dest {
+        Prefix::V4(_) => present(&route_socket::table()?, row),
+        Prefix::V6(..) => present(&route_socket::table6()?, row),
+    })
+}
+
+/// Asks the kernel to add or delete `row`'s route, with `flags`. An IPv6
+/// row is a half of full mode, which has no router.
+fn change(what: Change, row: &Row, flags: c_int) -> Result<()> {
+    let index = u16::try_from(row.luid).map_err(|_| Error::NotFound)?;
+    match (row.dest, router_of(row)) {
+        (Prefix::V4(dest), Some(IpAddr::V4(hop))) => {
+            route_socket::change(what, dest, index, Some(hop), flags)
+        }
+        (Prefix::V4(dest), None) => route_socket::change(what, dest, index, None, flags),
+        (Prefix::V6(addr, len), None) => route_socket::change6(what, (addr, len), index, flags),
+        _ => Err(Error::Unsupported),
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Runs on this thread between writing an add's journal row and adding
     /// its route, where a crash would stop it.
     pub(super) static BEFORE_ADD: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+    /// Makes the next read of the IPv6 table on this thread fail, once.
+    pub(super) static TABLE6_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The IPv6 table, or the failure a test asked for.
+fn read_table6() -> Result<Vec<route_socket::Route6>> {
+    #[cfg(test)]
+    if TABLE6_FAILS.with(|fails| fails.replace(false)) {
+        return Err(Error::Failed("the IPv6 table, failed by a test".into()));
+    }
+    route_socket::table6()
 }
 
 /// The routing table, with the journal of the routes this product added.
@@ -297,12 +392,8 @@ impl MacRoutes {
     /// Adds one route the exclusive way the contract asks for: the row goes
     /// into the journal first, then the route, marked.
     fn add(&self, row: Row) -> Result<()> {
-        let Prefix::V4(dest) = row.dest else {
-            return Err(Error::Unsupported);
-        };
-        let index = u16::try_from(row.luid).map_err(|_| Error::NotFound)?;
         let mut journal = lock(&self.journal);
-        match present(&route_socket::table()?, &row) {
+        match present_now(&row)? {
             Present::Identical { .. } => return Ok(()),
             Present::Elsewhere => return Err(Error::AlreadyExists),
             Present::None => {}
@@ -319,14 +410,14 @@ impl MacRoutes {
         if let Some(hook) = BEFORE_ADD.with(std::cell::Cell::get) {
             hook();
         }
-        let added = route_socket::change(Change::Add, dest, index, router_of(&row), OURS);
+        let added = change(Change::Add, &row, OURS);
         if added.is_err() {
             rows.retain(|kept| *kept != row);
             journal.write(now, &rows)?;
         }
         match added {
             // Somebody added a route there in the meantime: it is theirs.
-            Err(Error::AlreadyExists) => match present(&route_socket::table()?, &row) {
+            Err(Error::AlreadyExists) => match present_now(&row)? {
                 Present::Identical { .. } => Ok(()),
                 _ => Err(Error::AlreadyExists),
             },
@@ -342,6 +433,8 @@ impl MacRoutes {
         let now = boot()?;
         let rows = journal.rows(now)?;
         let table = route_socket::table()?;
+        // Read only when it is needed.
+        let mut table6 = None;
         let mut kept = Vec::new();
         let mut failed = None;
         for row in rows {
@@ -349,13 +442,23 @@ impl MacRoutes {
                 kept.push(row);
                 continue;
             }
-            let (Prefix::V4(dest), Ok(index)) = (row.dest, u16::try_from(row.luid)) else {
-                continue;
+            let there = match row.dest {
+                Prefix::V4(_) => present(&table, &row),
+                // An IPv6 table that cannot be read is no reason to leave
+                // the IPv4 routes: the IPv6 rows stay, and it is said.
+                Prefix::V6(..) => match table6.get_or_insert_with(read_table6) {
+                    Ok(table6) => present(table6, &row),
+                    Err(error) => {
+                        failed = Some(error.clone());
+                        kept.push(row);
+                        continue;
+                    }
+                },
             };
-            if present(&table, &row) != (Present::Identical { ours: true }) {
+            if there != (Present::Identical { ours: true }) {
                 continue;
             }
-            match route_socket::change(Change::Delete, dest, index, router_of(&row), 0) {
+            match change(Change::Delete, &row, 0) {
                 // Gone already, or with its interface.
                 Ok(()) | Err(Error::NotFound) => {}
                 Err(error) => {
@@ -386,6 +489,10 @@ pub(super) fn tunnel<'a>(interfaces: &'a [Interface], name: &str) -> Result<&'a 
     }
     Ok(device)
 }
+
+/// The address the tunnel has while the IPv6 halves are added: see "Full
+/// mode's IPv6 halves".
+const FOR_A_MOMENT: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
 
 /// Removes the device's IPv6 addresses. macOS gives a `utun` none of its
 /// own accord: only a program that starts IPv6 on it does, and nothing
@@ -541,20 +648,54 @@ impl Routes for MacRoutes {
         through(read(), dest, interface)
     }
 
-    fn full_tunnel_ipv6(&self, _tunnel: &str) -> Result<Ipv6Block> {
-        Err(Error::Unsupported)
+    fn full_tunnel_ipv6(&self, tunnel: &str) -> Result<Ipv6Block> {
+        let interfaces = route_socket::interfaces()?;
+        let device = self::tunnel(&interfaces, tunnel)?;
+        let off = route_socket::ipv6_off(tunnel)?;
+        ipv6_block(off, &route_socket::table6()?, device.index)
     }
 
-    fn add_full_tunnel(&self, _tunnel: &str) -> Result<Ipv6Block> {
-        Err(Error::Unsupported)
+    fn add_full_tunnel(&self, tunnel: &str) -> Result<Ipv6Block> {
+        let decided = self.full_tunnel_ipv6(tunnel)?;
+        let interfaces = route_socket::interfaces()?;
+        let index = self::tunnel(&interfaces, tunnel)?.index;
+        let add = |dest, next_hop| {
+            self.add(Row {
+                dest,
+                luid: u64::from(index),
+                next_hop,
+                interface: tunnel.to_string(),
+            })
+        };
+        let (v4, v6): (Vec<_>, Vec<_>) = halves().partition(|h| matches!(h, Prefix::V4(_)));
+        for half in v4 {
+            add(half, IpAddr::V4(Ipv4Addr::UNSPECIFIED))?;
+        }
+        if decided == Ipv6Block::Blocked {
+            let added = route_socket::add_ipv6_anycast(tunnel, FOR_A_MOMENT, 64).and_then(|()| {
+                v6.into_iter()
+                    .try_for_each(|half| add(half, IpAddr::V6(Ipv6Addr::UNSPECIFIED)))
+            });
+            // Whatever came of it: the tunnel keeps no IPv6 address.
+            let interfaces = route_socket::interfaces()?;
+            quiet_ipv6(self::tunnel(&interfaces, tunnel)?)?;
+            added?;
+        }
+        Ok(decided)
     }
 
-    fn remove_full_tunnel(&self, _tunnel: &str) -> Result<()> {
-        Err(Error::Unsupported)
+    fn remove_full_tunnel(&self, tunnel: &str) -> Result<()> {
+        self.remove(|row| {
+            let half = halves().any(|half| half == row.dest);
+            row.interface == tunnel && row.next_hop.is_unspecified() && half
+        })
     }
 
-    fn foreign_full_tunnel(&self, _tunnel: &str) -> Result<bool> {
-        Err(Error::Unsupported)
+    fn foreign_full_tunnel(&self, tunnel: &str) -> Result<bool> {
+        let interfaces = route_socket::interfaces()?;
+        let index = self::tunnel(&interfaces, tunnel)?.index;
+        let v4 = foreign_half(&route_socket::table()?, index);
+        Ok(v4 || foreign_half(&route_socket::table6()?, index))
     }
 
     fn uses_interface_v6(&self, dest: Ipv6Addr, interface: &str) -> Verified {
