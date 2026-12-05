@@ -19,8 +19,9 @@
 #                 runs, and never in the app:
 #                   postinstall  the script
 #                   policy.json  the policy `ubc-vpn-service install` copies
-#                   service/     the service, the libraries it loads, and the
-#                                uninstall script
+#                   service/     the service, the libraries it loads, the
+#                                uninstall script, and ownership.sh, which
+#                                both scripts source
 #
 # Everything is a real file: the service refuses to run beside a link, and
 # bundle.sh's link for the linker is left out. The ad-hoc signatures the linker
@@ -63,6 +64,7 @@ find "$native/lib" -maxdepth 1 -type f -name '*.dylib' -exec cp {} "$scripts/ser
 
 cp "$root/packaging/macos/scripts/postinstall" "$scripts/"
 cp "$root/packaging/macos/uninstall.sh" "$scripts/service/"
+cp "$root/packaging/macos/ownership.sh" "$scripts/service/"
 cp "$root/packaging/windows/policy.json" "$scripts/policy.json"
 cp -R "$native/licenses/." "$stage/licenses/native/"
 

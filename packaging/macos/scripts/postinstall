@@ -36,18 +36,10 @@ CLIENT="/Applications/UBC VPN.app/Contents/Resources/bin/ubc-vpn"
 
 fail() { echo "ubc-vpn postinstall: $*" >&2; exit 1; }
 
-# Whether $1 is a real folder, root's, and changeable by root alone: no group or
-# other write and no access list entry that allows anything. Anything that can't
-# be told is a no.
-only_root_changes() {
-    local mode list
-    [ -d "$1" ] && [ ! -L "$1" ] || return 1
-    [ "$(stat -f %u "$1")" = 0 ] || return 1
-    mode=$(stat -f %Lp "$1")
-    [ $((0$mode & 022)) = 0 ] || return 1
-    list=$(ls -lde "$1") || return 1
-    ! grep -qE '^ *[0-9]+: .* allow ' <<<"$list"
-}
+# only_root_changes and only_root_changes_up, from beside the service in this
+# folder, which this script itself came from.
+# shellcheck source=../ownership.sh
+. "$here/service/ownership.sh"
 
 [ "$(id -u)" = 0 ] || fail "not root"
 # $3 is the volume being installed on. The package allows only the startup disk.
@@ -88,7 +80,7 @@ install -d -o root -g wheel -m 755 "$NEXT"
 for file in "$here"/service/*; do
     [ -f "$file" ] && [ ! -L "$file" ] || fail "$file is not a file"
     case $file in
-        *.dylib) mode=644 ;;
+        *.dylib | */ownership.sh) mode=644 ;;
         *) mode=755 ;;
     esac
     install -o root -g wheel -m "$mode" "$file" "$NEXT/"

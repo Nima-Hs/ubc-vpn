@@ -20,17 +20,10 @@ LINK=/usr/local/bin/ubc-vpn
 APP="/Applications/UBC VPN.app"
 CLIENT="$APP/Contents/Resources/bin/ubc-vpn"
 
-# Whether $1 is a real folder, root's, and changeable by root alone. Anything
-# that can't be told is a no.
-only_root_changes() {
-    local mode list
-    [ -d "$1" ] && [ ! -L "$1" ] || return 1
-    [ "$(stat -f %u "$1")" = 0 ] || return 1
-    mode=$(stat -f %Lp "$1")
-    [ $((0$mode & 022)) = 0 ] || return 1
-    list=$(ls -lde "$1") || return 1
-    ! grep -qE '^ *[0-9]+: .* allow ' <<<"$list"
-}
+# only_root_changes, from this script's own folder: whoever could change it there
+# could change this script too.
+# shellcheck source=ownership.sh
+. "$FOLDER/ownership.sh"
 
 [ "$(id -u)" = 0 ] || { echo "Run this with sudo." >&2; exit 1; }
 # This runs the service as root, and removes things, from these folders.

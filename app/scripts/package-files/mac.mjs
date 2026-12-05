@@ -77,7 +77,7 @@ export const UNPACKED_APP = "Contents/Resources/app";
 
 /** What the installer unpacks where only root can change it. */
 const SCRIPT_FILES = ["policy.json", "postinstall", "service"];
-const SERVICE_FILES = [...LIBRARIES, "ubc-vpn-service", "uninstall.sh"].sort();
+const SERVICE_FILES = [...LIBRARIES, "ownership.sh", "ubc-vpn-service", "uninstall.sh"].sort();
 
 /** The one component's identifier, the app's id. */
 const IDENTIFIER = "io.github.nima-hs.ubc-vpn";

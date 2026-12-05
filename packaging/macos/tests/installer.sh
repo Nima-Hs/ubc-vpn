@@ -28,6 +28,9 @@ mkdir "$3"
 work=$(cd "$3" && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
+# only_root_changes_up, the same check the package's scripts make.
+# shellcheck source=../ownership.sh
+. "$repo/packaging/macos/ownership.sh"
 
 LABEL=io.github.nima-hs.ubc-vpn
 JOB=system/$LABEL
@@ -124,18 +127,12 @@ files_are_right() {
 who_can_change() {
     # The service's folder, every folder above it and every file in it: real,
     # root's, and writable by root alone, with no access list that allows
-    # anything. The service checks the same when it starts.
-    local path=$FOLDER mode list
-    while :; do
-        [ -d "$path" ] && [ ! -L "$path" ] || fail "$path is not a real folder"
-        [ "$(stat -f %u "$path")" = 0 ] || fail "$path is not root's"
-        mode=$(stat -f %Lp "$path")
-        [ $((0$mode & 022)) = 0 ] || fail "$path can be changed by others ($mode)"
-        list=$(ls -lde "$path")
-        if grep -E '^ *[0-9]+: .* allow ' <<<"$list"; then fail "$path has an access list that allows"; fi
-        [ "$path" = / ] && break
-        path=$(dirname "$path")
-    done
+    # anything. The service checks the same when it starts. tests/ownership.sh
+    # tests the check itself.
+    if ! only_root_changes_up "$FOLDER"; then
+        ls -lden "$FOLDER" /Library/PrivilegedHelperTools /Library /
+        fail "$FOLDER or a folder above it can be changed by others than root"
+    fi
     open=$(sudo find "$FOLDER" \( ! -uid 0 -o -perm +022 \) -print)
     [ -z "$open" ] || fail "others can change: $open"
     # The whole app: root's, and nothing others may change. The folder it is in

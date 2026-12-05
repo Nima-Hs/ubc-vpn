@@ -60,6 +60,18 @@ defaults:
     shell: bash
 
 jobs:
+  # The check the package's scripts make before they run anything as root, with
+  # stand-ins for stat, ls and grep, so it needs no Mac.
+  ownership:
+    name: Only root can change a folder (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash packaging/macos/tests/ownership.sh
+
   package:
     name: Build the package
     # The image native-macos.yml builds the library on.
