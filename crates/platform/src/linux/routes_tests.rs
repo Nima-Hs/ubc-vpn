@@ -591,7 +591,11 @@ fn the_dns_servers_behind_the_systems_resolver_are_known() {
         let expected = routes.dns_servers();
         assert_eq!(captured.dns_servers().map(<[_]>::to_vec), expected);
 
-        // The system's own list, with resolved's list as it is.
+        // The system's own list, with resolved's list as it is. resolved's
+        // servers for the whole system are taken first: it reads the plain
+        // lists below whenever a lookup on the runner picks a server, so
+        // after them they could be any of theirs.
+        let global = super::dns_tests::global_dns();
         let conf = std::path::Path::new("/etc/resolv.conf");
         std::fs::remove_file(conf).expect("remove the link");
         std::fs::write(conf, "nameserver 198.18.0.55\n").expect("the system's list");
@@ -610,7 +614,6 @@ fn the_dns_servers_behind_the_systems_resolver_are_known() {
         ];
         // resolved takes a plain list's servers as the system's own. They
         // are not left to the next test once the link is put back.
-        let global = super::dns_tests::global_dns();
         std::fs::write(conf, "nameserver 198.18.0.55\n").expect("the system's list");
         super::dns_tests::make_resolved_read();
         let taken = super::dns_tests::global_dns();
