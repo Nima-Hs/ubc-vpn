@@ -8,6 +8,8 @@
 mod catch_all_tests;
 mod dns;
 #[cfg(test)]
+mod dns_block_tests;
+#[cfg(test)]
 mod dns_tests;
 mod dynamic_store;
 mod events;

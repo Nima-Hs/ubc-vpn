@@ -366,12 +366,12 @@ fn reads_the_reference_pfctl_gives() {
 // The real pf: these need root.
 
 /// The test's own anchor, and pf as it was, given back when dropped.
-struct PfAsItWas {
+pub(crate) struct PfAsItWas {
     on: bool,
 }
 
 impl PfAsItWas {
-    fn now() -> Self {
+    pub(crate) fn now() -> Self {
         let info = pfctl(&["-s", "info"], None).expect("pf's state");
         Self { on: is_on(&info) }
     }

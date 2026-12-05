@@ -1,0 +1,49 @@
+{
+  "mutants" : [
+    {
+      "expect" : "failed: refresh another tunnel",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "Some(free) if free.first().is_some_and(|first| first == tunnel) => self.block(tunnel),",
+      "id" : "dns-block-refresh-any-tunnel",
+      "replace" : "Some(_) => self.block(tunnel),",
+      "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
+    },
+    {
+      "expect" : "failed: matches another tunnel",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "if !ours || !free.iter().all(allowed) {",
+      "id" : "dns-block-matches-any-tunnel",
+      "replace" : "if !free.iter().all(allowed) {",
+      "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
+    },
+    {
+      "expect" : "failed: matches tampered",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "match shown_rules(&free) == lines {",
+      "id" : "dns-block-rules-read-loosely",
+      "replace" : "match true {",
+      "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
+    },
+    {
+      "expect" : "failed: matches after",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "text += &format!(\"block return out quick proto {{ tcp udp }} to any port {{ {ports} }}\\n\");",
+      "id" : "dns-block-no-block-rule",
+      "replace" : "",
+      "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
+    },
+    {
+      "expect" : "failed: claim without the catch-all",
+      "file" : "crates/platform/src/macos/dns.rs",
+      "find" : "match BLOCK.any()? && catch_all {",
+      "id" : "dns-block-claim-without-catch-all",
+      "replace" : "match BLOCK.any()? {",
+      "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
+    }
+  ],
+  "os" : [
+    "macos"
+  ],
+  "setup" : "rustup toolchain install && cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable'",
+  "timeout" : 900
+}
