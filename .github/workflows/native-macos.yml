@@ -69,6 +69,8 @@ jobs:
         with:
           path: build/sources
           key: ${{ steps.sources.outputs.cache-primary-key }}
+      - name: Check that the import check stops a function newer than macOS 14
+        run: bash native/macos/tests/imports.sh
       - name: Bundle and check
         env:
           SOURCE_COMMIT: ${{ github.sha }}

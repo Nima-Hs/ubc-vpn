@@ -131,6 +131,9 @@ for lib in "$out"/lib/*.dylib; do
     echo "$name: arm64, macOS $minos, no weak imports, signed; loads:"
     sed 's/^/    /' <<< "$deps"
 done
+# A strong import of a function newer than macOS 14 is not weak, so the check
+# above misses it; dyld would still refuse to load the library there.
+bash "$here/check-imports.sh" "$MACOS_MIN" "$out"/lib/*.dylib || failed=1
 [ "$failed" = 0 ]
 
 # The libraries gathered must be exactly those libraries.txt lists.
@@ -225,7 +228,7 @@ if [ "$shipped" -ne "$listed" ]; then
     exit 1
 fi
 
-cp "$here/build.sh" "$here/bundle.sh" "$here/versions.env" "$here/libraries.txt" "$out/sources/recipe/"
+cp "$here/build.sh" "$here/bundle.sh" "$here/check-imports.sh" "$here/versions.env" "$here/libraries.txt" "$out/sources/recipe/"
 
 macos=$(sw_vers -productVersion)
 xcode=$(xcodebuild -version | tr '\n' ' ' | sed 's/ $//')
