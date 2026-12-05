@@ -16,10 +16,25 @@
 # UBC_VPN_TEST_THROWAWAY_MACHINE=1 and HAND_MUTANTS_ARTIFACTS, where the
 # hand-mutants workflow put the artifacts, checked against their SHA-256.
 #
-# Usage: mutants.sh
+# Usage: mutants.sh [setup]
+#   setup  installs the app's packages, which installer.sh's check of the
+#          installed app needs, with the pnpm the app pins. Once per shard,
+#          before any run (the file's "setup").
 set -euo pipefail
 
 fail() { echo "error: $*" >&2; exit 1; }
+
+if [ "${1:-}" = setup ]; then
+    cd "$(dirname "$0")/../../../app"
+    node --version
+    pnpm=$(node -p "require('./package.json').packageManager")
+    case $pnpm in
+        pnpm@[0-9]*.[0-9]*.[0-9]*) ;;
+        *) fail "the app pins no exact pnpm: $pnpm" ;;
+    esac
+    npx --yes "$pnpm" install --frozen-lockfile
+    exit 0
+fi
 
 [ "${UBC_VPN_TEST_THROWAWAY_MACHINE:-}" = 1 ] || fail "only for a throwaway CI runner"
 [ "$(uname)" = Darwin ] || fail "this is not macOS"

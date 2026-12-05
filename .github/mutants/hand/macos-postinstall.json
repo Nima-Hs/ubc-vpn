@@ -33,5 +33,6 @@
   "paths" : [
     "packaging/macos/"
   ],
+  "setup" : "UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash packaging/macos/tests/mutants.sh setup",
   "timeout" : 1800
 }
