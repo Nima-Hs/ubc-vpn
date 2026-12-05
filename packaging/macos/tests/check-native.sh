@@ -20,8 +20,8 @@ trap 'rm -rf "$work"' EXIT
 sha() { node -e "process.stdout.write(require('crypto').createHash('sha256').update(require('fs').readFileSync(process.argv[1])).digest('hex'))" "$1"; }
 
 # make <folder>: an artifact laid out as native/macos/bundle.sh writes it,
-# with two components, three libraries, the link for the linker and
-# pkgconfig/, all listed in its manifest; and in <folder>.recipe the recipe
+# with two components, three libraries, the link for the linker,
+# pkgconfig/, a header and a licence text, all listed in its manifest; and in <folder>.recipe the recipe
 # as the repository has it, with a README.md that is not shipped.
 make() {
   local a=$1
@@ -61,6 +61,10 @@ make() {
       "source": "sources/two-2.0.tar.xz",
       "source_sha256": "$(sha "$a/sources/two-2.0.tar.xz")"
     }
+  ],
+  "other_files": [
+    {"name": "include/one.h", "sha256": "$(sha "$a/include/one.h")"},
+    {"name": "licenses/one/COPYING", "sha256": "$(sha "$a/licenses/one/COPYING")"}
   ]
 }
 EOF
@@ -164,6 +168,31 @@ a=$(case_ extra-folder)
 mkdir "$a/sources/more"
 printf 'hidden\n' >"$a/sources/more/hidden.tar.gz"
 expect refuse 'a folder in sources/ other than the recipe' "$a" 'sources/more is not listed'
+
+a=$(case_ changed-header)
+printf 'changed\n' >>"$a/include/one.h"
+expect refuse 'a header changed after the manifest was written' "$a" 'include/one.h: SHA-256 '
+
+a=$(case_ changed-licence)
+printf 'changed\n' >>"$a/licenses/one/COPYING"
+expect refuse 'a licence text changed after the manifest was written' "$a" 'licenses/one/COPYING: SHA-256 '
+
+a=$(case_ extra-licence)
+mkdir "$a/licenses/two"
+printf 'extra\n' >"$a/licenses/two/COPYING"
+expect refuse 'a licence text the manifest does not list' "$a" 'licenses/two/COPYING is not listed'
+
+a=$(case_ extra-header)
+printf 'extra\n' >"$a/include/two.h"
+expect refuse 'a header the manifest does not list' "$a" 'include/two.h is not listed'
+
+a=$(case_ missing-header)
+rm "$a/include/one.h"
+expect refuse 'a listed header that is missing' "$a" 'include/one.h is listed in manifest.json but missing'
+
+a=$(case_ no-licences)
+rm -r "$a/licenses"
+expect refuse 'no licences folder at all' "$a" 'licenses/ is missing'
 
 # stage.sh runs the check first: it stops on a changed library, saying so,
 # before it builds or stages anything.

@@ -80,6 +80,10 @@ const ids = (picked) => picked.map((p) => p.id).sort((a, b) => a - b);
     entry('node-cache-macOS-arm64-pnpm-c8e1a9ef', 5),
     entry('v1-rust-ci-test-Linux-x64-2c31b657-6d21e7c6', 1),
     entry('v1-rust-ci-test-Linux-x64-2c31b657-74dba442', 5),
+    // A Rust entry's name inside another kind's: only a name that starts
+    // with it is a Rust entry.
+    entry('other-v0-rust-ci-test-Linux-x64-2c31b657-6d21e7c6', 1),
+    entry('other-v0-rust-ci-test-Linux-x64-2c31b657-74dba442', 5),
   ];
   const picked = toDelete(caches);
   check('no entry but a Rust entry is picked', picked.length === 0, picked);

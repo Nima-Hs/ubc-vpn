@@ -4,9 +4,10 @@
 //
 //   node packaging/macos/check-native.mjs <native-folder> <recipe-folder>
 //
-// Every library in lib/ and every source archive in sources/ must be listed
-// in the manifest, and must have the SHA-256 it records there (native/macos/
-// bundle.sh writes them). The manifest is what SOURCES.txt and the sources
+// Every library in lib/, every source archive in sources/, and every file in
+// include/ and licenses/ (the licence texts that ship with the libraries)
+// must be listed in the manifest, and must have the SHA-256 it records there
+// (native/macos/bundle.sh writes them). The manifest is what SOURCES.txt and the sources
 // tarball describe, so this is what ties each shipped library to the source
 // published for it. The only other things allowed in lib/ are the link for
 // the linker, to a listed library beside it, and pkgconfig/.
@@ -49,12 +50,20 @@ for (const component of manifest.components ?? []) {
   for (const file of component.files ?? []) list(file.name, file.sha256);
   list(component.source, component.source_sha256);
 }
+for (const file of manifest.other_files ?? []) list(file.name, file.sha256);
 
 const problems = [];
 // The files that ship or stand for the shipped ones' source: everything in
-// lib/ but the link and pkgconfig/, and everything at the top of sources/
-// but the recipe.
+// lib/ but the link and pkgconfig/, everything at the top of sources/ but
+// the recipe, and everything in include/ and licenses/.
 const present = [];
+for (const folder of ['include', 'licenses']) {
+  try {
+    present.push(...files(join(native, folder), `${folder}/`));
+  } catch {
+    problems.push(`${folder}/ is missing`);
+  }
+}
 const links = [];
 for (const name of readdirSync(join(native, 'lib'))) {
   const stat = lstatSync(join(native, 'lib', name));
