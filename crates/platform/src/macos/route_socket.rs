@@ -81,6 +81,44 @@ struct In6Alias {
     lifetimes: [u32; 2],
 }
 
+/// `SIOCGIFTYPE` in `<sys/sockio_private.h>`: an interface's type and family, as
+/// the kernel set them when it made the interface.
+const SIOCGIFTYPE: c_ulong = ioc(IOC_INOUT, b'i', 159, IFREQ);
+
+/// The `ifru_type` part of an `ifreq`, in `<net/if_private.h>`.
+#[repr(C)]
+struct TypeRequest {
+    name: [libc::c_char; libc::IFNAMSIZ],
+    kind: u32,
+    family: u32,
+    subfamily: u32,
+    _rest: [u8; IFREQ - libc::IFNAMSIZ - 12],
+}
+
+/// What the kernel made an interface as: its `IFT_*` type and its
+/// `IFNET_FAMILY_*` family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Kind {
+    pub(super) kind: u32,
+    pub(super) family: u32,
+}
+
+/// The interface's [`Kind`]. Set by the kernel alone: no program can choose
+/// it, unlike a name.
+pub(super) fn kind(name: &str) -> Result<Kind> {
+    let mut request: TypeRequest = request(name)?;
+    ioctl(
+        AddressFamily::INET,
+        "SIOCGIFTYPE",
+        SIOCGIFTYPE,
+        &mut request,
+    )?;
+    Ok(Kind {
+        kind: request.kind,
+        family: request.family,
+    })
+}
+
 /// `IN6_IFF_ANYCAST`: an address nothing is ever sent from.
 const ANYCAST: c_int = 0x1;
 /// `ND6_INFINITE_LIFETIME`.
