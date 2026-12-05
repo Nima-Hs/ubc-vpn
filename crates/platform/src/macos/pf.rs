@@ -376,13 +376,23 @@ impl Walk<'_> {
             let words: Vec<&str> = line.split_whitespace().collect();
             match words.first() {
                 Some(&"anchor") => {
-                    let inner = words.contains(&"quick");
-                    for child in self.called(path, &line, depth)? {
-                        if child == self.ours {
-                            return Ok(Ended::Ours);
-                        }
-                        match self.filter(&child, inner, depth + 1)? {
+                    // Once anything matched under an anchor called with
+                    // `quick`, nested anchors included, its end ends it all.
+                    let inner = quick || words.contains(&"quick");
+                    // Only an anchor rule with no conditions surely leads
+                    // outbound DNS to ours.
+                    let always = unconditional(&line);
+                    let Some(children) = self.called(path, &line, depth)? else {
+                        return Ok(Ended::Passed);
+                    };
+                    for child in children {
+                        let ended = match child == self.ours {
+                            true => Ended::Ours,
+                            false => self.filter(&child, inner, depth + 1)?,
+                        };
+                        match ended {
                             Ended::Through => {}
+                            Ended::Ours if !always => return Ok(Ended::Passed),
                             ended => return Ok(ended),
                         }
                     }
@@ -406,7 +416,10 @@ impl Walk<'_> {
             let words: Vec<&str> = line.split_whitespace().collect();
             match words.first() {
                 Some(&("nat-anchor" | "rdr-anchor" | "binat-anchor")) => {
-                    for child in self.called(path, &line, depth)? {
+                    let Some(children) = self.called(path, &line, depth)? else {
+                        return Ok(true);
+                    };
+                    for child in children {
                         if self.translation_passes(&child, depth + 1)? {
                             return Ok(true);
                         }
@@ -422,8 +435,9 @@ impl Walk<'_> {
     }
 
     /// The anchors the anchor rule `line` at `path` evaluates, in order: the
-    /// one it names, or every one under it for `/*`, by name.
-    fn called(&mut self, path: &str, line: &str, depth: usize) -> Result<Vec<String>> {
+    /// one it names, or every one under it for `/*`, by name. `None` when
+    /// there is too much to read.
+    fn called(&mut self, path: &str, line: &str, depth: usize) -> Result<Option<Vec<String>>> {
         let name = line.split('"').nth(1).ok_or_else(|| unclear(line))?;
         if name.split('/').any(|part| part == "..") {
             return Err(unclear(line));
@@ -434,10 +448,10 @@ impl Walk<'_> {
             (None, _) => format!("{path}/{name}"),
         };
         let Some(parent) = full.strip_suffix("/*").or((full == "*").then_some("")) else {
-            return Ok(vec![full]);
+            return Ok(Some(vec![full]));
         };
         if self.too_much(depth) {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let mut children: Vec<String> = self
             .show(parent, Shown::Anchors)?
@@ -451,8 +465,20 @@ impl Walk<'_> {
             })
             .collect();
         children.sort();
-        Ok(children)
+        Ok(Some(children))
     }
+}
+
+/// Whether the anchor rule `line` applies to every packet: nothing but
+/// `all` after its name, and `quick`.
+pub(super) fn unconditional(line: &str) -> bool {
+    let rest: Vec<&str> = line
+        .splitn(3, '"')
+        .nth(2)
+        .unwrap_or("")
+        .split_whitespace()
+        .collect();
+    matches!(rest.as_slice(), ["all"] | ["quick", "all"])
 }
 
 /// Whether the pass rule `words` could match DNS going out: unless it is

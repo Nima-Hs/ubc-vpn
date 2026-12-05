@@ -133,6 +133,39 @@ fn reached(shown: &[(&str, Shown, Option<&str>)]) -> Result<bool> {
     reaches(OURS, &mut show)
 }
 
+/// An anchor rule that calls ours by its absolute path.
+const DIRECT: &str = "anchor \"/com.apple/000.io.github.nima-hs.ubc-vpn.test\" all";
+
+/// A chain of anchors `deep` long, each calling the next, the last ours.
+fn chain(deep: usize) -> Vec<(&'static str, Shown, Option<&'static str>)> {
+    let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+    let mut shown = vec![("", Shown::Rules, Some("anchor \"l\" all"))];
+    for level in 1..=deep {
+        let path = leak(vec!["l"; level].join("/"));
+        let rules = if level == deep {
+            DIRECT
+        } else {
+            "anchor \"l\" all"
+        };
+        shown.push((path, Shown::Rules, Some(rules)));
+    }
+    shown
+}
+
+/// `many/*` with `children` anchors under it, then `more/*`, then ours.
+fn wide(children: usize) -> Vec<(&'static str, Shown, Option<&'static str>)> {
+    let many: String = (0..children).map(|n| format!("  many/{n:02}\n")).collect();
+    let main = format!("anchor \"many/*\" all\nanchor \"more/*\" all\n{DIRECT}");
+    vec![
+        ("", Shown::Rules, Some(&*Box::leak(main.into_boxed_str()))),
+        (
+            "many",
+            Shown::Anchors,
+            Some(&*Box::leak(many.into_boxed_str())),
+        ),
+    ]
+}
+
 /// macOS's ruleset with `rules` in its own place, ours, and AirDrop's.
 fn apple(
     main: &'static str,
@@ -237,6 +270,57 @@ fn the_block_counts_only_when_pf_reaches_it() {
     let mut shown = apple(called, None);
     shown.push(("other", Shown::Rules, None));
     assert!(reached(&shown).is_err(), "an anchor that cannot be read");
+    let mut shown = apple(quick, None);
+    shown.push(("other", Shown::Rules, Some("anchor \"inner\" all")));
+    shown.push(("other/inner", Shown::Rules, Some("pass out all")));
+    assert_eq!(
+        reached(&shown),
+        Ok(false),
+        "a pass in an anchor in a quick anchor"
+    );
+
+    // Ours reached only by anchor rules with no conditions.
+    for (rule, wanted) in [
+        ("anchor \"com.apple/*\" quick all", Ok(true)),
+        ("anchor \"com.apple/*\" in all", Ok(false)),
+        ("anchor \"com.apple/*\" on lo0 all", Ok(false)),
+        ("anchor \"com.apple/*\" inet all", Ok(false)),
+    ] {
+        assert_eq!(
+            reached(&apple(rule, None)),
+            wanted,
+            "a conditional anchor: {rule}"
+        );
+    }
+    let mut shown = vec![("", Shown::Rules, Some("anchor \"path\" in all"))];
+    shown.push(("path", Shown::Rules, Some(DIRECT)));
+    assert_eq!(
+        reached(&shown),
+        Ok(false),
+        "a conditional anchor on the path"
+    );
+
+    // Too much to read is not yes.
+    assert_eq!(reached(&chain(3)), Ok(true), "a short chain");
+    assert_eq!(reached(&chain(9)), Ok(false), "a 9-deep chain");
+    let looped = [
+        (
+            "",
+            Shown::Rules,
+            Some("anchor \"x\" all\nanchor \"/com.apple/000.io.github.nima-hs.ubc-vpn.test\" all"),
+        ),
+        ("x", Shown::Rules, Some("anchor \"/x\" all")),
+    ];
+    assert_eq!(reached(&looped), Ok(false), "an anchor that calls itself");
+    // Read in order: the main translation rules, the main rules, the list
+    // under `many`, then each child. With 64 children the limit comes while
+    // reading them; with 61, just as `more/*` is to be listed.
+    assert_eq!(
+        reached(&wide(64)),
+        Ok(false),
+        "a /* anchor with 64 children"
+    );
+    assert_eq!(reached(&wide(61)), Ok(false), "a /* anchor past the limit");
 
     // Translation that passes, wherever it is.
     let mut shown = apple(MAIN, None);
