@@ -549,6 +549,26 @@ fn remove_device(name: &str) {
     );
 }
 
+/// Whether the adapter `name` is on the network, as `Get-NetAdapter` shows
+/// it without `-IncludeHidden`: a device whose process has gone is not.
+fn present(name: &str) -> bool {
+    let script = format!("@(Get-NetAdapter -Name '{name}' -ErrorAction SilentlyContinue).Count");
+    let done = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .expect("powershell");
+    let count = String::from_utf8_lossy(&done.stdout).trim().to_string();
+    assert!(done.status.success(), "Get-NetAdapter: {count}");
+    count != "0"
+}
+
+/// How many routes, of either family, go through the interface `luid`.
+fn routes_on(luid: u64) -> usize {
+    let all = [AF_INET, AF_INET6].map(|family| routes_of(family).expect("the routes"));
+    let all = all.iter().flatten();
+    all.filter(|row| value(&row.InterfaceLuid) == luid).count()
+}
+
 /// Whether the system's table has a route to `dest` through `interface`.
 fn has_route(dest: &str, interface: &str) -> bool {
     let routes = WinRoutes::unchecked(&state_dir("look"));
@@ -590,6 +610,10 @@ fn a_killed_service_leaves_what_start_up_removes() {
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
+    let tunnel = "ubc-vpn-crash0";
+    let tunnel_luid = luid(tunnel).expect("the child's adapter");
+    assert!(present(tunnel), "the child's adapter is not on the network");
+    assert_ne!(routes_on(tunnel_luid), 0, "the child's routes");
     step("killing the child");
     let child = CHILD_PROCESS
         .lock()
@@ -599,7 +623,25 @@ fn a_killed_service_leaves_what_start_up_removes() {
     child.kill().unwrap();
     child.wait().unwrap();
 
-    let tunnel = "ubc-vpn-crash0";
+    // Wintun's adapter is a software device that lasts while its handle is
+    // open (`SwDeviceCreate`), and Windows closes a killed process's handles.
+    // So the adapter leaves the network with the process, and every route
+    // through it goes too; only its device entry stays, for Wintun to sweep
+    // (below). Measured here, since the clean-up after a crash relies on it.
+    step("the killed process's adapter and its routes");
+    let gone = || !present(tunnel) && routes_on(tunnel_luid) == 0;
+    let started = std::time::Instant::now();
+    while !gone() && started.elapsed() < std::time::Duration::from_secs(15) {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    println!(
+        "AFTER THE KILL, {:?}: adapter present={} routes through it={}",
+        started.elapsed(),
+        present(tunnel),
+        routes_on(tunnel_luid)
+    );
+    assert!(!present(tunnel), "the killed process's adapter stayed");
+    assert_eq!(routes_on(tunnel_luid), 0, "routes through it stayed");
     let adapter = luid(tunnel).is_ok();
     let gateway_route = has_route("192.0.2.1/32", &wire);
     let tunnel_route = adapter && has_route("198.18.0.0/24", tunnel);
