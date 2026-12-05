@@ -20,7 +20,7 @@
 use std::net::IpAddr;
 
 use super::dns_https::Route;
-use crate::DNS_PORTS;
+use crate::{DNS_PORTS, VmFirewall};
 
 /// Where the firewall's classes are.
 pub(super) const NAMESPACE: &str = r"root\StandardCimv2";
@@ -283,27 +283,30 @@ pub(super) enum Verdict {
     /// Our rules are not exactly the ones wanted.
     Changed,
     /// A VM creator's firewall is off: WSL's, or another's.
-    FirewallOff {
-        wsl: bool,
-    },
+    FirewallOff(VmFirewall),
     /// Policy applies no local rules, ours included.
     LocalRulesIgnored,
     /// Another rule lets DNS out first.
     Overruled,
 }
 
-/// Whether a VM creator's firewall is off, and whether that one is WSL's.
-pub(super) fn firewall_off(seen: &Seen) -> Option<bool> {
+/// Whose firewall is off, if a VM creator's is: WSL's before another's.
+pub(super) fn firewall_off(seen: &Seen) -> Option<VmFirewall> {
     let off = |one: &&Setting| one.enabled == DISABLED;
     let mut off = seen.settings.iter().filter(off).peekable();
     off.peek()?;
-    Some(off.any(|one| one.creator.eq_ignore_ascii_case(WSL)))
+    let wsl = off.any(|one| one.creator.eq_ignore_ascii_case(WSL));
+    Some(if wsl {
+        VmFirewall::Wsl
+    } else {
+        VmFirewall::Other
+    })
 }
 
 /// Whether `seen` blocks forwarded DNS as `wanted` does.
 pub(super) fn judge(seen: &Seen, wanted: &[Rule]) -> Verdict {
-    if let Some(wsl) = firewall_off(seen) {
-        return Verdict::FirewallOff { wsl };
+    if let Some(kind) = firewall_off(seen) {
+        return Verdict::FirewallOff(kind);
     }
     if seen
         .settings

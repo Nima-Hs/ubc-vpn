@@ -614,8 +614,8 @@ impl Dns for WinDns {
         // Forwarded packets: a VM creator's firewall that is off refuses,
         // and a Windows without one is a gap the user is told of.
         let seen = hyperv_firewall::read()?;
-        if let Some(wsl) = seen.as_ref().and_then(hyperv_rules::firewall_off) {
-            return Ok(DnsBlock::VmFirewallOff { wsl });
+        if let Some(kind) = seen.as_ref().and_then(hyperv_rules::firewall_off) {
+            return Ok(DnsBlock::VmFirewallOff(kind));
         }
         let lists = others_servers()?;
         let known = known_servers()?;

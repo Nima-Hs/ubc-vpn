@@ -5,6 +5,7 @@ use std::net::IpAddr;
 
 use super::dns_https::Route;
 use super::hyperv_rules::*;
+use crate::VmFirewall;
 
 const CARD: u64 = 6;
 const TUNNEL: u64 = 100;
@@ -185,18 +186,25 @@ fn a_rule_changed_or_gone_is_seen() {
 fn a_vm_creators_firewall_that_is_off_is_named() {
     let wanted = plan('a', &remote());
     let other = "{9E288F02-CE00-4D9E-BE2B-14CE463B0298}";
-    for (settings, wsl) in [
-        (vec![setting(WSL, 0, None)], true),
-        (vec![setting(&WSL.to_lowercase(), 0, None)], true),
+    for (settings, kind) in [
+        (vec![setting(WSL, 0, None)], VmFirewall::Wsl),
+        (vec![setting(&WSL.to_lowercase(), 0, None)], VmFirewall::Wsl),
         (
             vec![setting(WSL, 1, Some(1)), setting(WSL, 0, Some(1))],
-            true,
+            VmFirewall::Wsl,
         ),
-        (vec![setting(WSL, 1, None), setting(other, 0, None)], false),
+        (
+            vec![setting(other, 0, None), setting(WSL, 0, None)],
+            VmFirewall::Wsl,
+        ),
+        (
+            vec![setting(WSL, 1, None), setting(other, 0, None)],
+            VmFirewall::Other,
+        ),
     ] {
         let seen = Seen { settings, ..seen() };
-        assert_eq!(firewall_off(&seen), Some(wsl));
-        assert_eq!(judge(&seen, &wanted), Verdict::FirewallOff { wsl });
+        assert_eq!(firewall_off(&seen), Some(kind));
+        assert_eq!(judge(&seen, &wanted), Verdict::FirewallOff(kind));
     }
     // Not configured is on.
     let seen = Seen {
