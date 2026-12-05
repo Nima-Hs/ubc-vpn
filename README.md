@@ -208,7 +208,9 @@ Split tunnel does not change other tunnels. In full tunnel, traffic to the netwo
 <details>
 <summary><b>Can I still reach my printer at home in full tunnel?</b></summary>
 
-Yes. In full tunnel, your local network and your router stay reachable directly. Names that only your local network knows, for example `.lan` names, do not resolve.
+Yes. In full tunnel, your local network and your router stay reachable directly. But if you add a subnet that is inside your local network, the traffic to that subnet goes through the VPN.
+
+Names that only your local network knows, for example `.lan` names, do not resolve. Names that devices announce themselves, for example `printer.local`, continue to work.
 </details>
 
 ## 🤝 Contributing
