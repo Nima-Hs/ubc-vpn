@@ -74,11 +74,17 @@ jobs:
       # Restores the build of our dependencies, not of our own crates, which
       # are always built again. After the toolchain: its version is part of
       # the key, as are the OS, the job and the lockfile.
+      #
+      # The debug leg builds what CI's test job (ci.yml) already builds in
+      # debug, the service and the client in dev mode with their tests, so it
+      # restores that job's cache, `ci-test`, and saves none of its own. The
+      # release leg keeps its own.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: system-${{ matrix.profile }}
+          shared-key: ${{ matrix.profile == 'debug' && 'ci-test' || '' }}
           # Pull requests restore main's caches but save none of their own.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.profile == 'release' }}
       # The snapshot's signed package lists and the packages, as
       # test-packages.sh last fetched them on this branch or main, so that a
       # run need not ask the snapshot, which is down now and then. The
