@@ -128,6 +128,7 @@ These rules come from [docs/architecture.md](docs/architecture.md). Some of them
 - **If something is wrong, it stops.** If the service cannot make sure that the routes are correct, it removes all its changes. Then it tells you.
 - **Full tunnel does not start if it cannot be complete.** For example, it stops if another program already sends all traffic or all DNS lookups to a different place. It tells you the reason.
 - **Updates have two signatures.** Each update list is signed with Ed25519 and with ML-DSA-87. ML-DSA-87 is made to resist quantum computers. A forger must break the two. [Decision 0001](docs/decisions/0001-hybrid-update-signatures.md) tells why.
+- **On macOS, an update is checked again as root.** After you approve the admin prompt, a script that only root can change copies the update into a folder that only root can use. It checks the copy again before it installs it. [Decision 0002](docs/decisions/0002-macos-update-install.md) tells why.
 
 ## 💻 Supported systems
 
