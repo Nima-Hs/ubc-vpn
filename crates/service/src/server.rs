@@ -60,7 +60,10 @@ pub struct Timeouts {
     /// update or a restart; past this the service gives up.
     pub claim: Duration,
     /// How long between two looks at the DNS servers the computer uses, while
-    /// the tunnel carries part of a local network.
+    /// the tunnel carries part of a local network, and at full mode's block
+    /// of DNS outside the tunnel, as often as [`DNS_BLOCK_CHECK`] says.
+    ///
+    /// [`DNS_BLOCK_CHECK`]: ubc_vpn_platform::DNS_BLOCK_CHECK
     pub dns_look: Duration,
 }
 
@@ -70,7 +73,7 @@ impl Default for Timeouts {
             stranger: Duration::from_secs(5),
             write: Duration::from_secs(5),
             claim: Duration::from_secs(60),
-            dns_look: Duration::from_secs(10),
+            dns_look: ubc_vpn_platform::DNS_BLOCK_CHECK,
         }
     }
 }
@@ -176,9 +179,14 @@ struct Shared {
 /// IPv6 block or catch-all could stay until then.
 ///
 /// In the order of a teardown: no rule is left sending a name to a DNS
-/// server whose route has gone.
+/// server whose route has gone, and full mode's block of DNS outside the
+/// tunnel goes last.
 pub fn clean_up(platform: &Platform) -> Vec<String> {
-    let cleaned = [platform.dns.clear_split_dns(), platform.routes.remove_all()];
+    let cleaned = [
+        platform.dns.clear_split_dns(),
+        platform.routes.remove_all(),
+        platform.dns.unblock_dns(),
+    ];
     let failed = cleaned.into_iter().filter_map(Result::err);
     failed.map(|error| error.to_string()).collect()
 }

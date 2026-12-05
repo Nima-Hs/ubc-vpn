@@ -111,6 +111,12 @@ impl Machine {
                 .filter_map(|half| half.parse::<Ipv4Net>().ok());
             remaining.extend(halves);
         }
+        // The block follows the routes the OS has now, so it is renewed for
+        // them before it is checked with the rest.
+        if self.applied.block {
+            let refreshed = self.dns.refresh_dns_block(interface);
+            refreshed.map_err(os("DNS outside the tunnel could not be blocked again"))?;
+        }
         let gone =
             |expected: &Expected<'_>| verify_dropped(&*self.routes, expected, &dropped, &remaining);
         let checked = self.check_applied(gone)?;

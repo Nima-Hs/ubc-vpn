@@ -62,7 +62,7 @@ fn reads_only(calls: &[Op]) -> bool {
     calls.iter().all(|call| {
         matches!(
             call,
-            Op::ForeignFullTunnel | Op::ForeignCatchAll | Op::FullTunnelIpv6
+            Op::ForeignFullTunnel | Op::ForeignCatchAll | Op::FullTunnelIpv6 | Op::DnsBlockPossible
         )
     })
 }
@@ -84,9 +84,11 @@ fn connect_in_full_mode_applies_in_order_and_verifies() {
         Op::ConfigureTunnel,
         Op::AddGatewayRoute,
         Op::AddTunnelRoutes,
+        Op::BlockDns,
         Op::AddFullTunnel,
         Op::SetSplitDns,
         Op::SetCatchAllDns,
+        Op::ClaimAnnounced,
     ];
     let places = order.map(|op| at(&calls, op));
     assert!(places.is_sorted(), "{calls:?}");
@@ -96,13 +98,19 @@ fn connect_in_full_mode_applies_in_order_and_verifies() {
         Op::ForeignCatchAll,
         Op::ForeignFullTunnel,
         Op::FullTunnelIpv6,
+        Op::DnsBlockPossible,
     ] {
         assert!(at(&calls, read) < places[0], "{read:?}: {calls:?}");
     }
     assert!(at(&calls, Op::ForeignCatchAll) < at(&calls, Op::ConfigureTunnel));
-    let checks = [Op::VerifyRoute, Op::VerifyRouteV6, Op::VerifyCatchAllDns];
+    let checks = [
+        Op::VerifyRoute,
+        Op::VerifyRouteV6,
+        Op::VerifyDnsBlock,
+        Op::VerifyCatchAllDns,
+    ];
     for check in checks {
-        assert!(at(&calls, check) > places[5], "{check:?}: {calls:?}");
+        assert!(at(&calls, check) > places[7], "{check:?}: {calls:?}");
     }
 
     let applied = rig.fake.applied();
@@ -149,6 +157,7 @@ fn connect_in_full_mode_applies_in_order_and_verifies() {
         Op::RemoveTunnelRoutes,
         Op::RemoveGatewayRoute,
         Op::RemoveAllRoutes,
+        Op::UnblockDns,
     ];
     assert_eq!(rig.fake.calls()[before..], teardown);
     assert!(rig.is_clean());
@@ -269,10 +278,10 @@ fn each_reason_full_mode_cannot_be_had_refuses_the_connect() {
             "{case}"
         );
         assert!(
-            rig.fake
-                .calls()
-                .iter()
-                .all(|call| matches!(call, Op::RemoveAllRoutes | Op::ClearSplitDns)),
+            rig.fake.calls().iter().all(|call| matches!(
+                call,
+                Op::RemoveAllRoutes | Op::ClearSplitDns | Op::UnblockDns
+            )),
             "{case}: {:?}",
             rig.fake.calls()
         );
@@ -285,7 +294,19 @@ fn each_reason_full_mode_cannot_be_had_refuses_the_connect() {
     // not tell" is not "no".
     type Setup = fn(&Rig);
     let unreadable = "could not be checked";
-    let cases: [(&str, Setup, bool, &str); 9] = [
+    let cases: [(&str, Setup, bool, &str); 11] = [
+        (
+            "dns block",
+            |rig| rig.fake.set_other_port(true),
+            false,
+            "on a port that cannot be blocked",
+        ),
+        (
+            "dns block unreadable",
+            |rig| unreadable_op(rig, Op::DnsBlockPossible),
+            false,
+            unreadable,
+        ),
         (
             "router",
             |rig| {
@@ -380,9 +401,13 @@ fn a_live_switch_to_full_and_back_never_reconnects() {
     let state = alice.state();
     assert_eq!(mode_of(&state), TunnelMode::Full, "{state:?}");
     let calls = rig.fake.calls()[before..].to_vec();
+    let blocked = at(&calls, Op::BlockDns);
+    assert!(reads_only(&calls[..blocked]), "{calls:?}");
     let added = at(&calls, Op::AddFullTunnel);
-    assert!(reads_only(&calls[..added]), "{calls:?}");
+    assert!(blocked < added, "{calls:?}");
     assert!(added < at(&calls, Op::SetCatchAllDns), "{calls:?}");
+    assert!(at(&calls, Op::SetCatchAllDns) < at(&calls, Op::ClaimAnnounced));
+    assert!(at(&calls, Op::ClaimAnnounced) < at(&calls, Op::VerifyDnsBlock));
     assert!(at(&calls, Op::SetCatchAllDns) < at(&calls, Op::VerifyCatchAllDns));
     assert!(at(&calls, Op::SetCatchAllDns) < at(&calls, Op::VerifyRouteV6));
     let applied = rig.fake.applied();
@@ -398,9 +423,12 @@ fn a_live_switch_to_full_and_back_never_reconnects() {
     let state = alice.state();
     assert_eq!(mode_of(&state), TunnelMode::Split, "{state:?}");
     let calls = rig.fake.calls()[before..].to_vec();
-    assert_eq!(calls[..2], [Op::ClearCatchAllDns, Op::RemoveFullTunnel]);
+    let removed = [Op::ClearCatchAllDns, Op::RemoveFullTunnel, Op::UnblockDns];
+    assert_eq!(calls[..3], removed);
     let applied = rig.fake.applied();
     assert_eq!((applied.full_tunnel, applied.catch_all_dns), (None, None));
+    assert_eq!(applied.dns_block, None);
+    assert!(calls[3..].contains(&Op::VerifyDnsBlock), "{calls:?}");
     let dns = SplitDns {
         resolvers: vec![DNS_SERVER],
         domains: vec![chosen_domain()],
@@ -526,7 +554,11 @@ fn a_switch_needs_a_connection() {
 #[test]
 fn a_refused_switch_leaves_the_connection_as_it_was() {
     type Setup = fn(&Rig);
-    let cases: [(&str, Setup); 9] = [
+    let cases: [(&str, Setup); 11] = [
+        ("dns block", |rig| rig.fake.set_other_port(true)),
+        ("dns block unreadable", |rig| {
+            unreadable_op(rig, Op::DnsBlockPossible)
+        }),
         ("halves", |rig| {
             rig.fake.add_foreign_route("other0", net("128.0.0.0/1"))
         }),
@@ -614,10 +646,12 @@ fn a_switch_is_refused_for_the_router_and_the_policy() {
 fn a_switch_that_fails_part_way_tears_everything_down() {
     let unknown = Some(Error::Unsupported);
     let to_full = [
+        (Op::BlockDns, ErrorCode::Internal),
         (Op::AddFullTunnel, ErrorCode::Internal),
         (Op::SetCatchAllDns, ErrorCode::Internal),
         (Op::VerifyRoute, ErrorCode::VerificationFailed),
         (Op::VerifyRouteV6, ErrorCode::VerificationFailed),
+        (Op::VerifyDnsBlock, ErrorCode::VerificationFailed),
         (Op::VerifyCatchAllDns, ErrorCode::VerificationFailed),
     ];
     for (op, code) in to_full {
@@ -634,6 +668,7 @@ fn a_switch_that_fails_part_way_tears_everything_down() {
         (Op::RemoveFullTunnel, ErrorCode::Internal),
         (Op::VerifyRoute, ErrorCode::VerificationFailed),
         (Op::VerifyRouteV6, ErrorCode::VerificationFailed),
+        (Op::VerifyDnsBlock, ErrorCode::VerificationFailed),
         (Op::VerifyCatchAllDns, ErrorCode::VerificationFailed),
     ];
     for (op, code) in to_split {
@@ -975,11 +1010,13 @@ fn an_ipv6_change_that_cannot_be_checked_fails_closed() {
     assert!(rig.is_clean());
 }
 
-// An IPv6 change matters only in full mode with nothing to block: with the
-// halves in place, or in split mode, it is not even looked at.
+// An IPv6 change matters to IPv6 only in full mode with nothing to block:
+// with the halves in place, or in split mode, IPv6 is not even looked at.
+// In full mode the change renews the block of DNS outside the tunnel, and
+// reads it back, and that is all.
 #[test]
 fn an_ipv6_change_is_ignored_where_it_cannot_leak() {
-    for request in [good_full(), good()] {
+    for (request, full) in [(good_full(), true), (good(), false)] {
         let (rig, mut alice) = home_rig();
         assert!(matches!(
             alice.connect_ends(request),
@@ -988,7 +1025,14 @@ fn an_ipv6_change_is_ignored_where_it_cannot_leak() {
         let calls = rig.fake.calls().len();
         assert!(rig.os.send_to(0, NetworkEvent::Ipv6Changed));
         assert!(alice.is_quiet(), "a state was reported");
-        assert_eq!(rig.fake.calls().len(), calls, "something was asked");
+        let asked = rig.fake.calls()[calls..].to_vec();
+        let block = [
+            Op::DnsBlockPossible,
+            Op::RefreshDnsBlock,
+            Op::VerifyDnsBlock,
+        ];
+        let expected: &[Op] = if full { &block } else { &[] };
+        assert_eq!(asked, expected, "something else was asked");
     }
 }
 
@@ -1013,6 +1057,10 @@ fn a_change_of_routes_in_full_mode_keeps_full_mode() {
     let calls = rig.fake.calls()[before..].to_vec();
     assert!(!calls.contains(&Op::ClearSplitDns), "{calls:?}");
     assert!(calls.contains(&Op::VerifyCatchAllDns), "{calls:?}");
+    // The block is renewed for the new routes, then read back.
+    let renewed = calls.iter().position(|call| *call == Op::RefreshDnsBlock);
+    let renewed = renewed.unwrap_or_else(|| panic!("the block was not renewed: {calls:?}"));
+    assert!(renewed < at(&calls, Op::VerifyDnsBlock), "{calls:?}");
     let applied = rig.fake.applied();
     assert_eq!(applied.full_tunnel, halves(Ipv6Block::Blocked));
     assert_eq!(applied.catch_all_dns, Some(vec![DNS_SERVER]));
@@ -1092,4 +1140,193 @@ fn full_mode_needs_the_network_watched() {
     assert_eq!(asked, Err(ErrorCode::RouteRefused));
     assert_eq!(rig.fake.applied(), applied, "something changed");
     assert!(alice.is_quiet(), "a state was reported");
+}
+
+/// Connected in full mode on a home network, with the block of DNS outside
+/// the tunnel looked at every `millis` milliseconds.
+fn full_looking_every(millis: u64) -> (Rig, Peer) {
+    let mut rig = Rig::stopped(policy('A', ""));
+    rig.timeouts.dns_look = std::time::Duration::from_millis(millis);
+    rig.start().unwrap();
+    home_network(&rig.fake);
+    let mut alice = rig.owner();
+    let state = alice.connect_ends(good_full());
+    assert_eq!(mode_of(&state), TunnelMode::Full, "{state:?}");
+    assert!(
+        rig.fake.applied().dns_block.is_some(),
+        "nothing was blocked"
+    );
+    (rig, alice)
+}
+
+/// Something played on a rig.
+type Spoil = fn(&Rig);
+
+/// The ways a block in effect can stop holding, each played on a rig.
+const BLOCK_LOST: [(&str, Spoil); 6] = [
+    ("tampered with", |rig| rig.fake.tamper_with_dns_block()),
+    ("taken over", |rig| rig.fake.set_foreign_block(true)),
+    ("another port", |rig| rig.fake.set_other_port(true)),
+    ("unreadable", |rig| unreadable_op(rig, Op::VerifyDnsBlock)),
+    ("not renewed", |rig| unreadable_op(rig, Op::RefreshDnsBlock)),
+    ("not asked", |rig| unreadable_op(rig, Op::DnsBlockPossible)),
+];
+
+/// Waits for the connection to close because the block no longer holds,
+/// and checks that nothing is left.
+fn closed_for_the_block(rig: &Rig, alice: &mut Peer, case: &str) {
+    // Named, rather than left to the wait for a state to run out.
+    let closed = (0..250).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        rig.fake.applied().full_tunnel.is_none()
+    });
+    assert!(closed, "{case}: the connection stayed up");
+    let state = alice.state();
+    assert!(
+        failed_with(&state, ErrorCode::VerificationFailed),
+        "{case}: {state:?}"
+    );
+    let words = "DNS outside the tunnel was no longer blocked";
+    assert!(message_of(&state).contains(words), "{case}: {state:?}");
+    for op in [
+        Op::VerifyDnsBlock,
+        Op::RefreshDnsBlock,
+        Op::DnsBlockPossible,
+    ] {
+        rig.fake.set_failure(op, None);
+    }
+    rig.fake.set_foreign_block(false);
+    assert!(rig.is_clean(), "{case} left something behind");
+}
+
+// Security rule: while connected in full mode the block of DNS outside the
+// tunnel is renewed and read back on a timer. One that no longer holds, is
+// taken over, may no longer hold here, or cannot be read, renewed or asked
+// about closes the connection: "could not tell" is not "yes".
+#[test]
+fn a_block_that_stops_holding_closes_full_mode() {
+    for (case, spoil) in BLOCK_LOST {
+        let (rig, mut alice) = full_looking_every(50);
+        spoil(&rig);
+        closed_for_the_block(&rig, &mut alice, case);
+    }
+}
+
+// Security rule: the same at once on a change of the network, without
+// waiting for the timer, which here would not come for an hour.
+#[test]
+fn a_change_of_network_checks_the_block_at_once() {
+    for (case, spoil) in BLOCK_LOST {
+        let (rig, mut alice) = full_looking_every(3_600_000);
+        spoil(&rig);
+        assert!(rig.os.send_to(0, NetworkEvent::Ipv6Changed), "{case}");
+        closed_for_the_block(&rig, &mut alice, case);
+    }
+}
+
+// A block that holds keeps the connection, look after look.
+#[test]
+fn a_block_that_holds_keeps_full_mode() {
+    let (rig, mut alice) = full_looking_every(50);
+    let renewed = || {
+        let calls = rig.fake.calls();
+        let renewals = calls.iter().filter(|call| **call == Op::RefreshDnsBlock);
+        renewals.count()
+    };
+    let before = renewed();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(renewed() > before + 2, "the block was not looked at");
+    assert!(alice.is_quiet(), "a state was reported");
+    assert!(rig.fake.applied().dns_block.is_some());
+}
+
+// Security rule: a block that cannot be removed at disconnect stays, so
+// that nothing leaks, and the disconnect says it did not end clean, and how
+// to get names resolving again. The next connect removes it first.
+#[test]
+fn a_block_that_cannot_be_removed_is_removed_before_the_next_connect() {
+    let (rig, mut alice) = home_rig();
+    assert_eq!(mode_of(&alice.connect_ends(good_full())), TunnelMode::Full);
+    rig.fake
+        .set_failure(Op::UnblockDns, Some(Error::PermissionDenied));
+    assert_eq!(alice.ask(RequestBody::Disconnect), ACCEPTED);
+    assert_eq!(alice.state(), ConnState::Disconnecting);
+    let state = alice.state();
+    assert!(
+        failed_with(&state, ErrorCode::Internal),
+        "a failed unblock reported as clean: {state:?}"
+    );
+    let told = "Connect again, or restart the UBC VPN service";
+    assert!(message_of(&state).contains(told), "{state:?}");
+    let left = rig.fake.applied();
+    assert!(left.dns_block.is_some(), "the block went");
+    assert_eq!(left.full_tunnel, None);
+    rig.fake.set_failure(Op::UnblockDns, None);
+    // The session was logged off, so this connect needs a new login. It
+    // cleans up before it gets that far.
+    assert_eq!(alice.connect_ends(good()), ConnState::LoginNeeded);
+    assert_eq!(rig.fake.applied().dns_block, None);
+}
+
+// Security rule: a connect in full mode whose block cannot be made, or is
+// not whole once made, fails, and leaves nothing behind. The halves are
+// never added before the block is there.
+#[test]
+fn a_block_that_cannot_be_made_fails_the_connect() {
+    let spoils: [(&str, Spoil, bool); 3] = [
+        (
+            "refused",
+            |rig| {
+                rig.fake
+                    .set_failure(Op::BlockDns, Some(Error::PermissionDenied))
+            },
+            false,
+        ),
+        ("taken", |rig| rig.fake.set_foreign_block(true), false),
+        (
+            "unreadable",
+            |rig| unreadable_op(rig, Op::VerifyDnsBlock),
+            true,
+        ),
+    ];
+    for (case, spoil, halves_added) in spoils {
+        let (rig, mut alice) = home_rig();
+        spoil(&rig);
+        let state = alice.connect_ends(good_full());
+        assert!(
+            matches!(state, ConnState::Failed { .. }),
+            "{case}: {state:?}"
+        );
+        let calls = rig.fake.calls();
+        let added = calls.contains(&Op::AddFullTunnel);
+        assert_eq!(added, halves_added, "{case}: {calls:?}");
+        for op in [Op::BlockDns, Op::VerifyDnsBlock] {
+            rig.fake.set_failure(op, None);
+        }
+        rig.fake.set_foreign_block(false);
+        assert!(rig.is_clean(), "{case} left something behind");
+    }
+}
+
+// Security rule: the block asks again whether it can hold just before it is
+// made. A network that changed since the connect was judged refuses, with
+// nothing of full mode applied and nothing left behind.
+#[test]
+fn the_block_asks_again_just_before_it_is_made() {
+    let (rig, mut alice) = home_rig();
+    rig.os.hold_at(Op::ConfigureTunnel);
+    assert_eq!(alice.ask(good_full()), ACCEPTED);
+    rig.os.wait_until_held();
+    rig.fake.set_other_port(true);
+    rig.os.release();
+    assert_eq!(alice.state(), ConnState::Connecting);
+    let state = alice.state();
+    let asked = failed_with(&state, ErrorCode::RouteRefused);
+    assert!(asked, "the block was made without asking again: {state:?}");
+    let words = "on a port that cannot be blocked";
+    assert!(message_of(&state).contains(words), "{state:?}");
+    let calls = rig.fake.calls();
+    assert!(!calls.contains(&Op::BlockDns), "{calls:?}");
+    assert!(!calls.contains(&Op::AddFullTunnel), "{calls:?}");
+    assert!(rig.is_clean());
 }

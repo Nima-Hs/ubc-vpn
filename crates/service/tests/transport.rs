@@ -653,7 +653,11 @@ fn a_request_to_stop_while_connecting_cancels_and_tears_down() {
     let ended = ended.recv_timeout(WAIT).expect("serving never ended");
     assert_eq!(ended, Ok(()));
     assert!(rig.is_clean(), "{:?}", rig.fake.applied());
-    assert!(rig.fake.calls().ends_with(&[Op::RemoveAllRoutes]));
+    assert!(
+        rig.fake
+            .calls()
+            .ends_with(&[Op::RemoveAllRoutes, Op::UnblockDns])
+    );
     let lines = logs.lines();
     place(
         &lines,

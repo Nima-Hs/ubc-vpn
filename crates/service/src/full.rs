@@ -8,12 +8,13 @@
 //! refusal leaves the connection exactly as it was.
 //!
 //! A switch goes the way of a change of routes: to full, the DNS servers'
-//! routes, then the halves, then the catch-all; to split, the catch-all
-//! goes, then the halves; then everything is checked. Any step that fails
-//! stops the rest, and the caller tears everything down. A switch whose
-//! steps all worked but whose checks failed is undone the same way, and the
-//! mode it had is checked again: the connection is kept in that mode only
-//! when both work, and torn down otherwise. Each change is in
+//! routes, then the block of DNS outside the tunnel, the halves, the
+//! catch-all and the claims; to split, the catch-all goes with the claims,
+//! then the halves, then the block; then everything is checked. Any step
+//! that fails stops the rest, and the caller tears everything down. A switch
+//! whose steps all worked but whose checks failed is undone the same way,
+//! and the mode it had is checked again: the connection is kept in that
+//! mode only when both work, and torn down otherwise. Each change is in
 //! [`Applied`](crate::session::Applied) before it is made, so teardown
 //! undoes whatever may have been made.
 
@@ -22,7 +23,9 @@ use std::net::Ipv4Addr;
 use ubc_vpn_core::protocol::{ErrorCode, ErrorInfo, LogLevel};
 use ubc_vpn_core::routes::Ipv4Net;
 use ubc_vpn_core::state::TunnelMode;
-use ubc_vpn_platform::{Dns, Error, Ipv6Block, NetworkEvents, PhysicalNetwork, Routes};
+use ubc_vpn_platform::{
+    Dns, DnsBlock, Error, Ipv6Block, NetworkEvents, PhysicalNetwork, Routes, Verified, VmFirewall,
+};
 
 use crate::connect::{Checked, Failure};
 use crate::session::{Changed, Machine};
@@ -73,6 +76,51 @@ const NO_DNS: &str = "Full tunnel cannot be used: the gateway assigned no DNS se
 const IPV6_LEAK: &str = "Full tunnel cannot be used: IPv6 could leave by another network, and \
     the tunnel cannot block it.";
 
+/// Why full mode is refused: a resolver outside the tunnel that the block
+/// cannot cover.
+const OTHER_PORT: &str = "Full tunnel cannot be used: this computer asks a DNS server outside \
+    the tunnel on a port that cannot be blocked.";
+
+/// Why full mode is refused: WSL's firewall is off.
+const WSL_FIREWALL: &str = "Full tunnel cannot be used: WSL's firewall is off, so DNS from its \
+    virtual machines could leave outside the tunnel. Remove `firewall=false` from `.wslconfig`, \
+    run `wsl --shutdown`, and try again.";
+
+/// Why full mode is refused: another program's virtual machine firewall is
+/// off.
+const VM_FIREWALL: &str = "Full tunnel cannot be used: the Hyper-V firewall of a program that \
+    makes virtual machines or containers is off, so their DNS could leave outside the tunnel. \
+    Turn it back on and try again.";
+
+/// What the log says when full mode goes ahead with what this system
+/// forwards for virtual machines and containers not blocked.
+pub(crate) const FORWARDED_NOT_BLOCKED: &str = "DNS from virtual machines and containers is not \
+    blocked outside the tunnel on this system; this computer's own is";
+
+/// Why a full-mode connection was closed: the block is not in effect.
+pub(crate) const BLOCK_LOST: &str = "DNS outside the tunnel was no longer blocked, so the \
+    connection was closed. Connect again.";
+
+/// Whether full mode may block DNS outside the tunnel here (`possible`, as
+/// [`Dns::dns_block_possible`] answered): `Ok` with whether forwarded DNS
+/// is blocked too, or why not.
+///
+/// Security rule: an answer that could not be had refuses, as any other
+/// check of full mode does.
+pub(crate) fn may_block(possible: Result<DnsBlock, Error>) -> Result<bool, String> {
+    match possible {
+        Ok(DnsBlock::Possible) => Ok(true),
+        Ok(DnsBlock::ForwardedNotBlocked) => Ok(false),
+        Ok(DnsBlock::OtherPort) => Err(OTHER_PORT.to_string()),
+        Ok(DnsBlock::VmFirewallOff(VmFirewall::Wsl)) => Err(WSL_FIREWALL.to_string()),
+        Ok(DnsBlock::VmFirewallOff(VmFirewall::Other)) => Err(VM_FIREWALL.to_string()),
+        Err(e) => Err(unchecked(
+            "whether DNS outside the tunnel can be blocked",
+            &e,
+        )),
+    }
+}
+
 /// Why a full-mode connection was closed: IPv6 could leak now.
 pub(crate) const IPV6_APPEARED: &str = "IPv6 could now leave by another network, which full \
     tunnel cannot block, so the connection was closed. Connect again.";
@@ -102,16 +150,18 @@ pub(crate) fn refuse_anywhere(allowed: bool, events: &dyn NetworkEvents) -> Resu
 
 /// What full mode needs of the network the connection is on, with no
 /// tunnel: the router on a network the machine is on, whose route is more
-/// specific than the halves, and no other program resolving all names.
+/// specific than the halves, no other program resolving all names, and DNS
+/// outside the tunnel that can be blocked (see [`may_block`]).
 pub(crate) fn refuse_here(physical: &PhysicalNetwork, dns: &dyn Dns) -> Result<(), String> {
     if !physical.router_is_on_link() {
         return Err(ROUTER.to_string());
     }
     match dns.foreign_catch_all() {
-        Ok(false) => Ok(()),
-        Ok(true) => Err(FOREIGN_CATCH_ALL.to_string()),
-        Err(e) => Err(unchecked("another program's DNS for every name", &e)),
+        Ok(false) => {}
+        Ok(true) => return Err(FOREIGN_CATCH_ALL.to_string()),
+        Err(e) => return Err(unchecked("another program's DNS for every name", &e)),
     }
+    may_block(dns.dns_block_possible()).map(drop)
 }
 
 /// What full mode needs once the tunnel `tunnel` is open: a DNS server for
@@ -139,6 +189,56 @@ pub(crate) fn refuse_on(
 }
 
 impl Machine {
+    /// Blocks DNS that would leave by anything but a tunnel, for the tunnel
+    /// `tunnel`, recorded before it is made. Asked first whether it may,
+    /// since the network may have changed since the refusals were judged;
+    /// a gap for forwarded DNS is said.
+    pub(crate) fn block_dns(&mut self, tunnel: &str) -> Result<(), Failure> {
+        let blocks_forwarded = may_block(self.dns.dns_block_possible())
+            .map_err(|why| (ErrorCode::RouteRefused, why))?;
+        if !blocks_forwarded {
+            self.logs
+                .at_about(LogLevel::Warn, FORWARDED_NOT_BLOCKED, FORWARDED_NOT_BLOCKED);
+        }
+        self.applied.block = true;
+        self.dns.block_dns(tunnel).map_err(|e| {
+            let why = format!("DNS outside the tunnel could not be blocked: {e}.");
+            (ErrorCode::Internal, why)
+        })
+    }
+
+    /// Claims the domains the local network announced on the tunnel, so
+    /// that they resolve through it rather than not at all. A convenience,
+    /// not a protection: the block rejects what is not claimed, so a claim
+    /// that fails is only said.
+    pub(crate) fn claim_announced(&mut self) {
+        let Some(physical) = &self.applied.physical else {
+            return;
+        };
+        if let Err(e) = self.dns.claim_announced(physical) {
+            let line = format!("the local network's own domains were not claimed: {e}");
+            self.logs
+                .at_about(LogLevel::Info, "claiming announced domains", &line);
+        }
+    }
+
+    /// Checks that DNS outside the tunnel is still blocked: that the block
+    /// may still hold here, that it refreshes, and that it reads back
+    /// whole. Says why the connection cannot stay up otherwise.
+    ///
+    /// Security rule: anything but all three, an answer that could not be
+    /// had included, closes the connection.
+    pub(crate) fn block_moved(&self) -> Option<String> {
+        if !self.applied.block {
+            return None;
+        }
+        let tunnel = &self.applied.tunnel.as_ref()?.assigned().interface;
+        let held = may_block(self.dns.dns_block_possible()).is_ok()
+            && self.dns.refresh_dns_block(tunnel).is_ok()
+            && self.dns.dns_block_matches(tunnel) == Verified::Yes;
+        (!held).then(|| BLOCK_LOST.to_string())
+    }
+
     /// Adds full mode's halves on the tunnel `tunnel`, recorded before they
     /// are added.
     pub(crate) fn add_halves(&mut self, tunnel: &str) -> Result<(), Failure> {
@@ -249,15 +349,20 @@ impl Machine {
         Ok(Changed::Undone(tunnel, ErrorInfo { code, message }))
     }
 
-    /// Adds full mode's halves, then its catch-all, on the tunnel
-    /// `interface`, whose DNS servers are routed already.
+    /// Blocks DNS outside the tunnel, then adds full mode's halves and its
+    /// catch-all on the tunnel `interface`, whose DNS servers are routed
+    /// already, then claims the local network's own domains.
     fn apply_full(&mut self, interface: &str) -> Result<(), Failure> {
+        self.block_dns(interface)?;
         self.add_halves(interface)?;
-        self.set_catch_all()
+        self.set_catch_all()?;
+        self.claim_announced();
+        Ok(())
     }
 
-    /// Removes full mode's catch-all, then its halves, from the tunnel
-    /// `interface`, each recorded once it is gone.
+    /// Removes full mode's catch-all, which takes the claims with it, then
+    /// its halves, from the tunnel `interface`, then the block, each
+    /// recorded once it is gone.
     fn remove_full(&mut self, interface: &str) -> Result<(), Failure> {
         let os =
             |what: &'static str| move |e: Error| (ErrorCode::Internal, format!("{what}: {e}."));
@@ -278,6 +383,10 @@ impl Machine {
         let removed = self.routes.remove_full_tunnel(interface);
         removed.map_err(os("The routes for all traffic could not be removed"))?;
         (self.applied.full, self.applied.ipv6) = (false, None);
+        // Last, once nothing sends names to the tunnel's servers any more.
+        let unblocked = self.dns.unblock_dns();
+        unblocked.map_err(os("DNS outside the tunnel could not be unblocked"))?;
+        self.applied.block = false;
         Ok(())
     }
 
@@ -293,4 +402,39 @@ impl Machine {
 /// Why a step needs a tunnel that is not there.
 fn lost() -> Failure {
     (ErrorCode::Internal, "The connection is not up.".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Security rule: full mode goes ahead only where every resolver outside
+    // the tunnel can be blocked; with forwarded DNS not blocked it goes
+    // ahead and says so. Every other answer, and an answer that could not
+    // be had, refuses, naming why.
+    #[test]
+    fn only_a_block_that_can_hold_lets_full_mode_go_ahead() {
+        assert_eq!(may_block(Ok(DnsBlock::Possible)), Ok(true));
+        assert_eq!(may_block(Ok(DnsBlock::ForwardedNotBlocked)), Ok(false));
+        let denied = Error::PermissionDenied;
+        let refused = [
+            (Ok(DnsBlock::OtherPort), OTHER_PORT.to_string()),
+            (
+                Ok(DnsBlock::VmFirewallOff(VmFirewall::Wsl)),
+                WSL_FIREWALL.to_string(),
+            ),
+            (
+                Ok(DnsBlock::VmFirewallOff(VmFirewall::Other)),
+                VM_FIREWALL.to_string(),
+            ),
+            (Err(Error::Unsupported), UNSUPPORTED.to_string()),
+            (
+                Err(denied.clone()),
+                unchecked("whether DNS outside the tunnel can be blocked", &denied),
+            ),
+        ];
+        for (possible, why) in refused {
+            assert_eq!(may_block(possible.clone()), Err(why), "{possible:?}");
+        }
+    }
 }

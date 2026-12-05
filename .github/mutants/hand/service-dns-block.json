@@ -1,0 +1,166 @@
+{
+  "os" : ["linux"],
+  "timeout" : 1800,
+  "mutants" : [
+    {
+      "expect" : "failed: dns block",
+      "file" : "crates/service/src/full.rs",
+      "find" : "    may_block(dns.dns_block_possible()).map(drop)\n",
+      "id" : "service-block-not-asked-before-the-gateway",
+      "replace" : "    Ok(())\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- each_reason_full_mode_cannot_be_had_refuses_the_connect"
+    },
+    {
+      "expect" : "the block was made without asking again",
+      "file" : "crates/service/src/full.rs",
+      "find" : "        let blocks_forwarded = may_block(self.dns.dns_block_possible())\n            .map_err(|why| (ErrorCode::RouteRefused, why))?;\n",
+      "id" : "service-block-not-asked-again",
+      "replace" : "        let blocks_forwarded = true;\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- the_block_asks_again_just_before_it_is_made"
+    },
+    {
+      "expect" : "DNS outside the tunnel is not blocked",
+      "file" : "crates/service/src/full.rs",
+      "find" : "        self.dns.block_dns(tunnel).map_err(|e| {\n            let why = format!(\"DNS outside the tunnel could not be blocked: {e}.\");\n            (ErrorCode::Internal, why)\n        })\n",
+      "id" : "service-block-never-made",
+      "replace" : "        Ok(())\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- connect_in_full_mode_applies_in_order_and_verifies"
+    },
+    {
+      "expect" : "AddFullTunnel, DnsBlockPossible, BlockDns",
+      "file" : "crates/service/src/connect.rs",
+      "find" : "            self.block_dns(tunnel)?;\n            self.add_halves(tunnel)?;\n",
+      "id" : "service-block-after-the-halves-at-connect",
+      "replace" : "            self.add_halves(tunnel)?;\n            self.block_dns(tunnel)?;\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- connect_in_full_mode_applies_in_order_and_verifies"
+    },
+    {
+      "expect" : "AddFullTunnel, DnsBlockPossible, BlockDns",
+      "file" : "crates/service/src/full.rs",
+      "find" : "        self.block_dns(interface)?;\n        self.add_halves(interface)?;\n",
+      "id" : "service-block-after-the-halves-on-a-switch",
+      "replace" : "        self.add_halves(interface)?;\n        self.block_dns(interface)?;\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_live_switch_to_full_and_back_never_reconnects"
+    },
+    {
+      "expect" : "ClaimAnnounced never called",
+      "file" : "crates/service/src/connect.rs",
+      "find" : "            self.set_catch_all()?;\n            self.claim_announced();\n",
+      "id" : "service-announced-domains-not-claimed",
+      "replace" : "            self.set_catch_all()?;\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- connect_in_full_mode_applies_in_order_and_verifies"
+    },
+    {
+      "expect" : "not refused: DNS outside the tunnel is not blocked",
+      "file" : "crates/service/src/verify.rs",
+      "find" : "    if dns.dns_block_matches(tunnel) != Verified::Yes {\n        return Err(\"DNS outside the tunnel is not blocked.\".to_string());\n    }\n",
+      "id" : "service-verify-full-skips-the-block",
+      "replace" : "",
+      "test" : "cargo test --locked -p ubc-vpn-service --lib -- verify::tests::every_full_mode_check_must_answer_as_required"
+    },
+    {
+      "expect" : "not refused: DNS outside the tunnel is not blocked",
+      "file" : "crates/service/src/verify.rs",
+      "find" : "    if dns.dns_block_matches(tunnel) != Verified::Yes {",
+      "id" : "service-verify-full-block-unknown-passes",
+      "replace" : "    if dns.dns_block_matches(tunnel) == Verified::No {",
+      "test" : "cargo test --locked -p ubc-vpn-service --lib -- verify::tests::every_full_mode_check_must_answer_as_required"
+    },
+    {
+      "expect" : "not refused: DNS outside the tunnel is still blocked",
+      "file" : "crates/service/src/verify.rs",
+      "find" : "    if dns.dns_block_matches(tunnel) != Verified::No {",
+      "id" : "service-verify-split-block-unknown-passes",
+      "replace" : "    if dns.dns_block_matches(tunnel) == Verified::Yes {",
+      "test" : "cargo test --locked -p ubc-vpn-service --lib -- verify::tests::full_mode_must_be_gone_after_a_switch_to_split"
+    },
+    {
+      "expect" : "left: Full",
+      "file" : "crates/service/src/full.rs",
+      "find" : "        let unblocked = self.dns.unblock_dns();\n        unblocked.map_err(os(\"DNS outside the tunnel could not be unblocked\"))?;\n",
+      "id" : "service-switch-to-split-keeps-the-block",
+      "replace" : "",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_live_switch_to_full_and_back_never_reconnects"
+    },
+    {
+      "expect" : "left something behind",
+      "file" : "crates/service/src/teardown.rs",
+      "find" : "        let unblocked = step(\"unblocking DNS outside the tunnel\", self.dns.unblock_dns());\n",
+      "id" : "service-teardown-keeps-the-block",
+      "replace" : "        let unblocked = true;\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_block_that_stops_holding_closes_full_mode"
+    },
+    {
+      "expect" : "a failed unblock reported as clean",
+      "file" : "crates/service/src/teardown.rs",
+      "find" : "        let clean = dns_clear && routes_clear && unblocked;",
+      "id" : "service-teardown-ignores-a-failed-unblock",
+      "replace" : "        let clean = dns_clear && routes_clear;",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_block_that_cannot_be_removed_is_removed_before_the_next_connect"
+    },
+    {
+      "expect" : "dns_block: Some",
+      "file" : "crates/service/src/server.rs",
+      "find" : "        platform.dns.unblock_dns(),\n",
+      "id" : "service-clean-up-keeps-the-block",
+      "replace" : "",
+      "test" : "cargo test --locked -p ubc-vpn-service --test channel -- the_clean_up_removes_what_a_crash_left_and_reports_a_failure"
+    },
+    {
+      "expect" : "the block was not looked at",
+      "file" : "crates/service/src/session.rs",
+      "find" : "        if !part && !self.applied.block {",
+      "id" : "service-no-timer-for-the-block",
+      "replace" : "        if !part {",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_block_that_holds_keeps_full_mode"
+    },
+    {
+      "expect" : "the block was not looked at",
+      "file" : "crates/service/src/session.rs",
+      "find" : "                self.dns_due = None;\n                if let Some(why) = self.block_moved() {\n                    self.close_unverified(&why);\n                    return;\n                }\n",
+      "id" : "service-timer-skips-the-block",
+      "replace" : "                self.dns_due = None;\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_block_that_holds_keeps_full_mode"
+    },
+    {
+      "expect" : "tampered with: the connection stayed up",
+      "file" : "crates/service/src/session.rs",
+      "find" : "                if subscription == self.watching.load(Ordering::SeqCst) && self.applied.block =>",
+      "id" : "service-network-change-skips-the-block",
+      "replace" : "                if subscription == self.watching.load(Ordering::SeqCst) && false =>",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_change_of_network_checks_the_block_at_once"
+    },
+    {
+      "expect" : "unreadable: the connection stayed up",
+      "file" : "crates/service/src/full.rs",
+      "find" : "            && self.dns.dns_block_matches(tunnel) == Verified::Yes;",
+      "id" : "service-watch-block-unknown-passes",
+      "replace" : "            && self.dns.dns_block_matches(tunnel) != Verified::No;",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_block_that_stops_holding_closes_full_mode"
+    },
+    {
+      "expect" : "not renewed: the connection stayed up",
+      "file" : "crates/service/src/full.rs",
+      "find" : "            && self.dns.refresh_dns_block(tunnel).is_ok()\n",
+      "id" : "service-watch-block-not-renewed",
+      "replace" : "",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_block_that_stops_holding_closes_full_mode"
+    },
+    {
+      "expect" : "another port: the connection stayed up",
+      "file" : "crates/service/src/full.rs",
+      "find" : "        let held = may_block(self.dns.dns_block_possible()).is_ok()\n            && self",
+      "id" : "service-watch-block-not-asked",
+      "replace" : "        let held = self",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_block_that_stops_holding_closes_full_mode"
+    },
+    {
+      "expect" : "the block was not renewed",
+      "file" : "crates/service/src/update.rs",
+      "find" : "            let refreshed = self.dns.refresh_dns_block(interface);\n",
+      "id" : "service-route-change-does-not-renew-the-block",
+      "replace" : "            let refreshed: ubc_vpn_platform::Result<()> = Ok(());\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_change_of_routes_in_full_mode_keeps_full_mode"
+    }
+  ]
+}

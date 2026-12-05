@@ -139,7 +139,8 @@ enum Command {
     Network(u64, NetworkEvent),
     /// The tunnel with this number ended by itself.
     Ended(u64, TunnelEvent),
-    /// A look at the DNS servers the computer uses is due.
+    /// A look at the DNS servers the computer uses, or at full mode's block
+    /// of DNS outside the tunnel, is due.
     LookAtDns,
     Shutdown,
 }
@@ -178,6 +179,9 @@ pub(crate) struct Applied {
     pub(crate) ipv6: Option<Ipv6Block>,
     /// Whether full mode's catch-all may be set, as for `full`.
     pub(crate) catch_all: bool,
+    /// Whether full mode's block of DNS outside the tunnel may be in place,
+    /// as for `full`.
+    pub(crate) block: bool,
 }
 
 /// The worker's side: the only code that touches the tunnel, routes and DNS.
@@ -215,6 +219,9 @@ pub(crate) struct Machine {
     dns_due: Option<Instant>,
     /// Whether the last look could not tell which servers those are.
     dns_unknown: bool,
+    /// Whether the last teardown could not remove full mode's block of DNS
+    /// outside the tunnel, which then stays until it is removed.
+    pub(crate) still_blocked: bool,
     hub: Arc<Hub>,
     gate: Arc<Mutex<Gate>>,
     commands: Sender<Command>,
@@ -279,6 +286,7 @@ impl Session {
             dns_look,
             dns_due: None,
             dns_unknown: false,
+            still_blocked: false,
             hub,
             gate: gate.clone(),
             commands: commands.clone(),
@@ -658,7 +666,7 @@ impl Machine {
         let torn_down = panic::catch_unwind(AssertUnwindSafe(|| self.teardown()));
         let message = match torn_down {
             Ok(true) => "Something went wrong inside the service. The connection was closed.",
-            _ => LEFT_BEHIND,
+            _ => self.left_behind(),
         };
         // The gate first: a client that hears `failed` may ask again at once.
         lock(&self.gate).phase = Phase::Idle;
@@ -787,7 +795,24 @@ impl Machine {
                     self.finish_then_open(state, idle);
                 }
             }
+            // In full mode, every change of the network may let DNS by the
+            // block: it is renewed and read back at once.
+            Command::Network(subscription, _)
+                if subscription == self.watching.load(Ordering::SeqCst) && self.applied.block =>
+            {
+                if let Some(why) = self.block_moved() {
+                    self.close_unverified(&why);
+                }
+            }
             Command::LookAtDns => {
+                self.dns_due = None;
+                if let Some(why) = self.block_moved() {
+                    self.close_unverified(&why);
+                    return;
+                }
+                if !self.carries_local() {
+                    return;
+                }
                 if let Some(why) = self.dns_moved() {
                     let state = failed(ErrorCode::VerificationFailed, &why);
                     let idle = |phase: &mut Phase| {
@@ -804,16 +829,37 @@ impl Machine {
         }
     }
 
-    /// How long until the next look at the DNS servers, or nothing while the
-    /// tunnel carries no part of a local network.
-    fn next_dns_look(&mut self) -> Option<Duration> {
+    /// Ends the connection that is up, or being changed, as one that no
+    /// longer passes its checks, for the reason `why`.
+    fn close_unverified(&mut self, why: &str) {
+        let state = failed(ErrorCode::VerificationFailed, why);
+        let idle = |phase: &mut Phase| {
+            if matches!(*phase, Phase::Connected | Phase::Updating) {
+                *phase = Phase::Idle;
+            }
+        };
+        self.finish_then_open(state, idle);
+    }
+
+    /// Whether the tunnel carries part of a local network.
+    fn carries_local(&self) -> bool {
         let applied = &self.applied;
-        let part = applied.physical.as_ref().is_some_and(|physical| {
+        applied.physical.as_ref().is_some_and(|physical| {
             let local = physical.local();
             applied.subnets.iter().any(|net| local.strictly_hold(net))
-        });
+        })
+    }
+
+    /// How long until the next look at the DNS servers and at full mode's
+    /// block of DNS outside the tunnel, or nothing while the tunnel carries
+    /// no part of a local network and nothing is blocked.
+    fn next_dns_look(&mut self) -> Option<Duration> {
+        let part = self.carries_local();
         if !part {
-            (self.dns_due, self.dns_unknown) = (None, false);
+            self.dns_unknown = false;
+        }
+        if !part && !self.applied.block {
+            self.dns_due = None;
             return None;
         }
         let now = Instant::now();
@@ -894,7 +940,7 @@ impl Machine {
         self.hidden = Some(hidden);
         let result = match clean {
             true => self.set_up(params, cancel),
-            false => Err((ErrorCode::Internal, LEFT_BEHIND.to_string())),
+            false => Err((ErrorCode::Internal, self.left_behind().to_string())),
         };
         let cancelled = {
             let mut gate = lock(&self.gate);
@@ -1004,7 +1050,7 @@ impl Machine {
         let state = if clean {
             state
         } else {
-            failed(ErrorCode::Internal, LEFT_BEHIND)
+            failed(ErrorCode::Internal, self.left_behind())
         };
         open(&mut lock(&self.gate).phase);
         self.publish(state);
@@ -1021,9 +1067,23 @@ impl Machine {
         };
         thread::Builder::new().spawn(forward).map(drop)
     }
+
+    /// Why the last teardown did not end clean, as the user is told: with
+    /// what to do when full mode's block of DNS outside the tunnel stayed,
+    /// which leaves no name resolving.
+    fn left_behind(&self) -> &'static str {
+        match self.still_blocked {
+            true => BLOCK_LEFT,
+            false => LEFT_BEHIND,
+        }
+    }
 }
 
 const LEFT_BEHIND: &str = "Some routes or DNS settings could not be removed.";
+
+/// Why a teardown did not end clean when the block stayed.
+const BLOCK_LEFT: &str = "DNS outside the tunnel could not be unblocked, so names may \
+    not resolve. Connect again, or restart the UBC VPN service, to remove the block.";
 
 const NETWORK_CHANGED: &str = "The network changed, so the connection was closed. Connect again.";
 
