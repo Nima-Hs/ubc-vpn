@@ -512,8 +512,10 @@ pub enum DnsBlock {
     VmFirewallOff(VmFirewall),
     /// The block holds for this machine, but this OS cannot block what it
     /// forwards for a virtual machine or a container. The service goes ahead
-    /// and the app shows the gap while full mode is on. Where and why is in
-    /// `docs/architecture.md`.
+    /// and, for now, only logs the gap; the app is to show it while full
+    /// mode is on ([#481]). Where and why is in `docs/architecture.md`.
+    ///
+    /// [#481]: https://github.com/Nima-Hs/ubc-vpn/issues/481
     ///
     /// A virtual machine on a bridged network is never counted: its frames
     /// go straight out of the card, as another computer's on the network
@@ -675,8 +677,10 @@ pub trait Dns: Send + Sync {
     /// The answer does not change with the block: on the same machine,
     /// [`Dns::refresh_dns_block`] and the check every [`DNS_BLOCK_CHECK`]
     /// read the same one as before full mode began. So
-    /// [`DnsBlock::ForwardedNotBlocked`] stays shown for as long as full mode
-    /// is on.
+    /// [`DnsBlock::ForwardedNotBlocked`] holds for as long as full mode is
+    /// on, which is how long the app is to show it once it does
+    /// ([#481](https://github.com/Nima-Hs/ubc-vpn/issues/481)); for now
+    /// the service only logs it.
     ///
     /// # Errors
     ///
