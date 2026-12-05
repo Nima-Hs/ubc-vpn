@@ -285,12 +285,23 @@ verify 1 "no SHA256SUMS fails" "$art/nosums"
 variant outside; printf '%s  ../escape\n' "$(printf '0%.0s' $(seq 1 64))" >> "$art/outside/SHA256SUMS"
 verify 1 "a path outside the artifact fails" "$art/outside"
 
-# A stand-in for gh: `run list` prints $FAKE_RUN, `run download` copies the
-# good artifact, or a changed one when FAKE_BAD is set.
+# A stand-in for gh: `run list` prints $FAKE_RUN, or with FAKE_RUNS the next
+# line of that file at each look, then its last line again; it counts its
+# looks in FAKE_LOOKS. `run download` copies the good artifact, or a changed
+# one when FAKE_BAD is set.
 cat > "$art/gh" <<EOF
 #!/usr/bin/env bash
 case "\$1 \$2" in
-  "run list") printf '%s\n' "\$FAKE_RUN" ;;
+  "run list")
+    if [ -n "\${FAKE_RUNS:-}" ]; then
+      n=\$(( \$(cat "\$FAKE_LOOKS" 2>/dev/null || echo 0) + 1 ))
+      echo "\$n" > "\$FAKE_LOOKS"
+      lines=\$(wc -l < "\$FAKE_RUNS")
+      [ "\$n" -le "\$lines" ] || n=\$lines
+      sed -n "\${n}p" "\$FAKE_RUNS"
+    else
+      printf '%s\n' "\$FAKE_RUN"
+    fi ;;
   "run download")
     while [ "\$#" -gt 0 ]; do if [ "\$1" = --dir ]; then dir=\$2; fi; shift; done
     cp -R "$art/ok" "\$dir"
@@ -315,6 +326,35 @@ artifacts 1 "a cancelled run is refused" "7 completed cancelled pull_request $sh
 artifacts 1 "a run for another event is refused" "7 completed success workflow_dispatch $sha"
 artifacts 1 "a run at another commit is refused" "7 completed success pull_request fedcba9876543210fedcba9876543210fedcba98"
 artifacts 1 "a run that never finishes is refused" "7 in_progress  pull_request $sha"
+
+# The wait follows the run: <want status> <name> <want looks> <run line>...
+# One look per line, the last line repeated.
+waits() {
+  local status=0 want=$1 about=$2 looks=$3
+  shift 3
+  rm -rf "$art/got" "$art/looks"
+  printf '%s\n' "$@" > "$art/runs"
+  FAKE_RUNS="$art/runs" FAKE_LOOKS="$art/looks" HAND_MUTANTS_TEST=1 HAND_MUTANTS_GH="$art/gh" HAND_MUTANTS_POLL=0 \
+    bash "$here/hand-artifacts.sh" "$art/file.json" "$sha" pull_request "$art/got" > "$work/out" 2>&1 || status=$?
+  local got
+  got=$(cat "$art/looks")
+  if [ "$status" = "$want" ] && [ "$got" = "$looks" ]; then
+    pass "artifacts: $about"
+  else
+    fail "artifacts: $about: status $status after $got looks, wanted $want after $looks"
+    tail -n 3 "$work/out"
+  fi
+}
+queued_lines=()
+for _ in $(seq 1 200); do queued_lines+=("7 queued  pull_request $sha"); done
+waits 0 "a run queued longer than an unlisted run may take is still waited for" 202 \
+  "null null null null null" "${queued_lines[@]}" "7 completed success pull_request $sha"
+waits 1 "a run that fails while waited for is refused at once" 3 \
+  "7 queued  pull_request $sha" "7 in_progress  pull_request $sha" "7 completed failure pull_request $sha"
+waits 1 "a cancelled run is refused at once" 2 \
+  "7 in_progress  pull_request $sha" "7 completed cancelled pull_request $sha"
+waits 1 "a run never listed is given up on after 31 looks" 31 "null null null null null"
+waits 1 "a run running for ever is given up on after 361 looks" 361 "7 in_progress  pull_request $sha"
 artifacts 1 "an artifact that does not match its SHA256SUMS is refused" "7 completed success pull_request $sha" bad
 status=0
 HAND_MUTANTS_GH="$art/gh" bash "$here/hand-artifacts.sh" "$art/file.json" "$sha" pull_request "$art/got" > "$work/out" 2>&1 || status=$?

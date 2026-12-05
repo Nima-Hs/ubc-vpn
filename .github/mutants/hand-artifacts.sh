@@ -49,12 +49,27 @@ mkdir -p "$dir"
 perl "$here/hand.pl" artifacts "$file" > "$dir/.wanted"
 while read -r workflow name; do
   run=""
-  for _ in $(seq 1 90); do
+  # How long it waits follows the run, not a fixed time: a run not listed
+  # yet has 30 looks to appear, as it starts with this one; a listed run that
+  # is queued or running is waited for up to 360 looks (two hours at 20
+  # seconds), since macOS runners can be busy for a long time. A run that
+  # completes stops the wait at once, whatever its conclusion, and is judged
+  # below: a failed or cancelled one is refused then.
+  unlisted=0 running=0
+  while :; do
+    id="" status="" conclusion="" got_event="" got_sha=""
     run=$("$gh" run list --repo "${GITHUB_REPOSITORY:-}" --workflow "$workflow" --commit "$sha" --event "$event" \
       --limit 1 --json databaseId,status,conclusion,event,headSha \
       --jq '.[0] | "\(.databaseId) \(.status) \(.conclusion) \(.event) \(.headSha)"' < /dev/null)
     read -r id status conclusion got_event got_sha <<< "$run" || true
     if [ "${status:-}" = completed ]; then break; fi
+    if [[ ${id:-} =~ ^[0-9]+$ ]] && [ -n "${status:-}" ] && [ "$status" != null ]; then
+      running=$((running + 1))
+      [ "$running" -le 360 ] || break
+    else
+      unlisted=$((unlisted + 1))
+      [ "$unlisted" -le 30 ] || break
+    fi
     echo "Waiting for $workflow at $sha (${status:-not listed yet})."
     sleep "$poll"
   done
