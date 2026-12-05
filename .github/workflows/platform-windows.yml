@@ -47,6 +47,14 @@ jobs:
     name: channel (${{ matrix.profile }})
     runs-on: windows-latest
     timeout-minutes: 20
+    # Both legs run the same elevated tests, release as the programs ship and
+    # debug with its debug assertions. On a pull request, only the release
+    # leg runs them: in the last 20 merged pull requests, the debug leg's
+    # run of them took 4.3 Windows minutes on each pull request that started
+    # it (205 s of that in the tests step), to find what the release leg
+    # finds. A push to main runs them in both, so a failing debug assertion
+    # shows there the same day. The debug leg's other checks, clippy and the
+    # build without the test-only features, still run on every pull request.
     strategy:
       fail-fast: false
       matrix:
@@ -96,6 +104,7 @@ jobs:
       # its digest, kept outside the checkout, loaded by test code only, and
       # never uploaded: used here, not redistributed.
       - name: Fetch the pinned Wintun library for the tests
+        if: matrix.profile == 'release' || github.event_name != 'pull_request'
         shell: bash
         run: |
           mapfile -t pin < native/windows/wintun.pin
@@ -120,6 +129,7 @@ jobs:
       # this step's memory: it is handed to the tests through their
       # environment and never written to a file, a log or a command line.
       - name: Tests, including the elevated ones, with a throwaway second user
+        if: matrix.profile == 'release' || github.event_name != 'pull_request'
         shell: pwsh
         run: |
           $bytes = [byte[]]::new(24)
@@ -146,6 +156,7 @@ jobs:
       # foreign". The log was written by PowerShell, whose line ends carry a
       # carriage return, which the check ignores.
       - name: The elevated tests really ran
+        if: matrix.profile == 'release' || github.event_name != 'pull_request'
         shell: bash
         run: |
           bash .github/ran/check.sh .github/ran/platform-windows/windows "RAN: " test.log
