@@ -40,8 +40,11 @@ export function updatePlatform(platform: NodeJS.Platform, arch: string): string 
     if (platform === "win32" && arch === "x64") {
         return "windows-x64";
     }
-    // macOS (`macos-arm64`) and Linux follow once the app can install their
-    // packages (issue #330); until then they never check, and Settings says so.
+    if (platform === "darwin" && arch === "arm64") {
+        return "macos-arm64";
+    }
+    // Linux follows once the app can install its packages (issue #330); until
+    // then it never checks, and Settings says so.
     return null;
 }
 

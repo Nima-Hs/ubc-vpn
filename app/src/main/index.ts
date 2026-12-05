@@ -243,7 +243,7 @@ async function start(): Promise<void> {
                     ),
                 disconnect: () =>
                     disconnectAndWait({ ...linkDown, disconnect: () => link.disconnect() }),
-                // Only Windows can install yet; elsewhere no update is ever ready.
+                // Windows and macOS can install; on Linux no update is ever ready.
                 launch: launcherFor(process.platform, {
                     systemRoot: process.env.SystemRoot ?? "C:\\Windows",
                     app: process.execPath,

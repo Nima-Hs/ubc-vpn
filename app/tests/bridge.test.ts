@@ -833,6 +833,7 @@ describe("where the app keeps its own profile", () => {
             "main/security.ts",
             "main/update/download.ts",
             "main/update/install.ts",
+            "main/update/macos.ts",
             "main/update/resume.ts",
         ]);
         const imports = readFileSync(join(root, "main/security.ts"), "utf8").match(
@@ -847,7 +848,12 @@ describe("where the app keeps its own profile", () => {
             "",
         );
         const resume = readFileSync(join(root, "main/update/resume.ts"), "utf8");
-        for (const text of [download, install, resume]) {
+        // macOS looks at the helper's ownership, and writes nothing.
+        const macos = readFileSync(join(root, "main/update/macos.ts"), "utf8");
+        expect(macos.match(/import {([^}]*)} from "node:fs[^"]*"/g)).toEqual([
+            'import { lstat } from "node:fs/promises"',
+        ]);
+        for (const text of [download, install, resume, macos]) {
             expect(text).not.toMatch(/settings\.json|userData|profileFolder|[^L]APPDATA/);
         }
         expect(download).toContain('"updates"');

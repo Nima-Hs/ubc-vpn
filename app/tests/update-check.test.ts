@@ -415,8 +415,9 @@ describe("when the app checks", () => {
 
     it("names this system as update lists do", () => {
         expect(updatePlatform("win32", "x64")).toBe("windows-x64");
-        // macOS and Linux follow once the app can install their packages (#330).
-        expect(updatePlatform("darwin", "arm64")).toBeNull();
+        expect(updatePlatform("darwin", "arm64")).toBe("macos-arm64");
+        // Linux follows once the app can install its packages (#330); the app is arm64 only on macOS.
+        expect(updatePlatform("darwin", "x64")).toBeNull();
         expect(updatePlatform("win32", "arm64")).toBeNull();
         expect(updatePlatform("linux", "x64")).toBeNull();
     });
