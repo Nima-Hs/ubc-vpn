@@ -167,8 +167,11 @@ jobs:
         working-directory: pr
         timeout-minutes: 4
         run: rustup toolchain install
-      # The version is pinned in .github/mutants/cargo-mutants.pin, and
-      # --locked builds it with the dependencies its own lockfile pins.
+      # The version and the SHA-256 of each prebuilt release file are pinned
+      # in .github/mutants/cargo-mutants.pin. Linux and Windows download the
+      # release's own build and check it; the release has none for Apple
+      # silicon, so macOS builds it with --locked, with the dependencies its
+      # own lockfile pins.
       - name: Install the pinned cargo-mutants
         working-directory: pr
         timeout-minutes: 20
@@ -176,13 +179,52 @@ jobs:
         run: |
           pin=()
           while IFS= read -r line || [ -n "$line" ]; do pin+=("$line"); done < ../tools/.github/mutants/cargo-mutants.pin
-          if [ "${#pin[@]}" -ne 1 ] || ! [[ ${pin[0]} =~ ^CARGO_MUTANTS_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+          sha='^CARGO_MUTANTS_([A-Z]+)_SHA256=([0-9a-f]{64})$'
+          if [ "${#pin[@]}" -ne 3 ] || ! [[ ${pin[0]} =~ ^CARGO_MUTANTS_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
             echo ".github/mutants/cargo-mutants.pin is not as expected."
             exit 1
           fi
           version=${BASH_REMATCH[1]}
-          cargo install --locked "cargo-mutants@$version"
+          if ! [[ ${pin[1]} =~ $sha && ${BASH_REMATCH[1]} = LINUX ]]; then
+            echo ".github/mutants/cargo-mutants.pin is not as expected."
+            exit 1
+          fi
+          linux=${BASH_REMATCH[2]}
+          if ! [[ ${pin[2]} =~ $sha && ${BASH_REMATCH[1]} = WINDOWS ]]; then
+            echo ".github/mutants/cargo-mutants.pin is not as expected."
+            exit 1
+          fi
+          windows=${BASH_REMATCH[2]}
+          url=https://github.com/sourcefrog/cargo-mutants/releases/download/v$version
+          bin=$RUNNER_TEMP/cargo-mutants
+          mkdir -p "$bin"
+          case $MUTANTS_OS in
+            linux)
+              curl -fsSLo "$bin/release.tar.gz" "$url/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz"
+              echo "$linux *$bin/release.tar.gz" | sha256sum -c -
+              tar -xzf "$bin/release.tar.gz" -C "$bin"
+              echo "$bin" >> "$GITHUB_PATH"
+              PATH=$bin:$PATH
+              ;;
+            windows)
+              curl -fsSLo "$bin/release.zip" "$url/cargo-mutants-x86_64-pc-windows-msvc.zip"
+              echo "$windows *$bin/release.zip" | sha256sum -c -
+              unzip -q "$bin/release.zip" -d "$bin"
+              echo "$(cygpath -w "$bin")" >> "$GITHUB_PATH"
+              PATH=$bin:$PATH
+              ;;
+            macos)
+              cargo install --locked "cargo-mutants@$version"
+              ;;
+          esac
           test "$(cargo mutants --version)" = "cargo-mutants $version"
+      # Our dependencies' builds, as rust-cache keeps them, for this scratch
+      # branch only: a scratch branch's cache is read by that branch alone.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: pr
+          key: mutants
+          cache-on-failure: true
       # The snapshot's signed package lists and the packages, as
       # test-packages.sh last fetched them on this branch or main, so that a
       # run need not ask the snapshot, which is down now and then. The

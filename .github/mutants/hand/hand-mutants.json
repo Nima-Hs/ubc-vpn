@@ -1,0 +1,79 @@
+{
+  "mutants" : [
+    {
+      "expect" : "FAIL: a failure without the expected text should fail the shard",
+      "file" : ".github/mutants/hand.sh",
+      "find" : "  elif says \"$work/$n/test.log\" \"$expect\"; then\n    outcome=caught\n  else\n    outcome=other-failure\n  fi",
+      "id" : "hand-other-failure-counts",
+      "replace" : "  else\n    outcome=caught\n  fi",
+      "test" : "bash .github/mutants/hand-test.sh"
+    },
+    {
+      "expect" : "FAIL: a test failing without a mutant should fail the shard",
+      "file" : ".github/mutants/hand.sh",
+      "find" : "if ! limited \"$work/base-$base.log\" \"$test\"; then",
+      "id" : "hand-no-baseline",
+      "replace" : "if ! limited \"$work/base-$base.log\" \"$test\" && false; then",
+      "test" : "bash .github/mutants/hand-test.sh"
+    },
+    {
+      "expect" : "FAIL: an expected text printed without the mutant should fail the shard",
+      "file" : ".github/mutants/hand.sh",
+      "find" : "  if says \"$work/base-$base.log\" \"$expect\"; then",
+      "id" : "hand-expect-in-baseline-ignored",
+      "replace" : "  if false; then",
+      "test" : "bash .github/mutants/hand-test.sh"
+    },
+    {
+      "expect" : "FAIL: the tests must pass again after the mutants",
+      "file" : ".github/mutants/hand.sh",
+      "find" : "if ! limited \"$work/after-$base.log\" \"$test\"; then",
+      "id" : "hand-no-check-after",
+      "replace" : "if ! limited \"$work/after-$base.log\" \"$test\" && false; then",
+      "test" : "bash .github/mutants/hand-test.sh"
+    },
+    {
+      "expect" : "FAIL: a missed mutant should fail the shard",
+      "file" : ".github/mutants/hand.sh",
+      "find" : "if awk -F '\\t' '$1 != \"caught\"' \"$out/results.tsv\" | grep -q .; then",
+      "id" : "hand-missed-passes",
+      "replace" : "if false; then",
+      "test" : "bash .github/mutants/hand-test.sh"
+    },
+    {
+      "expect" : "FAIL: a timed-out mutant should fail the shard",
+      "file" : ".github/mutants/hand.sh",
+      "find" : "  elif [ \"$status\" -eq 124 ]; then\n    outcome=timeout\n",
+      "id" : "hand-timeout-not-named",
+      "replace" : "",
+      "test" : "bash .github/mutants/hand-test.sh"
+    },
+    {
+      "expect" : "FAIL: a caught mutant should pass",
+      "file" : ".github/mutants/hand.sh",
+      "find" : "  git checkout HEAD -- .\n  if ! clean; then\n    echo \"Mutant $id:",
+      "id" : "hand-mutant-left-in",
+      "replace" : "  if ! clean; then\n    echo \"Mutant $id:",
+      "test" : "bash .github/mutants/hand-test.sh"
+    },
+    {
+      "expect" : "FAIL: a mutant with an ambiguous text should fail",
+      "file" : ".github/mutants/hand.pl",
+      "find" : "  fail(\"The text to replace is in $path $count times; it must be there once.\") if $count > 1;",
+      "id" : "hand-apply-any-copy",
+      "replace" : "",
+      "test" : "bash .github/mutants/hand-test.sh"
+    },
+    {
+      "expect" : "FAIL: the plan for a change to rule.sh is wrong",
+      "file" : ".github/mutants/hand.pl",
+      "find" : "      $wanted = 1 if grep { substr($p, 0, length $_) eq $_ } @{ $data->{paths} // [] };",
+      "id" : "hand-plan-ignores-paths",
+      "replace" : "",
+      "test" : "bash .github/mutants/hand-test.sh"
+    }
+  ],
+  "os" : [
+    "linux"
+  ]
+}

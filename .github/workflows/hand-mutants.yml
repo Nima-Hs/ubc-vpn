@@ -1,0 +1,149 @@
+name: Hand mutants
+
+# Hand-written mutants: the changes cargo-mutants cannot make, such as to
+# the shell scripts that install and check the service. Each file in
+# .github/mutants/hand/ lists them, with the one test that must catch each
+# and the text it must print when it does (format in hand.pl). A pull
+# request runs the files its changes touch: the file itself, a file one of
+# its mutants changes, or a folder the file names. Started by hand, it runs
+# all of them on the branch it is started from.
+#
+# Each file is shared out in shards of up to four mutants, on each OS it
+# names, and each shard applies its mutants one at a time to a clean
+# checkout (hand.sh). The run fails if any mutant is not caught for the
+# reason it expects, or does not apply. A file may name artifacts built by
+# another workflow at the same commit; the shard waits for that run and
+# uses its artifacts instead of building them again.
+#
+# It runs the code under test as root on Linux and macOS, as the other
+# workflows do, so the token is read-only, it uses no secrets, no checkout
+# keeps the token, and nothing is committed, pushed or cached.
+# .github/mutants/hand-test.sh checks these rules.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hand-mutants-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Which mutants to run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      # A pull request's merge commit and its first parent, the base it is
+      # compared with.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Plan
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          files=(.github/mutants/hand/*.json)
+          if [ ! -f "${files[0]}" ]; then
+            echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+            echo "count=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT" = pull_request ]; then
+            git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+            # A change to the mutants' own tools runs every file.
+            if grep -qxE '\.github/mutants/hand(\.sh|\.pl|-[a-z]+\.sh)|\.github/workflows/hand-mutants\.yml' "$RUNNER_TEMP/changed"; then
+              changed=all
+            else
+              changed=$RUNNER_TEMP/changed
+            fi
+          else
+            changed=all
+          fi
+          matrix=$(perl .github/mutants/hand.pl plan "$changed" "${files[@]}")
+          count=$(perl -MJSON::PP -e 'local $/; print scalar @{ decode_json(<STDIN>)->{include} }' <<< "$matrix")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "$count shards:"
+          echo "$matrix"
+
+  mutants:
+    name: ${{ matrix.file }} (${{ matrix.os }}, shard ${{ matrix.shard }} of ${{ matrix.shards }})
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    # `actions: read` is for downloading another workflow's artifacts.
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      FILE: ${{ matrix.file }}
+      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ matrix.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The run of each named workflow at this commit, for the same event:
+      # its artifacts, so the shard need not build them again. It waits
+      # for that run, which started with this one, needs it to succeed, and
+      # checks every file against the SHA256SUMS that run wrote
+      # (.github/mutants/hand-artifacts.sh says what is trusted).
+      - name: Artifacts from the runs at this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          echo "HAND_MUTANTS_ARTIFACTS=$RUNNER_TEMP/artifacts" >> "$GITHUB_ENV"
+          bash .github/mutants/hand-artifacts.sh "$FILE" "$SHA" "$EVENT" "$RUNNER_TEMP/artifacts"
+      # From a copy, since a mutant may change hand.sh itself, and bash
+      # reads a script as it runs it.
+      - name: Mutants
+        run: |
+          mkdir "$RUNNER_TEMP/tools"
+          cp .github/mutants/hand.sh .github/mutants/hand.pl "$RUNNER_TEMP/tools/"
+          bash "$RUNNER_TEMP/tools/hand.sh" "$FILE" "$SHARD" "$SHARDS" "$RUNNER_TEMP/out"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hand-mutants-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/out
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # One check with a stable name, whatever ran: it fails if the plan or any
+  # shard did not succeed, and passes when nothing needed to run.
+  result:
+    name: Hand mutants
+    needs: [plan, mutants]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # .github/mutants/hand-result.sh, tested by hand-test.sh.
+      - env:
+          PLAN: ${{ needs.plan.result }}
+          MUTANTS: ${{ needs.mutants.result }}
+          COUNT: ${{ needs.plan.outputs.count }}
+        run: bash .github/mutants/hand-result.sh "$PLAN" "$MUTANTS" "$COUNT"

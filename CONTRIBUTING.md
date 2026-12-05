@@ -283,7 +283,30 @@ diff --git a/crates/core/src/policy.rs b/crates/core/src/policy.rs
 - Each mutation runs by itself: its tests must pass without it and its patch must apply to the pull request's head, or the run fails. If it then does not build it is unviable, and that fails the run, since the patch is wrong; otherwise a failing test means it was caught. Its patch is then taken out again. A missed or timed-out one fails the run like a missed mutant. On Windows a test that runs out of time can leave its process running until the job ends; on macOS, which has no `timeout`, the whole process group of a test run is stopped.
 - Delete the branch when the review is done. The scripts and the file come from that branch, never from the pull request.
 
-cargo-mutants is a test tool under the MIT licence and is never shipped. Its version is pinned in `.github/mutants/cargo-mutants.pin`; the workflow installs it with `cargo install --locked cargo-mutants@<version>`, the same command to use on your own machine. Dependabot does not update it: to move to a newer release at least two weeks old, change the pin.
+cargo-mutants is a test tool under the MIT licence and is never shipped. Its version, and the SHA-256 of the release's prebuilt Linux and Windows files, are pinned in `.github/mutants/cargo-mutants.pin`. On Linux and Windows the workflow downloads that release file from the cargo-mutants GitHub release and stops if its SHA-256 differs; the release has no build for Apple silicon, so on macOS it runs `cargo install --locked cargo-mutants@<version>`, the same command to use on your own machine. Dependabot does not update it: to move to a newer release at least two weeks old, change the version and both checksums. The later runs for each crate skip cargo-mutants' baseline, with a 10-minute time limit (15 on Windows): each run already proves its tests pass without a mutation.
+
+### Hand-written mutants of scripts
+
+cargo-mutants changes only Rust. To prove a rule in a shell script, an installer script or any other file, list mutants in a JSON file in `.github/mutants/hand/`, in the same pull request; `.github/mutants/hand.pl` describes the format. Each mutant replaces one piece of text in one file, which must be there exactly once, and names the test command that must catch it and a line of text that test prints when it does:
+
+```json
+{
+  "os": ["macos"],
+  "paths": ["packaging/macos/"],
+  "mutants": [
+    {
+      "id": "postinstall-helpers-unchecked",
+      "file": "packaging/macos/scripts/postinstall",
+      "find": "only_root_changes_up \"$HELPERS\" || exit 1",
+      "replace": "true",
+      "test": "bash packaging/macos/tests/ownership.sh",
+      "expect": "FAIL: a folder above is open"
+    }
+  ]
+}
+```
+
+`.github/workflows/hand-mutants.yml` runs on every pull request. It runs a file when the pull request changes it, a file one of its mutants changes, a folder under its `paths`, or a file named in a mutant's `test` or in its `setup` (so weakening the test that must catch a mutant runs it), on each OS in `os`, four mutants to a runner. Each mutant is applied alone to a clean checkout. It counts as caught only if its test fails and prints the `expect` text; a test that passes, fails without that text, or runs out of time fails the run, as does a mutant whose text is not there exactly once, a test that fails without the mutant, or an `expect` text the test prints without the mutant. A file may name `artifacts`, each a workflow file and an artifact name: the shard waits for that workflow's run at the same commit, started by the same event, requires it to have succeeded, downloads them to the folder in `HAND_MUTANTS_ARTIFACTS`, and checks every file against a `SHA256SUMS` the producing workflow must write into the artifact, with none missing or added (`.github/mutants/hand-artifacts.sh`), so a test can use the package a workflow built instead of building it again, and `setup`, a command run once per shard before the mutants. Started by hand (`gh workflow run hand-mutants.yml --ref <branch>`), it runs every file. No branch per mutant is needed. `.github/mutants/hand-test.sh` tests the scripts, and the workflow's own mutants are in `.github/mutants/hand/hand-mutants.json`.
 
 ## Security
 

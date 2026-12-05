@@ -1,0 +1,27 @@
+{
+  "mutants" : [
+    {
+      "expect" : "FAIL: 'full tunnel foreign' must not satisfy 'full tunnel'",
+      "file" : ".github/ran/check.sh",
+      "find" : "grep -qxF -- \"$prefix$name\"",
+      "id" : "ran-check-any-part-of-a-line",
+      "replace" : "grep -qF -- \"$prefix$name\"",
+      "test" : "bash .github/ran/test.sh"
+    },
+    {
+      "expect" : "FAIL: a folder with no list should fail",
+      "file" : ".github/ran/check.sh",
+      "find" : "if [ \"$lists\" -eq 0 ]; then",
+      "id" : "ran-check-no-list-passes",
+      "replace" : "if false; then",
+      "test" : "bash .github/ran/test.sh"
+    }
+  ],
+  "os" : [
+    "linux",
+    "macos"
+  ],
+  "paths" : [
+    ".github/ran/"
+  ]
+}
