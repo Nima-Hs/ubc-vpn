@@ -1,53 +1,108 @@
-# UBC VPN
+<div align="center">
+
+# 🔐 UBC VPN
+
+**A friendly VPN app for UBC's myVPN.**<br>
+**Only your UBC traffic goes through the VPN. All other traffic stays on your own connection.**
+
+[![CI](https://github.com/Nima-Hs/ubc-vpn/actions/workflows/ci.yml/badge.svg)](https://github.com/Nima-Hs/ubc-vpn/actions/workflows/ci.yml)
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
+![macOS](https://img.shields.io/badge/macOS-14%2B-555555)
+![Linux](https://img.shields.io/badge/Linux-Ubuntu%20%7C%20Debian%20%7C%20Fedora-E95420)
+![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
 <!-- A screenshot of the app is to be added at the first release. -->
 
-A desktop VPN client for UBC's myVPN that does split tunnelling, for Windows, macOS and Linux. Only the UBC subnets you choose go through the VPN; everything else uses your normal connection. UBC's official client sends all traffic through the tunnel and cannot be set up otherwise.
+</div>
 
-This is an independent open-source project. It is not affiliated with or endorsed by the University of British Columbia.
+> [!NOTE]
+> This is an independent open-source project. The University of British Columbia does not make, approve or support it.
 
-## Status
+## ✨ Why use it?
 
-In development. There is no release yet, and it cannot connect to UBC: the real VPN engine is not connected yet.
+UBC's official VPN client sends **all** your traffic through UBC. You cannot change this.
 
-What works today is the app, the command-line client and the service talking to each other in development mode, against a pretend gateway with pretend routing. [CONTRIBUTING.md](CONTRIBUTING.md#development-mode) says how to run that.
+This app lets you choose:
 
-## What it will install
+| Mode | What goes through UBC | Good for |
+|---|---|---|
+| 🌿 **Split tunnel** (default) | Only the UBC networks that you choose | Library access, lab computers and campus servers. All other traffic keeps its usual speed. |
+| 🛡️ **Full tunnel** | All your traffic and all your DNS lookups | Public Wi-Fi, for example in a café, an airport or a hotel |
 
-- **The app.** A tray icon and a window. It shows the state of the VPN and sends commands.
-- **A small service.** The only part with admin rights. It opens the tunnel, sets routes and DNS for the chosen subnets, checks they took effect, and cleans up.
-- **A command-line client, `ubc-vpn`.** It logs in and talks to the service. The app uses it for both.
+## 🚦 Status
 
-One installer per system installs all three and asks for admin rights once.
+> [!IMPORTANT]
+> There is no release yet. The first release will be **v0.1.0**.
 
-## How it stays safe
+| System | Today |
+|---|---|
+| 🪟 Windows | Connects to UBC. Split tunnel and full tunnel work. |
+| 🍎 macOS | Work continues. Full tunnel is not available yet. |
+| 🐧 Linux | Work continues. The service does not set routes or DNS yet. |
 
-This is the design, from [docs/architecture.md](docs/architecture.md). Not all of it is built yet.
+To try the app now, build it yourself. [CONTRIBUTING.md](CONTRIBUTING.md#development-mode) tells you how.
 
-- The password goes from you to the command-line client, and from there only to the gateway. It never reaches the service, and it is never written to a file, a log or a command line. If you ask for it to be saved, it is kept in the system keyring.
-- The app never handles the session cookie and never talks to the gateway.
-- The gateway is pinned. Its name and certificate pins live in a file only an admin can write, and the session cookie is sent only to a gateway that matches a pin.
-- The service takes commands from one user only: its owner, the first user to run the app or the client after install. Its channel is local and rejects remote clients.
-- The VPN library prints the session cookie in its debug output, so the service removes it before storing any log.
-- Checks fail closed. If the service cannot confirm the routes are right, it reports failure and removes everything it set up.
+## 📦 What it installs
 
-## Supported systems
+One installer installs three parts. It asks for admin rights one time only.
 
-Planned for the first release:
+| Part | What it does | Admin rights |
+|---|---|---|
+| 🖼️ **The app** | Shows a window and a tray icon. Shows the VPN state and sends your commands. | No |
+| ⌨️ **The command-line client, `ubc-vpn`** | Logs you in and talks to the service. The app uses it for these two tasks. | No |
+| ⚙️ **The service** | Opens the tunnel. Sets the routes and the DNS. Makes sure that they work. Removes them at the end. | Yes. It is the only part with admin rights. |
 
-- Windows 10 and 11 on x64.
-- macOS 14 or later on Apple silicon.
-- Ubuntu 22.04 or later, Debian 12 or later, and current Fedora, on x64.
+```mermaid
+flowchart LR
+    subgraph you["Runs as you"]
+        APP["🖼️ App"]
+        CLI["⌨️ Command-line client"]
+    end
+    subgraph admin["Runs with admin rights"]
+        SVC["⚙️ Service"]
+    end
+    APP --> CLI
+    CLI -- "commands" --> SVC
+    CLI -- "password, Duo" --> GW["🏛️ UBC gateway"]
+    SVC -- "tunnel" --> GW
+```
 
-Only IPv4 subnets are routed. Your IPv6 setup is left untouched.
+## 🛡️ How it keeps you safe
 
-## More
+These rules come from [docs/architecture.md](docs/architecture.md). Some of them are not built yet.
 
-- [docs/architecture.md](docs/architecture.md): the design and the reasons for it.
-- [CONTRIBUTING.md](CONTRIBUTING.md): setup, running in development mode, and the workflow.
+- 🔑 **Your password goes to UBC only.** The command-line client sends it to the gateway. The service never gets it. Nothing writes it to a file, a log or a command line.
+- 💾 **A saved password stays in the password store of your system.** This is Credential Manager on Windows, Keychain on macOS and the Secret Service on Linux.
+- 📌 **The app connects only to the real UBC gateway.** It compares the gateway's certificate with a pinned list. Only an admin can change this list.
+- 👤 **The service obeys one user only.** This user is the first person who uses the app after the install. The service refuses commands from other computers.
+- 🧹 **Secrets do not go into logs.** The VPN library writes the session cookie in its debug output. The service removes the cookie before it keeps a log.
+- 🚪 **If something is wrong, it stops.** If the service cannot make sure that the routes are correct, it removes all its changes. Then it tells you.
+- 🧬 **Updates are safe from quantum computers.** Each update list has two signatures, Ed25519 and ML-DSA-87. The app installs an update only if the two signatures are correct.
 
-## License
+## 💻 Supported systems
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+These systems are planned for v0.1.0:
+
+- 🪟 Windows 10 and 11, on x64
+- 🍎 macOS 14 or later, on Apple silicon
+- 🐧 Ubuntu 22.04 or later, Debian 12 or later and the current Fedora, on x64
+
+The app routes IPv4 networks only. In split tunnel, it does not change your IPv6 setup. In full tunnel, it blocks IPv6, so no traffic goes around the VPN.
+
+## 📚 More to read
+
+- 🏗️ [docs/architecture.md](docs/architecture.md): the design and the reasons for it
+- 🩺 [docs/troubleshooting.md](docs/troubleshooting.md): what to do when something does not work
+- 🤝 [CONTRIBUTING.md](CONTRIBUTING.md): how to set up, run and change the project
+
+## 📄 License
+
+You can use this project under the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT). You choose.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+
+<div align="center">
+
+Made with 💙💛 for the UBC community
+
+</div>
