@@ -181,7 +181,7 @@ fn dns_leaves_by_tunnels_alone() {
     let _turn = turn();
     let Some(wintun) = wintun() else { return };
     let _adapters = adapters(&wintun, &[TUNNEL, SECOND, HIDDEN]);
-    for &name in names {
+    for name in [TUNNEL, SECOND, HIDDEN] {
         check(name, &[53, 853], true, "before");
     }
     let open = UdpSocket::bind((address(HIDDEN, false, 2), 0)).unwrap();
