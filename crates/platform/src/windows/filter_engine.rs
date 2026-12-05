@@ -219,10 +219,7 @@ impl Engine {
         checked(unsafe {
             FwpmEngineOpen0(null(), RPC_C_AUTHN_WINNT, null(), &session, &mut engine)
         })?;
-        Ok(Self {
-            _session: engine,
-            filter,
-        })
+        Ok(Self(engine))
     }
 
     /// Runs `work` in one transaction, which an error takes back.
