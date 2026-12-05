@@ -300,10 +300,35 @@ impl ResolvConf {
         std::fs::read(RESOLV_CONF).map_or(Self::Missing, Self::File)
     }
 
-    /// Makes `/etc/resolv.conf` this again, if it is not.
-    fn put_back(&self) {
+    /// Makes `/etc/resolv.conf` this again, if it is not, and resolved's
+    /// servers for the whole system `global` again (see [`global_dns`]).
+    fn put_back(&self, global: &str) {
         if !rustix::process::getuid().is_root() || Self::now() == *self {
             return;
+        }
+        // resolved takes the servers of a plain `resolv.conf` as the
+        // system's own, and keeps them once the file is its own link again,
+        // since it never reads its own files (`manager_read_resolv_conf`).
+        // A test that wrote one would leave them to the next test, where a
+        // server at a loopback address makes the machine's servers unknown.
+        // So resolved reads a list with no servers first.
+        if matches!(self, Self::Link(_)) {
+            let _ = std::fs::remove_dir(RESOLV_CONF);
+            std::fs::write(RESOLV_CONF, "").expect("a list with no servers");
+            let forgotten = || {
+                make_resolved_read();
+                global_dns() == global
+            };
+            let started = Instant::now();
+            while !forgotten() {
+                let waited = started.elapsed();
+                assert!(
+                    waited < Duration::from_secs(10),
+                    "resolved kept {}",
+                    global_dns()
+                );
+                std::thread::sleep(Duration::from_millis(200));
+            }
         }
         let _ = std::fs::remove_file(RESOLV_CONF);
         match self {
@@ -319,18 +344,35 @@ impl ResolvConf {
 /// Puts `/etc/resolv.conf` back as it is now when dropped. The process that
 /// starts each root test holds one too, taken once it is that test's turn,
 /// so it is put back should the test's own process be stopped.
-pub(super) struct AsItWas(ResolvConf);
+pub(super) struct AsItWas(ResolvConf, String);
 
 impl AsItWas {
     pub(super) fn now() -> Self {
-        Self(ResolvConf::now())
+        Self(ResolvConf::now(), global_dns())
     }
 }
 
 impl Drop for AsItWas {
     fn drop(&mut self) {
-        self.0.put_back();
+        self.0.put_back(&self.1);
     }
+}
+
+/// resolved's servers for the whole system, as `resolvectl dns` shows them
+/// on its first line: those of `resolved.conf` and those it took from a
+/// plain `resolv.conf`.
+pub(super) fn global_dns() -> String {
+    first_line("resolvectl", &["dns"])
+}
+
+/// Makes resolved read `/etc/resolv.conf`, which it does only when it next
+/// picks a server: a lookup of a made-up name, whatever its answer.
+pub(super) fn make_resolved_read() {
+    let _ = Command::new("resolvectl")
+        .args(["query", "--cache=no", "--legend=no", "read.example.test"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Makes programs ask resolved through its stub, as they do on GitHub's

@@ -574,12 +574,23 @@ fn the_dns_servers_behind_the_systems_resolver_are_known() {
             with("nameserver 198.18.0.55\nnameserver 10.2056\n"),
             with("\n"),
         ];
+        // resolved takes a plain list's servers as the system's own. They
+        // are not left to the next test once the link is put back.
+        let global = super::dns_tests::global_dns();
+        std::fs::write(conf, "nameserver 198.18.0.55\n").expect("the system's list");
+        super::dns_tests::make_resolved_read();
+        let taken = super::dns_tests::global_dns();
+        assert!(taken.contains("198.18.0.55"), "resolved took {taken:?}");
         // And no list at all: an unreadable one, for which a folder stands.
         std::fs::remove_file(conf).expect("remove the list");
         std::fs::create_dir(conf).expect("a folder");
         let unread = routes.dns_servers();
         std::fs::remove_dir(conf).expect("remove the folder");
         drop(was);
+        say(&format!(
+            "GLOBAL DNS {global:?}, with a plain list {taken:?}"
+        ));
+        assert_eq!(super::dns_tests::global_dns(), global, "resolved kept them");
         assert_eq!(own, Some(true));
         assert_eq!(unread, None);
         assert!(stub.is_some_and(|all| all.contains(&Ipv4Addr::new(198, 18, 0, 53))));
