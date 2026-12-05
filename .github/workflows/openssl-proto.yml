@@ -1,0 +1,81 @@
+name: OpenSSL prototype
+
+# Prototype only, on its own branch and never merged: builds libopenconnect
+# against OpenSSL 3.5 LTS on the three systems and runs
+# native/openssl-proto/test.sh, the go/no-go for moving off GnuTLS.
+
+on:
+  push:
+    branches: [build/openssl-3-5-prototype]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openssl-proto-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: OpenSSL prototype (linux)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Unpinned, from the runner's own archive: a prototype that never ships.
+      - name: Install the headers openconnect needs
+        run: sudo apt-get install -y --no-install-recommends libxml2-dev zlib1g-dev pkg-config
+      - name: Build OpenSSL and libopenconnect
+        run: bash native/openssl-proto/build.sh linux "$RUNNER_TEMP/w"
+      - name: Test
+        env:
+          UBC_VPN_TEST_THROWAWAY_MACHINE: "1"
+        run: bash native/openssl-proto/test.sh linux "$RUNNER_TEMP/w"
+
+  macos:
+    name: OpenSSL prototype (macos)
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build OpenSSL and libopenconnect
+        run: bash native/openssl-proto/build.sh macos "$RUNNER_TEMP/w"
+      - name: Test
+        env:
+          UBC_VPN_TEST_THROWAWAY_MACHINE: "1"
+        run: bash native/openssl-proto/test.sh macos "$RUNNER_TEMP/w"
+
+  windows:
+    name: OpenSSL prototype (windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The pinned MSYS2 and packages the Windows native build uses.
+      - name: Install the pinned MSYS2 base
+        run: native/windows/base.sh /c/msys2-pinned
+      - name: Build OpenSSL and libopenconnect (MSYS2 UCRT64)
+        shell: C:\msys2-pinned\usr\bin\bash.exe -leo pipefail {0}
+        env:
+          MSYSTEM: UCRT64
+          CHERE_INVOKING: "yes"
+        run: |
+          native/windows/setup.sh
+          bash native/openssl-proto/build.sh windows /c/w
+      - name: Test
+        shell: C:\msys2-pinned\usr\bin\bash.exe -leo pipefail {0}
+        env:
+          MSYSTEM: UCRT64
+          CHERE_INVOKING: "yes"
+          UBC_VPN_TEST_THROWAWAY_MACHINE: "1"
+        run: bash native/openssl-proto/test.sh windows /c/w
