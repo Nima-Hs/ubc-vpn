@@ -621,10 +621,12 @@ impl Dns for WinDns {
         let known = known_servers()?;
         let interfaces = self.block.system().interfaces()?;
         let table = routes::networks()?;
-        Ok(match dns_https::answer(&lists, &known, &interfaces, &table) {
-            DnsBlock::Possible if seen.is_none() => DnsBlock::ForwardedNotBlocked,
-            answer => answer,
-        })
+        Ok(
+            match dns_https::answer(&lists, &known, &interfaces, &table) {
+                DnsBlock::Possible if seen.is_none() => DnsBlock::ForwardedNotBlocked,
+                answer => answer,
+            },
+        )
     }
 
     /// Blocks forwarded DNS too, where Windows can, after this machine's.
@@ -675,7 +677,6 @@ impl Dns for WinDns {
     }
 }
 
-/// The resolvers Windows knows to answer over HTTPS.
 /// The server lists of somebody else's local name-resolution rules.
 pub(super) fn others_servers() -> Result<Vec<String>> {
     let mut lists = Vec::new();
@@ -689,6 +690,7 @@ pub(super) fn others_servers() -> Result<Vec<String>> {
     Ok(lists)
 }
 
+/// The resolvers Windows knows to answer over HTTPS.
 pub(super) fn known_servers() -> Result<Vec<IpAddr>> {
     let key = open(dns_https::KNOWN, KEY_READ)?;
     let names = key.map(|key| subkeys(&key)).transpose()?;
