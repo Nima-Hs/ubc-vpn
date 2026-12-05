@@ -1348,10 +1348,16 @@ fn a_watcher_that_dies_closes_the_connection() {
     let mut alice = rig.owner();
     connected(&mut alice);
     rig.os.watcher_dies(0);
-    soon("the connection is closed", || {
-        failed_with(&alice.state(), ErrorCode::EngineFailed)
-    });
-    let ConnState::Failed { message, .. } = alice.state() else {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let state = loop {
+        let state = alice.state();
+        if failed_with(&state, ErrorCode::EngineFailed) {
+            break state;
+        }
+        assert!(std::time::Instant::now() < until, "never closed: {state:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let ConnState::Failed { message, .. } = &state else {
         unreachable!()
     };
     assert!(message.contains("network changed"), "{message}");
