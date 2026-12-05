@@ -1,0 +1,65 @@
+{
+  "mutants" : [
+    {
+      "expect" : "failed: blocked",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "\"-o\", \"none\", ",
+      "id" : "pf-optimizer-on",
+      "replace" : "",
+      "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::pf::tests::a_block_that_pf_no_longer_applies_is_not_in_effect --nocapture"
+    },
+    {
+      "expect" : "failed: pf on again",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "if token.is_none() || !on {",
+      "id" : "pf-reference-kept-while-off",
+      "replace" : "if token.is_none() {",
+      "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::pf::tests::a_block_that_pf_no_longer_applies_is_not_in_effect --nocapture"
+    },
+    {
+      "expect" : "unblock with a dropped reference",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "Err(Error::Failed(said)) if said.contains(\"token invalid\") => {}\n",
+      "id" : "pf-dropped-reference-fails-unblock",
+      "replace" : "",
+      "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::pf::tests::a_block_that_pf_no_longer_applies_is_not_in_effect --nocapture"
+    },
+    {
+      "expect" : "failed: pf switched off",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "(Ok(true), Ok(true)) => Verified::Yes,",
+      "id" : "pf-off-counts",
+      "replace" : "(Ok(_), Ok(true)) => Verified::Yes,",
+      "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::pf::tests::a_block_that_pf_no_longer_applies_is_not_in_effect --nocapture"
+    },
+    {
+      "expect" : "a quick pass before it",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "words.first() == Some(&\"pass\") && words.contains(&\"quick\")",
+      "id" : "pf-anchor-reached-always",
+      "replace" : "false",
+      "test" : "cargo test --locked -q -p ubc-vpn-platform --features dev-mode os::pf::tests::"
+    },
+    {
+      "expect" : "Ok(ipsec)",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "k.kind == IFT_OTHER && k.family == FAMILY_UTUN",
+      "id" : "pf-ipsec-let-through",
+      "replace" : "k.kind == IFT_OTHER",
+      "test" : "cargo test --locked -q -p ubc-vpn-platform --features dev-mode os::pf::tests::"
+    },
+    {
+      "expect" : "text.ends_with",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "text += &format!(\"block return out quick proto {{ tcp udp }} to any port {{ {ports} }}\\n\");",
+      "id" : "pf-block-udp-only",
+      "replace" : "text += &format!(\"block return out quick proto udp to any port {{ {ports} }}\\n\");",
+      "test" : "cargo test --locked -q -p ubc-vpn-platform --features dev-mode os::pf::tests::"
+    }
+  ],
+  "os" : [
+    "macos"
+  ],
+  "setup" : "rustup toolchain install && cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable'",
+  "timeout" : 900
+}
