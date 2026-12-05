@@ -108,13 +108,26 @@ fn watchdog(test: libc::pid_t) {
         thread::spawn(move || {
             thread::sleep(DEADLINE);
             say("HUNG: a routing test did not finish");
-            match enter_namespace_of(test) {
-                Ok(()) => drop(Cleanup),
-                Err(error) => say(&format!("HUNG: no clean-up, the test's network: {error}")),
-            }
+            at_the_deadline(test, || drop(Cleanup));
             std::process::exit(101);
         });
     });
+}
+
+/// What the watchdog does at the deadline, before it ends the process: runs
+/// `clean_up` in the network namespace of the test's thread `test`, or, where
+/// that cannot be entered, nothing. Returns whether it ran.
+fn at_the_deadline(test: libc::pid_t, clean_up: impl FnOnce()) -> bool {
+    match enter_namespace_of(test) {
+        Ok(()) => {
+            clean_up();
+            true
+        }
+        Err(error) => {
+            say(&format!("HUNG: no clean-up, the test's network: {error}"));
+            false
+        }
+    }
 }
 
 /// The number of the calling thread.
@@ -689,8 +702,8 @@ fn remove_all_removes_a_marked_ipv6_route() {
 }
 
 // Security rule: the watchdog cleans up in the network namespace of the
-// test's thread. Here a thread that made a namespace of its own is the test,
-// and another, as the watchdog, moves into it.
+// test's thread, or not at all. Here a thread that made a namespace of its
+// own is the test, and another does what the watchdog does at the deadline.
 #[test]
 fn the_watchdog_cleans_up_in_the_tests_own_namespace() {
     let test = "the_watchdog_cleans_up_in_the_tests_own_namespace";
@@ -710,14 +723,21 @@ fn the_watchdog_cleans_up_in_the_tests_own_namespace() {
         let (thread, own) = heard.recv().expect("the test's thread");
         assert_ne!(own, host, "a namespace of its own");
         let watcher = thread::spawn(move || {
-            enter_namespace_of(thread).expect("enter");
-            namespace_now()
+            let mut seen = None;
+            let ran = at_the_deadline(thread, || seen = Some(namespace_now()));
+            (ran, seen)
         });
-        let entered = watcher.join().expect("the watchdog's thread");
+        let (ran, seen) = watcher.join().expect("the watchdog's thread");
         drop(done);
         made.join().expect("the test's thread");
-        assert_eq!(entered, own, "the watchdog's namespace");
+        assert!(ran, "no clean-up");
+        assert_eq!(seen, Some(own), "the clean-up's namespace");
         assert_eq!(namespace_now(), host, "this thread stayed");
+        // A thread that has gone: nothing is cleaned up, anywhere.
+        let gone = thread::spawn(this_thread).join().expect("a thread");
+        let mut called = false;
+        assert!(!at_the_deadline(gone, || called = true), "ran");
+        assert!(!called, "cleaned up without the test's namespace");
     });
 }
 
