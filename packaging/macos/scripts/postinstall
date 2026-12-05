@@ -86,11 +86,16 @@ for file in "$here"/service/*; do
     install -o root -g wheel -m "$mode" "$file" "$NEXT/"
 done
 
-# The policy now in use, to put back if this fails, unless it can't be trusted.
+# The policy now in use, to put back if this fails, unless it can't be trusted:
+# its folder and every folder above it must be root's alone, like the rest.
 back_to=$here/policy.json
-if only_root_changes "$DATA" && [ -f "$DATA/policy.json" ] && [ ! -L "$DATA/policy.json" ]; then
+if only_root_changes_up "$DATA" && [ -f "$DATA/policy.json" ] &&
+    [ ! -L "$DATA/policy.json" ]; then
     install -o root -g wheel -m 644 "$DATA/policy.json" "$KEPT"
     back_to=$KEPT
+    echo "ubc-vpn postinstall: the policy in use is kept, to put back if this fails"
+else
+    echo "ubc-vpn postinstall: the policy in use is not kept; the package's is put back if this fails"
 fi
 
 updating=

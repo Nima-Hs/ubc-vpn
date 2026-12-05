@@ -475,6 +475,24 @@ files_are_right
 [ "$(client status)" = Disconnected ] || fail "the owner lost it"
 ran "run cut short"
 
+# --- 10h. The policy in use is kept only from folders only root can change -----
+
+# A failed update puts back the policy it kept. A folder above the data folder
+# that others can change could have swapped it, so then it is not kept.
+support=$(dirname "$DATA")
+support_mode=$(stat -f %Lp "$support")
+sudo chmod g+w "$support"
+sudo /usr/bin/env -i "$postinstall_again" "$pkg" /Applications / > "$work/kept.txt" 2>&1 || true
+sudo chmod "$support_mode" "$support"
+cat "$work/kept.txt"
+grep -qF "the policy in use is not kept" "$work/kept.txt" ||
+    fail "the policy in use was kept from under a folder others can change"
+sudo /usr/bin/env -i "$postinstall_again" "$pkg" /Applications / > "$work/kept.txt" 2>&1
+grep -qF "the policy in use is kept" "$work/kept.txt" || fail "this tested nothing: no policy is kept"
+service_is_right
+[ "$(sha "$STATE")" = "$state" ] || fail "the owner was lost"
+ran "policy kept only from root's folders"
+
 # --- 11. Removing it leaves nothing --------------------------------------------
 
 # With what a run cut short leaves, which the removal takes too.

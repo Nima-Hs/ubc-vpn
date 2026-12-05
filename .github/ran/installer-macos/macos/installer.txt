@@ -17,6 +17,7 @@ helpers folder others could change
 another disk refused
 hostile environment
 run cut short
+policy kept only from root's folders
 removal
 failed first install
 install again
