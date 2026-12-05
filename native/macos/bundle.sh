@@ -133,6 +133,15 @@ for lib in "$out"/lib/*.dylib; do
 done
 [ "$failed" = 0 ]
 
+# The libraries gathered must be exactly those libraries.txt lists.
+expected=$(sed -n 's/^\(lib[A-Za-z0-9_.-]*\.dylib\)[[:space:]].*/\1/p' "$here/libraries.txt" | sort)
+gathered=$(find "$out/lib" -maxdepth 1 -type f -name '*.dylib' -exec basename {} \; | sort)
+if [ -z "$expected" ] || [ "$expected" != "$gathered" ]; then
+    echo "FAIL: the libraries gathered differ from libraries.txt:" >&2
+    diff <(echo "$expected") <(echo "$gathered") >&2 || true
+    exit 1
+fi
+
 ln -s libopenconnect.5.dylib "$out/lib/libopenconnect.dylib"
 cp "$prefix/include/openconnect.h" "$out/include/"
 cat > "$out/lib/pkgconfig/openconnect.pc" <<EOF
@@ -174,6 +183,11 @@ component() { # <name> <version> <licence> <url> "<licence files>" <library>...
 
     for lib in "$@"; do
         [ -f "$out/lib/$lib" ]
+        # libraries.txt names the same component for it.
+        if [ "$(awk -v lib="$lib" '$1 == lib { print $2 }' "$here/libraries.txt")" != "$name" ]; then
+            echo "FAIL: libraries.txt does not name $name as the component of $lib." >&2
+            exit 1
+        fi
         libs="$libs${libs:+, }\"lib/$lib\""
         listed=$((listed + 1))
     done
@@ -206,7 +220,7 @@ if [ "$shipped" -ne "$listed" ]; then
     exit 1
 fi
 
-cp "$here/build.sh" "$here/bundle.sh" "$here/versions.env" "$out/sources/recipe/"
+cp "$here/build.sh" "$here/bundle.sh" "$here/versions.env" "$here/libraries.txt" "$out/sources/recipe/"
 
 macos=$(sw_vers -productVersion)
 xcode=$(xcodebuild -version | tr '\n' ' ' | sed 's/ $//')

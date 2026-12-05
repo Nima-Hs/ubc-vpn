@@ -39,6 +39,8 @@ SOURCE_COMMIT=$(git rev-parse HEAD) native/macos/bundle.sh build libopenconnect-
 - loads only the other libraries in the folder and the system libraries listed above;
 - contains no path from the build machine, and is signed.
 
+It also stops unless the libraries are exactly those in `libraries.txt`, each under the component that file names. That file is the one list of them: `packaging/macos/stage.sh`, the package check and the installer's test hold the package to it too, and the licence lines in the package's `SOURCES.txt` are written from it and the manifest. A new library is added there, with its component, and the package check (`app/scripts/package-files/mac.mjs`) names that component's licence texts.
+
 The compiler also treats any use of a function newer than macOS 14 as an error.
 
 ## The output folder

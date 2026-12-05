@@ -42,8 +42,9 @@ STATE=$DATA/state.json
 APP="/Applications/UBC VPN.app"
 BIN="$APP/Contents/Resources/bin"
 LINK=/usr/local/bin/ubc-vpn
-LIBRARIES="libgmp.10.dylib libgnutls.30.dylib libhogweed.7.dylib libnettle.9.dylib"
-LIBRARIES="$LIBRARIES libopenconnect.5.dylib"
+# The libraries, from the one list of them.
+LIBRARIES=$(sed -n 's/^\(lib[A-Za-z0-9_.-]*\.dylib\)[[:space:]].*/\1/p' "$repo/native/macos/libraries.txt" | tr '\n' ' ')
+[ -n "$LIBRARIES" ] || fail "native/macos/libraries.txt lists no library"
 # The account's settings, which no removal may touch.
 SETTINGS="$HOME/Library/Application Support/UBC VPN"
 

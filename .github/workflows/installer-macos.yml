@@ -70,6 +70,9 @@ jobs:
           persist-credentials: false
       - run: bash packaging/macos/tests/ownership.sh
       - run: bash packaging/macos/tests/update.sh
+      # The check of the libraries against native/macos/libraries.txt, the
+      # one list of them, which stage.sh makes.
+      - run: node packaging/macos/tests/libraries.mjs
 
   package:
     needs: changes

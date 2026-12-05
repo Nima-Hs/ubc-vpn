@@ -75,6 +75,10 @@ cp "$root/packaging/windows/policy.json" "$scripts/policy.json"
 cp -R "$native/licenses/." "$stage/licenses/native/"
 
 version=$(cd "$root" && node -p "require('./app/package.json').version")
+# Each library, the component it is built from and that component's licence,
+# from the manifest. libraries.mjs stops at a library that
+# native/macos/libraries.txt does not list, or one it lists that is missing.
+libraries=$(node "$root/packaging/macos/libraries.mjs" "$native/manifest.json" "$root/native/macos/libraries.txt")
 cat > "$stage/licenses/SOURCES.txt" <<EOF
 The exact source of the LGPL libraries installed with UBC VPN $version, with
 our patch and the build scripts, is published with each release of UBC VPN,
@@ -84,12 +88,13 @@ beside its package, as
 
 at https://github.com/Nima-Hs/ubc-vpn/releases.
 
-libopenconnect.5.dylib is openconnect under the GNU Lesser General Public
-License 2.1, with json-parser (BSD-2-Clause) built into it. It loads GnuTLS
-(libgnutls.30.dylib, LGPL-2.1-or-later), Nettle (libnettle.9.dylib and
-libhogweed.7.dylib) and GMP (libgmp.10.dylib), each under the LGPL-3.0-or-later
-or the GPL-2.0-or-later, and libxml2 and zlib from macOS itself. Their licence
-texts are in native/ in this folder.
+The libraries, each with the component it is built from and its licence:
+
+$libraries
+
+libopenconnect.5.dylib has json-parser (BSD-2-Clause) built into it, and the
+libraries load libxml2 and zlib from macOS itself. Each component's licence
+texts are in native/<component>/ in this folder.
 
 Each library is a separate file that can be replaced: in the app's
 Contents/Resources/bin for the command-line client, and in
@@ -115,11 +120,18 @@ if find "$stage" ! -type f ! -type d | grep .; then
     "Leave it out of the stage." >&2
   exit 1
 fi
-[ "$(find "$stage/bin" -name '*.dylib' | wc -l | tr -d ' ')" = 5 ] || {
-  echo "error: the stage does not hold the five libraries." \
-    "Check that <native-folder> is a whole output of bundle.sh." >&2
-  exit 1
-}
+# The client's and the service's libraries are exactly those
+# native/macos/libraries.txt lists: none missing, none more.
+expected=$(sed -n 's/^\(lib[A-Za-z0-9_.-]*\.dylib\)[[:space:]].*/\1/p' "$root/native/macos/libraries.txt" | sort)
+for folder in "$stage/bin" "$scripts/service"; do
+  found=$(find "$folder" -maxdepth 1 -name '*.dylib' -exec basename {} \; | sort)
+  if [ -z "$expected" ] || [ "$expected" != "$found" ]; then
+    echo "error: the libraries in $folder differ from native/macos/libraries.txt." \
+      "Check that <native-folder> is a whole output of bundle.sh." >&2
+    diff <(echo "$expected") <(echo "$found") >&2 || true
+    exit 1
+  fi
+done
 
 echo "Staged in $stage:"
 (cd "$stage" && find . -type f | sort)
