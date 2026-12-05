@@ -281,15 +281,51 @@ fn the_shared_dns_block_check_passes_without_what_an_os_cannot_have() {
         ..INTERFACES
     };
     check_dns_block(&altered, &interfaces, &Alone(&altered), &physical);
+    // Forwarded packets that this machine cannot send keep the answer.
+    let interfaces = BlockInterfaces {
+        forwarded: Err(machine("no VM", "by hand")),
+        ..interfaces
+    };
+    check_dns_block(&altered, &interfaces, &Alone(&altered), &physical);
     let said = altered.said.lock().unwrap();
     let left_out = |line: &str| format!("DNS BLOCK LEFT OUT {line}");
-    let wanted = [
+    let interfaces = [
         "a layer-2 tunnel: the OS cannot: it has none",
         "an IPsec interface: this machine cannot: no keys; tested instead: the other runner",
+    ];
+    let theirs = [
         "somebody else's rules beside ours: the OS cannot: it keeps others out",
         "somebody else's rules alone: the OS cannot: it keeps others out",
     ];
-    assert_eq!(*said, wanted.map(left_out));
+    let forwarded = "forwarded packets: this machine cannot: no VM; tested instead: by hand";
+    let wanted = [&interfaces[..], &theirs, &interfaces, &[forwarded], &theirs].concat();
+    assert_eq!(*said, wanted.into_iter().map(left_out).collect::<Vec<_>>());
+}
+
+// An OS that cannot block forwarded packets passes by saying so, and its
+// forwarded DNS is seen to leave.
+#[test]
+fn the_shared_dns_block_check_passes_an_os_that_says_forwarded_is_not_blocked() {
+    let mut altered = Altered::new();
+    altered.interfaces.forwarded = Err(NONE);
+    altered.possible = Some(|_| Ok(DnsBlock::ForwardedNotBlocked));
+    altered.leaves = Some(|a, p| p.forwarded || a.fake.leaves(p.interface, p.port));
+    altered.check();
+    let said = altered.said.lock().unwrap();
+    let line = "DNS BLOCK LEFT OUT forwarded packets: the OS cannot: it has none";
+    assert!(said.iter().any(|one| one == line), "{said:?}");
+}
+
+// A machine that cannot send forwarded packets is not asked to.
+#[test]
+fn the_shared_dns_block_check_sends_no_forwarded_packet_a_machine_cannot() {
+    let mut altered = Altered::new();
+    altered.interfaces.forwarded = Err(machine("no VM", "by hand"));
+    altered.leaves = Some(|a, p| {
+        assert!(!p.forwarded, "probed forwarded packets: {p:?}");
+        a.fake.leaves(p.interface, p.port)
+    });
+    altered.check();
 }
 
 const NONE: Missing = Missing::Os("it has none");
@@ -323,6 +359,16 @@ fn the_shared_dns_block_check_fails_what_is_left_out_without_saying_enough() {
             a.interfaces.ipsec = Err(NONE);
             a.interfaces.lookalike = Err(NONE);
             a.interfaces.unknown = Err(NONE);
+        }),
+        ("no reason for forwarded packets", |a| {
+            a.interfaces.forwarded = Err(Missing::Os(" "));
+            a.possible = Some(|_| Ok(DnsBlock::ForwardedNotBlocked));
+        }),
+        ("no reason for forwarded packets", |a| {
+            a.interfaces.forwarded = Err(machine("", "by hand"));
+        }),
+        ("tested nowhere: forwarded packets", |a| {
+            a.interfaces.forwarded = Err(machine("no VM", " "));
         }),
         ("no reason for somebody else's rules beside ours", |a| {
             a.put = Some(|_, _| Err(Missing::Os("")));
@@ -694,6 +740,29 @@ fn the_shared_dns_block_check_fails_a_wrong_outcome() {
         }),
         ("possible", |a| {
             a.possible = Some(|_| Ok(DnsBlock::OtherPort))
+        }),
+        // Saying forwarded packets are not blocked where they are probed.
+        ("possible", |a| {
+            a.possible = Some(|_| Ok(DnsBlock::ForwardedNotBlocked))
+        }),
+        // Not saying it where the OS cannot block them.
+        ("possible", |a| a.interfaces.forwarded = Err(NONE)),
+        // Saying it, where forwarded DNS is blocked after all: the gap told
+        // of must be seen.
+        ("blocked", |a| {
+            a.interfaces.forwarded = Err(NONE);
+            a.possible = Some(|_| Ok(DnsBlock::ForwardedNotBlocked));
+        }),
+        // Saying it where only the machine cannot send them.
+        ("possible", |a| {
+            a.interfaces.forwarded = Err(machine("no VM", "by hand"));
+            a.possible = Some(|_| Ok(DnsBlock::ForwardedNotBlocked));
+        }),
+        ("possible while blocked", |a| {
+            a.possible = Some(|a| match a.is_blocked() {
+                true => Ok(DnsBlock::ForwardedNotBlocked),
+                false => a.fake.dns_block_possible(),
+            });
         }),
         ("refresh without a block", |a| {
             a.refresh = Some(|a, t| match a.is_blocked() {

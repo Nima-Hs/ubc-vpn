@@ -604,12 +604,20 @@ pub struct BlockInterfaces<'a> {
     pub unknown: std::result::Result<&'a str, Missing>,
     /// The name of no interface.
     pub missing: &'a str,
-    /// `Err` says why forwarded packets cannot be sent or seen here, or why
-    /// the OS cannot block them, which [`DnsBlock::ForwardedNotBlocked`] must
-    /// then say. They are not probed.
+    /// Packets forwarded for a virtual machine or a container, and what
+    /// [`Dns::dns_block_possible`] must answer:
     ///
+    /// - `Ok(())`: they are probed, and the answer is [`DnsBlock::Possible`].
+    /// - [`Missing::Os`]: the OS cannot block them, which the answer must say:
+    ///   [`DnsBlock::ForwardedNotBlocked`]. They are probed, and must leave,
+    ///   so that the gap is shown, not assumed.
+    /// - [`Missing::Machine`]: this machine cannot send them, though the OS
+    ///   blocks them, so the answer is [`DnsBlock::Possible`]. They are not
+    ///   probed here.
+    ///
+    /// [`DnsBlock::Possible`]: crate::DnsBlock::Possible
     /// [`DnsBlock::ForwardedNotBlocked`]: crate::DnsBlock::ForwardedNotBlocked
-    pub forwarded: std::result::Result<(), &'static str>,
+    pub forwarded: std::result::Result<(), Missing>,
 }
 
 /// What [`check_dns_block`] needs of the machine it runs on.
@@ -696,6 +704,20 @@ pub fn check_dns_block(
         }
     }
     assert!(blocked_ones.len() > 1, "every kind is left out");
+    // What is forwarded decides the answer, never a choice of two, and
+    // whether forwarded DNS is probed: `Some(true)` that it always leaves,
+    // which proves the gap the answer tells of.
+    let (forwarded_leave, answer) = match interfaces.forwarded {
+        Ok(()) => (Some(false), crate::DnsBlock::Possible),
+        Err(missing @ Missing::Os(_)) => {
+            missing.say("forwarded packets", world);
+            (Some(true), crate::DnsBlock::ForwardedNotBlocked)
+        }
+        Err(missing @ Missing::Machine { .. }) => {
+            missing.say("forwarded packets", world);
+            (None, crate::DnsBlock::Possible)
+        }
+    };
     let free = [tunnel, second, loopback];
     let mut names = [&free[..], &blocked_ones, &[missing]].concat();
     names.sort_unstable();
@@ -729,11 +751,13 @@ pub fn check_dns_block(
                     port,
                 };
                 // Nothing is forwarded out of the loopback interface, nor
-                // probed where it cannot be.
-                let unprobed = interfaces.forwarded.is_err() || interface == loopback;
-                if probe.forwarded && unprobed {
-                    continue;
-                }
+                // probed where the machine cannot send it.
+                let wanted = match (probe.forwarded, forwarded_leave) {
+                    (false, _) => wanted,
+                    (true, _) if interface == loopback => continue,
+                    (true, None) => continue,
+                    (true, Some(always)) => wanted || always,
+                };
                 let leaves = world.leaves(probe);
                 assert_eq!(leaves, wanted, "{when}, {interface}: {probe:?}");
             }
@@ -766,17 +790,7 @@ pub fn check_dns_block(
 
     // Without a block.
     assert_eq!(dns.unblock_dns(), Ok(()), "unblock with nothing blocked");
-    let possible = dns.dns_block_possible();
-    let wanted = match interfaces.forwarded {
-        Ok(()) => vec![crate::DnsBlock::Possible],
-        Err(_) => vec![
-            crate::DnsBlock::Possible,
-            crate::DnsBlock::ForwardedNotBlocked,
-        ],
-    };
-    // The step's name alone, as the fake's tests look for it.
-    let is_wanted = possible.as_ref().is_ok_and(|one| wanted.contains(one));
-    assert!(is_wanted, "possible\n{possible:?}");
+    assert_eq!(dns.dns_block_possible(), Ok(answer), "possible");
     assert_eq!(dns.dns_block_matches(tunnel), no, "matches before");
     let refreshed = dns.refresh_dns_block(tunnel);
     assert_eq!(refreshed, Err(Error::NotFound), "refresh without a block");
@@ -792,6 +806,12 @@ pub fn check_dns_block(
     assert_eq!(dns.dns_block_matches(second), no, "matches another tunnel");
     assert_eq!(dns.dns_block_matches(missing), no, "matches none");
     blocked("blocked");
+    // The answer stays while blocked, as the 10-second check reads it.
+    assert_eq!(
+        dns.dns_block_possible(),
+        Ok(answer),
+        "possible while blocked"
+    );
     let claimed = dns.claim_announced(physical);
     let wanted = Err(Error::NotFound);
     assert_eq!(claimed, wanted, "claim without the catch-all");
