@@ -7,5 +7,6 @@ down interface
 crash
 live route change
 marked ipv6
+watchdog namespace
 dns servers
 route inside a local network

@@ -93,16 +93,51 @@ impl Drop for Cleanup {
 
 /// Ends the process, saying so, if a test is stuck: a stuck system call
 /// cannot be interrupted any other way.
-fn watchdog() {
+///
+/// Security rule: it cleans up in the network namespace of the test's thread,
+/// whose number is `test`, never in the one it started in. A test that made a
+/// namespace of its own and hung must not remove the routes of a UBC VPN
+/// running outside it. Where that namespace cannot be entered, nothing is
+/// cleaned up.
+fn watchdog(test: libc::pid_t) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        thread::spawn(|| {
+        thread::spawn(move || {
             thread::sleep(DEADLINE);
             say("HUNG: a routing test did not finish");
-            drop(Cleanup);
+            match enter_namespace_of(test) {
+                Ok(()) => drop(Cleanup),
+                Err(error) => say(&format!("HUNG: no clean-up, the test's network: {error}")),
+            }
             std::process::exit(101);
         });
     });
+}
+
+/// The number of the calling thread.
+fn this_thread() -> libc::pid_t {
+    // SAFETY: the call takes nothing and cannot fail.
+    unsafe { libc::gettid() }
+}
+
+/// Moves the calling thread into the network namespace of this process's
+/// thread numbered `thread`.
+fn enter_namespace_of(thread: libc::pid_t) -> std::io::Result<()> {
+    let path = format!("/proc/self/task/{thread}/ns/net");
+    let namespace = std::fs::File::open(path)?;
+    // SAFETY: the descriptor is open, and the call changes only this
+    // thread's namespace.
+    let status = unsafe { libc::setns(namespace.as_raw_fd(), libc::CLONE_NEWNET) };
+    match status {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// The network namespace the calling thread is in, as the kernel names it.
+fn namespace_now() -> String {
+    let link = std::fs::read_link("/proc/thread-self/ns/net").expect("the namespace");
+    link.display().to_string()
 }
 
 /// The path libtest knows the test function `test` in this file by.
@@ -127,7 +162,7 @@ fn as_root(name: &str, test: &str, body: impl FnOnce()) {
 /// Test function names must differ across the files.
 pub(super) fn as_root_in(module: &str, name: &str, test: &str, body: impl FnOnce()) {
     if std::env::var(CHILD).as_deref() == Ok(test) {
-        watchdog();
+        watchdog(this_thread());
         let live = marked();
         assert!(
             live.is_empty(),
@@ -563,6 +598,39 @@ fn remove_all_removes_a_marked_ipv6_route() {
     );
 }
 
+// Security rule: the watchdog cleans up in the network namespace of the
+// test's thread. Here a thread that made a namespace of its own is the test,
+// and another, as the watchdog, moves into it.
+#[test]
+fn the_watchdog_cleans_up_in_the_tests_own_namespace() {
+    let test = "the_watchdog_cleans_up_in_the_tests_own_namespace";
+    as_root("watchdog namespace", test, || {
+        let host = namespace_now();
+        let (told, heard) = std::sync::mpsc::channel();
+        let (done, finish) = std::sync::mpsc::channel::<()>();
+        let made = thread::spawn(move || {
+            // SAFETY: the call takes no pointers and changes only this
+            // thread's namespace.
+            let status = unsafe { libc::unshare(libc::CLONE_NEWNET) };
+            assert_eq!(status, 0, "unshare: {}", std::io::Error::last_os_error());
+            told.send((this_thread(), namespace_now())).expect("tell");
+            // It stays, with its namespace, until the other has looked.
+            let _ = finish.recv();
+        });
+        let (thread, own) = heard.recv().expect("the test's thread");
+        assert_ne!(own, host, "a namespace of its own");
+        let watcher = thread::spawn(move || {
+            enter_namespace_of(thread).expect("enter");
+            namespace_now()
+        });
+        let entered = watcher.join().expect("the watchdog's thread");
+        drop(done);
+        made.join().expect("the test's thread");
+        assert_eq!(entered, own, "the watchdog's namespace");
+        assert_eq!(namespace_now(), host, "this thread stayed");
+    });
+}
+
 // Linux keeps routes to one destination with different metrics side by
 // side. Ours would join somebody else's at another metric, and win or lose
 // by it; the add must refuse instead and change nothing.
@@ -802,7 +870,7 @@ fn crash_child() {
         return;
     };
     // Ends this process too if it is stuck, so it never outlives the test.
-    watchdog();
+    watchdog(this_thread());
     let tun = Tun::open("uvt-crash0");
     let routes = LinuxRoutes;
     let gateway = Ipv4Addr::new(192, 0, 2, 1);
