@@ -225,6 +225,12 @@ try {
       run(11, M, { workflowName: 'Native library (Linux)' }),
       run(12, sha('5'), { workflowName: 'Native library (Linux)' }),
       winRun(),
+      // Newer runs of other pull requests, more than gh lists by default:
+      // only asking for this pull request's own head finds its run.
+      ...Array.from({ length: 25 }, (_, i) => winRun({ databaseId: 100 + i, headSha: sha('6') })),
+      // And newer runs of its head started by hand: only asking for
+      // pull_request runs finds it.
+      ...Array.from({ length: 25 }, (_, i) => winRun({ databaseId: 200 + i, event: 'workflow_dispatch' })),
     ],
     view: {
       11: run(11, M, { workflowName: 'Native library (Linux)' }),
@@ -232,6 +238,8 @@ try {
       21: winRun(),
       22: winRun({ databaseId: 22 }),
       23: winRun({ databaseId: 23, conclusion: 'failure' }),
+      24: winRun({ databaseId: 24 }),
+      25: winRun({ databaseId: 25 }),
     },
     contents: {
       [M]: [...listing('linux', tree('linux')), { name: 'macos', type: 'dir', sha: tree('macos') }],
@@ -247,6 +255,8 @@ try {
       21: artifact('windows', { 'manifest.json': JSON.stringify({ recipe: { commit: head } }), 'bin/libopenconnect-5.dll': 'dll' }),
       22: artifact('windows-other', { 'manifest.json': JSON.stringify({ recipe: { commit: sha('8') } }) }),
       23: artifact('windows-failed', { 'manifest.json': JSON.stringify({ recipe: { commit: head } }) }),
+      24: artifact('windows-no-manifest', { 'bin/libopenconnect-5.dll': 'dll' }),
+      25: artifact('windows-bad-manifest', { 'manifest.json': `{"recipe": {"commit": "${head}"` }),
     },
   };
   data.contents[sha('8')] = listing('windows', tree('windows'));
@@ -259,7 +269,8 @@ try {
   };
   const prEvent = event('pr', { pull_request: { head: { sha: sha('e') }, base: { sha: sha('0') } } });
   const pushEvent = event('push', {});
-  const script = (eventName, eventPath, ...args) => {
+  // The script in a checkout, with more environment, for an event.
+  const scriptIn = (workspace, more, eventName, eventPath, ...args) => {
     writeFileSync(calls, '');
     const result = spawnSync(process.execPath, [join(here, 'find-run.mjs'), ...args], {
       cwd: work,
@@ -272,15 +283,18 @@ try {
         GITHUB_EVENT_NAME: eventName,
         GITHUB_EVENT_PATH: eventPath,
         GITHUB_REPOSITORY: 'example/repo',
-        GITHUB_WORKSPACE: repo,
+        GITHUB_WORKSPACE: workspace,
         FIND_RUN_GH_STUB: join(here, 'fake-gh.mjs'),
+        FIND_RUN_TEST: '1',
         FAKE_GH: join(work, 'gh.json'),
         FAKE_GH_CALLS: calls,
         FIND_RUN_MINUTE_MS: '20',
+        ...more,
       },
     });
     return { ...result, calls: readFileSync(calls, 'utf8') };
   };
+  const script = (...args) => scriptIn(repo, {}, ...args);
   const ok = (r) => r.status === 0;
 
   let r = script('pull_request', prEvent, 'changed', 'windows');
@@ -313,6 +327,30 @@ try {
   check("fetch: unpacks the macOS tarball's top-level folder", ok(r) && existsSync(join(work, 'macos', 'manifest.json')), r);
   r = script('push', pushEvent, 'fetch', 'linux', '11', 'linux');
   check('fetch: refuses a folder that already exists', !ok(r) && r.calls === '', r);
+  r = script('pull_request', prEvent, 'fetch', 'windows', '24', 'win-no-manifest');
+  check('fetch: refuses an artifact with no manifest, and deletes it', !ok(r) && r.calls.includes('run download') && !existsSync(join(work, 'win-no-manifest')), r);
+  r = script('pull_request', prEvent, 'fetch', 'windows', '25', 'win-bad-manifest');
+  check('fetch: refuses a manifest that is not JSON, and deletes it', !ok(r) && r.calls.includes('run download') && !existsSync(join(work, 'win-bad-manifest')), r);
+
+  // A pull request's checkout of one commit, with no parent to compare.
+  const single = join(work, 'single');
+  mkdirSync(join(single, 'native', 'windows'), { recursive: true });
+  writeFileSync(join(single, 'native', 'windows', 'recipe.txt'), 'windows 1\n');
+  const gitSingle = (...args) => execFileSync('git', ['-C', single, ...args], { encoding: 'utf8' });
+  gitSingle('init', '-q');
+  for (const [key, value] of [['user.email', 'test@example.invalid'], ['user.name', 'Test'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false'], ['core.hooksPath', join(work, 'no-hooks')]]) {
+    gitSingle('config', key, value);
+  }
+  gitSingle('add', '-A');
+  gitSingle('commit', '-q', '-m', 'only');
+  r = scriptIn(single, {}, 'pull_request', prEvent, 'changed', 'windows');
+  check('a pull request checkout with no parent commit stops, naming fetch-depth', !ok(r) && r.stderr.includes('fetch-depth: 2'), r.stderr);
+
+  // In a workflow, the stand-in for gh is refused unless the tests set it.
+  r = scriptIn(repo, { GITHUB_ACTIONS: 'true', FIND_RUN_TEST: '' }, 'push', pushEvent, 'find', 'linux');
+  check('in a workflow, FIND_RUN_GH_STUB is refused without FIND_RUN_TEST', !ok(r) && r.calls === '' && r.stderr.includes('for the tests only'), r.stderr);
+  r = scriptIn(repo, { GITHUB_ACTIONS: 'true' }, 'push', pushEvent, 'find', 'linux');
+  check('in a workflow, the tests may use it', ok(r) && r.stdout.trim() === '11', r.stderr);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

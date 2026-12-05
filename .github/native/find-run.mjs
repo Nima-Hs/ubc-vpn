@@ -18,7 +18,8 @@
 // the runs and artifacts, `actions: read`. The checkout is GITHUB_WORKSPACE;
 // on a pull request it needs `fetch-depth: 2`, for the base, which is the
 // first parent of GitHub's merge commit. Its tests (test.mjs) set
-// FIND_RUN_GH_STUB to a script that stands in for gh, and
+// FIND_RUN_GH_STUB to a script that stands in for gh, which a workflow
+// refuses unless FIND_RUN_TEST is 1 too, and
 // FIND_RUN_MINUTE_MS to make its minutes shorter.
 //
 // Which run counts:
@@ -155,6 +156,10 @@ const log = (line) => console.error(line);
 
 function gh(...args) {
   const stub = process.env.FIND_RUN_GH_STUB;
+  // In a workflow, only the tests may stand something in for gh.
+  if (stub && process.env.GITHUB_ACTIONS === 'true' && process.env.FIND_RUN_TEST !== '1') {
+    throw new Error('FIND_RUN_GH_STUB is for the tests only (test.mjs sets FIND_RUN_TEST)');
+  }
   const [file, argv] = stub ? [process.execPath, [stub, ...args]] : ['gh', args];
   return execFileSync(file, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 16 << 20 });
 }
