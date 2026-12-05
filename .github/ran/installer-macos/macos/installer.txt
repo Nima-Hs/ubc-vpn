@@ -20,6 +20,7 @@ run cut short
 policy kept only from root's folders
 removal
 failed first install
+failed first install, removal fails
 install again
 nothing else changed in /usr/local
 nothing runs from the app

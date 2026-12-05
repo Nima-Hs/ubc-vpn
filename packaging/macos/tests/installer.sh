@@ -526,6 +526,29 @@ if pgrep -x ubc-vpn-service; then fail "the service still runs"; fi
 rm -rf "$fresh_broken"
 ran "failed first install"
 
+# --- 12b. When its removal fails too, the folder stays for its job, and it says so ---
+
+# A service that fails at everything: the install, then the removal.
+stuck=$(mktemp -d "$work/stuck-XXXXXX")
+rmdir "$stuck"
+pkgutil --expand-full "$pkg" "$stuck"
+printf '#!/bin/sh\nexit 1\n' > "$stuck/$LABEL.pkg/Scripts/service/ubc-vpn-service"
+chmod 755 "$stuck/$LABEL.pkg/Scripts/service/ubc-vpn-service"
+if sudo /usr/bin/env -i "$stuck/$LABEL.pkg/Scripts/postinstall" "$pkg" /Applications / \
+    2> "$work/stuck.txt"; then
+    fail "a first install whose removal failed passed"
+fi
+cat "$work/stuck.txt"
+grep -qF "error: ubc-vpn postinstall: the failed install could not be removed" "$work/stuck.txt" ||
+    fail "nothing said the removal failed"
+grep -qF "sudo \"$FOLDER/uninstall.sh\"" "$work/stuck.txt" || fail "it did not say what to run"
+[ -f "$SERVICE" ] || fail "the folder went, and a job left behind would start nothing"
+[ ! -e "$FOLDER.next" ] && [ ! -e "$FOLDER.old" ] && [ ! -e "$FOLDER.policy" ] ||
+    fail "the failed install left something else behind"
+sudo rm -rf "$FOLDER"
+rm -rf "$stuck"
+ran "failed first install, removal fails"
+
 # --- 13. It installs over what that left, as a first install -----------------------
 
 # The data folder is still there. It holds the policy and nothing that names an

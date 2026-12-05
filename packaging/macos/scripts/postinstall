@@ -122,7 +122,14 @@ if ! /usr/bin/env -i "$FOLDER/ubc-vpn-service" install --policy "$here/policy.js
         fi
     else
         # Nothing to go back to: no job may be left starting a missing program.
-        /usr/bin/env -i "$FOLDER/ubc-vpn-service" uninstall --keep-data || true
+        # So the folder goes only once the job has, and if the job could not
+        # be removed the folder stays for it, and the script says what to run.
+        if ! /usr/bin/env -i "$FOLDER/ubc-vpn-service" uninstall --keep-data; then
+            rm -f "$KEPT"
+            echo "error: ubc-vpn postinstall: the failed install could not be removed." \
+                "Remove it with: sudo \"$FOLDER/uninstall.sh\"" >&2
+            exit 1
+        fi
         rm -rf "$FOLDER"
     fi
     rm -f "$KEPT"
