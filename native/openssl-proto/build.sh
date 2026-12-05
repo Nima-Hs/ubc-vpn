@@ -127,5 +127,7 @@ grep -q '^#define OPENCONNECT_OPENSSL' config.h || {
     echo "error: openconnect was not configured for OpenSSL" >&2
     exit 1
 }
-make -j"$jobs"
-make install
+# The library only, as the Windows build makes it: the command-line program
+# would download a script on Windows.
+make -j"$jobs" libopenconnect.la
+make install-libLTLIBRARIES install-includeHEADERS install-pkgconfigDATA
