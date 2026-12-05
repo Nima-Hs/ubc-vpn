@@ -366,13 +366,21 @@ pub(super) fn global_dns() -> String {
 }
 
 /// Makes resolved read `/etc/resolv.conf`, which it does only when it next
-/// picks a server: a lookup of a made-up name, whatever its answer.
+/// picks a server: as a lookup of a made-up name starts. The answer is not
+/// waited for, since a server the file names may never give one.
 pub(super) fn make_resolved_read() {
-    let _ = Command::new("resolvectl")
+    let lookup = Command::new("resolvectl")
         .args(["query", "--cache=no", "--legend=no", "read.example.test"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .spawn();
+    let Ok(mut lookup) = lookup else { return };
+    let started = Instant::now();
+    while lookup.try_wait().ok().flatten().is_none() && started.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = lookup.kill();
+    let _ = lookup.wait();
 }
 
 /// Makes programs ask resolved through its stub, as they do on GitHub's
