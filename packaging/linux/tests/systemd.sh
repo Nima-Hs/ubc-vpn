@@ -349,8 +349,10 @@ LEFT=2001:db8:5::/48
 left_one() {
     ip -6 route show table all proto "$PROTOCOL" | grep -qF "$LEFT"
 }
+# Between a kill and its restart the unit is "activating"; once systemd has
+# given up it is "failed". Its result stays the kill's ("signal").
 given_up() {
-    [ "$(systemctl show -p Result --value ubc-vpn.service)" = start-limit-hit ]
+    [ "$(active)" = failed ]
 }
 restarted_or_given_up() {
     local pid
