@@ -303,6 +303,7 @@ case "\$1 \$2" in
       printf '%s\n' "\$FAKE_RUN"
     fi ;;
   "run download")
+    echo download >> "$art/downloads"
     while [ "\$#" -gt 0 ]; do if [ "\$1" = --dir ]; then dir=\$2; fi; shift; done
     cp -R "$art/ok" "\$dir"
     if [ -n "\${FAKE_BAD:-}" ]; then printf 'tampered\n' > "\$dir/app.pkg"; fi ;;
@@ -356,6 +357,32 @@ waits 1 "a cancelled run is refused at once" 2 \
 waits 1 "a run never listed is given up on after 31 looks" 31 "null null null null null"
 waits 1 "a run running for ever is given up on after 361 looks" 361 "7 in_progress  pull_request $sha"
 artifacts 1 "an artifact that does not match its SHA256SUMS is refused" "7 completed success pull_request $sha" bad
+
+# --wait waits for and checks the same runs, but downloads nothing.
+waitonly() { # <want status> <name> <run line>
+  local status=0
+  rm -f "$art/downloads"
+  FAKE_RUN=$3 HAND_MUTANTS_TEST=1 HAND_MUTANTS_GH="$art/gh" HAND_MUTANTS_POLL=0 \
+    bash "$here/hand-artifacts.sh" --wait "$art/file.json" "$sha" pull_request > "$work/out" 2>&1 || status=$?
+  if [ "$status" = "$1" ] && [ ! -e "$art/downloads" ]; then
+    pass "artifacts --wait: $2"
+  else
+    fail "artifacts --wait: $2: status $status, wanted $1, downloads: $(cat "$art/downloads" 2>/dev/null | wc -l)"
+    cat "$work/out"
+  fi
+}
+waitonly 0 "a successful run passes, with nothing downloaded" "7 completed success pull_request $sha"
+waitonly 1 "a failed run is refused" "7 completed failure pull_request $sha"
+waitonly 1 "a cancelled run is refused" "7 completed cancelled pull_request $sha"
+waitonly 1 "a run for another event is refused" "7 completed success workflow_dispatch $sha"
+waitonly 1 "a run at another commit is refused" "7 completed success pull_request fedcba9876543210fedcba9876543210fedcba98"
+rm -f "$art/downloads"
+artifacts 0 "without --wait the artifact is downloaded" "7 completed success pull_request $sha"
+if [ -e "$art/downloads" ]; then pass "artifacts: the stand-in saw the download"; else fail "artifacts: the stand-in never saw a download"; fi
+status=0
+FAKE_RUN="7 completed success pull_request $sha" HAND_MUTANTS_TEST=1 HAND_MUTANTS_GH="$art/gh" HAND_MUTANTS_POLL=0 \
+  bash "$here/hand-artifacts.sh" --wait "$art/file.json" "$sha" pull_request "$art/got" > "$work/out" 2>&1 || status=$?
+if [ "$status" = 2 ]; then pass "artifacts --wait: a folder after it is a usage error"; else fail "artifacts --wait with a folder: status $status, wanted 2"; fi
 status=0
 HAND_MUTANTS_GH="$art/gh" bash "$here/hand-artifacts.sh" "$art/file.json" "$sha" pull_request "$art/got" > "$work/out" 2>&1 || status=$?
 if [ "$status" = 2 ]; then pass "artifacts: the stand-in for gh is refused outside the tests"; else fail "artifacts: HAND_MUTANTS_GH without HAND_MUTANTS_TEST should be refused"; fi
@@ -401,10 +428,12 @@ fi
 # The verdicts tested above are the ones the workflow uses.
 if [ "$(sed -n '/^  result:$/,$p' "$workflow" | grep -c 'run: bash .github/mutants/hand-result.sh "$PLAN" "$MUTANTS" "$COUNT"$')" = 1 ] &&
   [ "$(grep -c 'bash .github/mutants/hand-artifacts.sh "$FILE" "$SHA" "$EVENT" "$RUNNER_TEMP/artifacts"$' "$workflow")" = 1 ] &&
+  [ "$(grep -c 'bash .github/mutants/hand-artifacts.sh --wait "$file" "$SHA" "$EVENT" < /dev/null$' "$workflow")" = 1 ] &&
+  [ "$(sed -n '/^  mutants:$/,/^  [a-z]*:$/p' "$workflow" | grep -c '^    needs: \[plan, artifacts\]$')" = 1 ] &&
   ! grep -qE 'gh run (list|download)|HAND_MUTANTS_(GH|TEST)' "$workflow"; then
   pass "the workflow's verdict and artifacts come from the tested scripts"
 else
-  fail "hand-mutants.yml must judge with hand-result.sh and fetch artifacts only with hand-artifacts.sh"
+  fail "hand-mutants.yml must judge with hand-result.sh and fetch artifacts only with hand-artifacts.sh, after its --wait on Linux"
 fi
 
 if [ "$failures" -ne 0 ]; then

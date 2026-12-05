@@ -3,6 +3,12 @@
 # of each named workflow at this commit, for this event, and checks them.
 #
 # Usage: hand-artifacts.sh <file of mutants> <commit> <event> <dir>
+#        hand-artifacts.sh --wait <file of mutants> <commit> <event>
+#
+# With --wait it only waits for each run and checks it, as below, and
+# downloads nothing. hand-mutants.yml runs it so on a Linux machine first, so
+# a shard does not hold a macOS runner while the run it needs is queued or
+# running; the shard then runs it in full, and finds the run finished.
 #
 # For each "<workflow> <name>" (hand.pl artifacts), it waits for that
 # workflow's newest run at <commit> started by <event>, then requires:
@@ -21,11 +27,18 @@
 # HAND_MUTANTS_POLL the seconds between looks (20).
 set -euo pipefail
 
-if [ "$#" -ne 4 ]; then
+wait_only=0
+if [ "${1:-}" = --wait ] && [ "$#" -eq 4 ]; then
+  wait_only=1
+  file=$2 sha=$3 event=$4 dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+elif [ "$#" -eq 4 ] && [ "$1" != --wait ]; then
+  file=$1 sha=$2 event=$3 dir=$4
+else
   echo "Usage: hand-artifacts.sh <file of mutants> <commit> <event> <dir>" >&2
+  echo "       hand-artifacts.sh --wait <file of mutants> <commit> <event>" >&2
   exit 2
 fi
-file=$1 sha=$2 event=$3 dir=$4
 here=$(cd "$(dirname "$0")" && pwd)
 gh=gh
 if [ -n "${HAND_MUTANTS_GH:-}" ]; then
@@ -84,6 +97,10 @@ while read -r workflow name; do
   if [ "${got_event:-}" != "$event" ] || [ "${got_sha:-}" != "$sha" ]; then
     echo "$workflow's run $id is for $got_event at $got_sha, not $event at $sha." >&2
     exit 1
+  fi
+  if [ "$wait_only" = 1 ]; then
+    echo "Run $id of $workflow has finished and succeeded: $name"
+    continue
   fi
   echo "Run $id of $workflow: $name"
   "$gh" run download "$id" --repo "${GITHUB_REPOSITORY:-}" --name "$name" --dir "$dir/$name" < /dev/null

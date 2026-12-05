@@ -79,14 +79,46 @@ jobs:
           echo "$count shards:"
           echo "$matrix"
 
-  mutants:
-    name: ${{ matrix.file }} (${{ matrix.os }}, shard ${{ matrix.shard }} of ${{ matrix.shards }})
+  # Waits here, on one Linux machine, for the run of each workflow whose
+  # artifacts a planned file of mutants needs, and checks that it succeeded
+  # (hand-artifacts.sh --wait). A shard on macOS would otherwise hold its
+  # runner for as long as that run is queued or running: 30 minutes on #477.
+  # The shards start once every such run has finished.
+  artifacts:
+    name: Wait for the runs that make the artifacts
     needs: plan
     if: needs.plan.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    # Up to two hours waiting for a run while it is queued or running.
+    timeout-minutes: 150
+    # `actions: read` is for finding another workflow's runs.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Wait for each run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT: ${{ github.event_name }}
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: |
+          perl -MJSON::PP -e 'my %seen; print "$_\n" for grep { !$seen{$_}++ } map { $_->{file} } @{ decode_json($ENV{MATRIX})->{include} }' > "$RUNNER_TEMP/files"
+          while read -r file; do
+            bash .github/mutants/hand-artifacts.sh --wait "$file" "$SHA" "$EVENT" < /dev/null
+          done < "$RUNNER_TEMP/files"
+
+  mutants:
+    name: ${{ matrix.file }} (${{ matrix.os }}, shard ${{ matrix.shard }} of ${{ matrix.shards }})
+    needs: [plan, artifacts]
+    if: needs.plan.outputs.count != '0'
     runs-on: ${{ matrix.runner }}
-    # Up to two hours waiting for another workflow's run, while it is queued
-    # or running (hand-artifacts.sh), then the shard's own tests.
-    timeout-minutes: 240
+    # The runs it takes artifacts from have finished (the job above), so
+    # its own look at them takes no time.
+    timeout-minutes: 120
     # `actions: read` is for downloading another workflow's artifacts.
     permissions:
       contents: read
