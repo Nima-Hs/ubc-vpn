@@ -339,16 +339,33 @@ sudo systemctl start ubc-vpn.service
 within 60 "the service did not start again" sudo test -S "$SOCKET"
 ran "stop tears down"
 
-# --- 7b. A crash at every start leaves nothing applied ----------------------
+# --- 7a. The clean-up refuses while the service runs ------------------------
 
-# Killed until systemd stops restarting it. Before each kill a route of the
-# product's is left, as a crash in full mode leaves its IPv6 block: each
-# start removes the one before, so only the clean-up once the service has
-# stopped for good can remove the last.
+# A route of the product's, as a run in full mode applies its IPv6 block.
 LEFT=2001:db8:5::/48
 left_one() {
     ip -6 route show table all proto "$PROTOCOL" | grep -qF "$LEFT"
 }
+# Run by hand as root, with every right, while the service runs: it must
+# refuse, and take nothing from under the service.
+sudo ip -6 route replace unreachable "$LEFT" proto "$PROTOCOL" metric 1
+left_one || fail "the route was not added"
+refused=0
+said=$(sudo "$SERVICE" clean-up 2>&1) || refused=1
+echo "$said"
+[ "$refused" = 1 ] || fail "the clean-up ran while the service runs"
+echo "$said" | grep -qF "the service is running" || fail "the clean-up did not say why"
+left_one || fail "the clean-up removed a route from under the service"
+[ "$(active)" = active ] || fail "the unit is $(active)"
+sudo ip -6 route del unreachable "$LEFT" proto "$PROTOCOL" metric 1
+ran "clean-up refused while running"
+
+# --- 7b. A crash at every start leaves nothing applied ----------------------
+
+# Killed until systemd stops restarting it. Before each kill the route is
+# left, as a crash in full mode leaves its IPv6 block: each start removes
+# the one before, so only the clean-up once the service has stopped for good
+# can remove the last.
 # Between a kill and its restart the unit is "activating"; once systemd has
 # given up it is "failed". Its result stays the kill's ("signal").
 given_up() {
