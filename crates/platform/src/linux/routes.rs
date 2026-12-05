@@ -1,6 +1,5 @@
 //! The routing table and the tunnel's address on Linux, through route
-//! netlink. Full mode's routes are not written yet: those operations report
-//! [`Error::Unsupported`] and their check answers [`Verified::Unknown`].
+//! netlink. Full mode's routes are in `full_tunnel`.
 //!
 //! Interfaces are named by their name, which is looked up again on every
 //! call. A route is identified by its destination, its interface and its
@@ -23,6 +22,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ubc_vpn_core::routes::Ipv4Net;
 
+use super::full_tunnel;
 use super::netlink::{
     self, AF_INET, AF_INET6, AF_UNSPEC, Address, IFA_F_DADFAILED, IFA_F_DEPRECATED,
     IFA_F_TENTATIVE, Link, RT_SCOPE_LINK, RT_SCOPE_UNIVERSE, RT_TABLE_MAIN, RTN_UNICAST,
@@ -30,7 +30,6 @@ use super::netlink::{
 };
 use crate::network::{Zoned, known_servers};
 use crate::on_link::{AddressRow, DadState, usable_networks};
-use crate::unsupported::Native;
 use crate::{
     Error, Ipv6Block, LINUX_ROUTE_PROTOCOL, PhysicalNetwork, Result, Routes, TUNNEL_MTU, Verified,
     resolv_conf,
@@ -60,7 +59,7 @@ pub(super) fn os(error: io::Error) -> Error {
 }
 
 /// Whether removing something failed only because it is gone already.
-fn gone(error: &io::Error) -> bool {
+pub(super) fn gone(error: &io::Error) -> bool {
     let codes = [libc::ESRCH, libc::ENOENT, libc::ENODEV, libc::EADDRNOTAVAIL];
     error
         .raw_os_error()
@@ -72,12 +71,12 @@ fn no_ipv6(error: &io::Error) -> bool {
     error.raw_os_error() == Some(libc::EAFNOSUPPORT)
 }
 
-fn links() -> Result<Vec<Link>> {
+pub(super) fn links() -> Result<Vec<Link>> {
     netlink::links().map_err(os)
 }
 
 /// The interface named `name`.
-fn link(name: &str) -> Result<Link> {
+pub(super) fn link(name: &str) -> Result<Link> {
     let links = links()?;
     links
         .into_iter()
@@ -87,7 +86,7 @@ fn link(name: &str) -> Result<Link> {
 
 /// The interface named `name`, checked to be a tunnel device and not a
 /// physical one.
-fn tunnel(name: &str) -> Result<Link> {
+pub(super) fn tunnel(name: &str) -> Result<Link> {
     let link = link(name)?;
     if link.kind.as_deref() != Some(TUN) {
         let kind = link.kind.as_deref().unwrap_or("none given");
@@ -143,6 +142,35 @@ pub(super) fn address_row(row: &Address, links: &[Link]) -> Option<AddressRow> {
     })
 }
 
+/// Where a route goes to, IPv4 or IPv6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Dest {
+    pub(super) addr: IpAddr,
+    pub(super) len: u8,
+}
+
+impl Dest {
+    pub(super) fn family(self) -> u8 {
+        match self.addr {
+            IpAddr::V4(_) => AF_INET,
+            IpAddr::V6(_) => AF_INET6,
+        }
+    }
+
+    /// Whether `route` goes to exactly this, in the main table. The family
+    /// is the address's, so it needs no comparing.
+    pub(super) fn is_of(self, route: &Route) -> bool {
+        route.table == RT_TABLE_MAIN && route.dst == self.addr && route.dst_len == self.len
+    }
+}
+
+impl From<Ipv4Net> for Dest {
+    fn from(net: Ipv4Net) -> Self {
+        let (addr, len) = (IpAddr::V4(net.addr()), net.prefix_len());
+        Self { addr, len }
+    }
+}
+
 /// What is there already for one route.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Present {
@@ -154,19 +182,18 @@ pub(super) enum Present {
 /// What `table` holds for a route to `dest` through the interface numbered
 /// `oif`, by `gateway` or straight onto the link. Only the main table
 /// counts, and every metric: a route to `dest` with another interface or
-/// next hop, at whatever metric, is somebody else's way there.
+/// next hop, at whatever metric, is somebody else's way there. Full mode's
+/// own routes that block IPv6 are nobody's way anywhere.
 pub(super) fn present(
     table: &[Route],
-    dest: Ipv4Net,
+    dest: impl Into<Dest>,
     oif: u32,
     gateway: Option<Ipv4Addr>,
 ) -> Present {
-    let same_dest = table.iter().filter(|route| {
-        route.family == AF_INET
-            && route.table == RT_TABLE_MAIN
-            && route.dst == IpAddr::V4(dest.addr())
-            && route.dst_len == dest.prefix_len()
-    });
+    let dest = dest.into();
+    let same_dest = table
+        .iter()
+        .filter(|route| dest.is_of(route) && !full_tunnel::blocks(route));
     let mut found = Present::None;
     for route in same_dest {
         let identical = !route.multipath
@@ -188,17 +215,18 @@ pub(super) fn is_ours(route: &Route) -> bool {
 
 /// The route this product adds to `dest` through the interface numbered
 /// `oif`, by `gateway` or straight onto the link.
-fn our_route(dest: Ipv4Net, oif: u32, gateway: Option<Ipv4Addr>) -> Route {
+pub(super) fn our_route(dest: Dest, oif: u32, gateway: Option<Ipv4Addr>) -> Route {
     Route {
-        family: AF_INET,
-        dst: IpAddr::V4(dest.addr()),
-        dst_len: dest.prefix_len(),
+        family: dest.family(),
+        dst: dest.addr,
+        dst_len: dest.len,
         tos: 0,
         table: RT_TABLE_MAIN,
         protocol: LINUX_ROUTE_PROTOCOL,
-        scope: match gateway {
-            Some(_) => RT_SCOPE_UNIVERSE,
-            None => RT_SCOPE_LINK,
+        // IPv6 routes have no scope.
+        scope: match (dest.addr, gateway) {
+            (IpAddr::V4(_), None) => RT_SCOPE_LINK,
+            _ => RT_SCOPE_UNIVERSE,
         },
         kind: RTN_UNICAST,
         flags: 0,
@@ -213,8 +241,9 @@ fn our_route(dest: Ipv4Net, oif: u32, gateway: Option<Ipv4Addr>) -> Route {
 /// Adds one route the exclusive way the contract asks for: read the table
 /// first, since the kernel would add a route beside one with another
 /// metric.
-fn add(dest: Ipv4Net, oif: u32, gateway: Option<Ipv4Addr>) -> Result<()> {
-    let read = || netlink::routes(AF_INET).map_err(os);
+pub(super) fn add(dest: impl Into<Dest>, oif: u32, gateway: Option<Ipv4Addr>) -> Result<()> {
+    let dest = dest.into();
+    let read = || netlink::routes(dest.family()).map_err(os);
     match present(&read()?, dest, oif, gateway) {
         Present::Identical => return Ok(()),
         Present::Elsewhere => return Err(Error::AlreadyExists),
@@ -235,7 +264,7 @@ fn add(dest: Ipv4Net, oif: u32, gateway: Option<Ipv4Addr>) -> Result<()> {
 
 /// Removes the routes of this product's that `which` picks out, IPv4 or
 /// IPv6, in any table.
-fn remove(which: impl Fn(&Route) -> bool) -> Result<()> {
+pub(super) fn remove(which: impl Fn(&Route) -> bool) -> Result<()> {
     let table = netlink::routes(AF_UNSPEC).map_err(os)?;
     let mut failed = None;
     for route in table.iter().filter(|route| is_ours(route) && which(route)) {
@@ -251,10 +280,7 @@ fn remove(which: impl Fn(&Route) -> bool) -> Result<()> {
 /// Whether `route` is the IPv4 route in the main table to `dest`, through
 /// the interface numbered `oif`, by `gateway` or straight onto the link.
 fn is_route(route: &Route, dest: Ipv4Net, oif: u32, gateway: Option<Ipv4Addr>) -> bool {
-    route.family == AF_INET
-        && route.table == RT_TABLE_MAIN
-        && route.dst == IpAddr::V4(dest.addr())
-        && route.dst_len == dest.prefix_len()
+    Dest::from(dest).is_of(route)
         && route.oif == Some(oif)
         && route.gateway == gateway.map(IpAddr::V4)
 }
@@ -474,22 +500,22 @@ impl Routes for LinuxRoutes {
     }
 
     fn full_tunnel_ipv6(&self, tunnel: &str) -> Result<Ipv6Block> {
-        Native.full_tunnel_ipv6(tunnel)
+        full_tunnel::ipv6(&self::tunnel(tunnel)?)
     }
 
     fn add_full_tunnel(&self, tunnel: &str) -> Result<Ipv6Block> {
-        Native.add_full_tunnel(tunnel)
+        full_tunnel::add_halves(&self::tunnel(tunnel)?)
     }
 
     fn remove_full_tunnel(&self, tunnel: &str) -> Result<()> {
-        Native.remove_full_tunnel(tunnel)
+        full_tunnel::remove_halves(tunnel)
     }
 
     fn foreign_full_tunnel(&self, tunnel: &str) -> Result<bool> {
-        Native.foreign_full_tunnel(tunnel)
+        full_tunnel::foreign(tunnel)
     }
 
     fn uses_interface_v6(&self, dest: Ipv6Addr, interface: &str) -> Verified {
-        Native.uses_interface_v6(dest, interface)
+        full_tunnel::uses_interface_v6(dest, interface)
     }
 }

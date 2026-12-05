@@ -31,6 +31,8 @@ const RTM_GETADDR: u16 = 22;
 const RTM_NEWROUTE: u16 = 24;
 const RTM_DELROUTE: u16 = 25;
 const RTM_GETROUTE: u16 = 26;
+const RTM_NEWRULE: u16 = 32;
+const RTM_GETRULE: u16 = 34;
 
 const NLMSG_NOOP: u16 = 1;
 const NLMSG_ERROR: u16 = 2;
@@ -60,7 +62,17 @@ const IFLA_AF_SPEC: u16 = 26;
 const IFLA_EXT_MASK: u16 = 29;
 /// Leave the statistics out of a list of links.
 const RTEXT_FILTER_SKIP_STATS: u32 = 1 << 3;
+const IFLA_INET6_CONF: u16 = 2;
 const IFLA_INET6_ADDR_GEN_MODE: u16 = 8;
+/// Where `disable_ipv6` is among an interface's IPv6 settings
+/// (`DEVCONF_DISABLE_IPV6`), each four bytes.
+const DEVCONF_DISABLE_IPV6: usize = 26;
+
+const FRA_TABLE: u16 = 15;
+/// A rule's place among the rules.
+const FRA_PRIORITY: u16 = 6;
+/// A rule that looks its packets up in a table.
+const FR_ACT_TO_TBL: u8 = 1;
 
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
@@ -100,12 +112,18 @@ pub(crate) const GROUP_IPV6_ROUTE: u32 = 0x400;
 
 /// The main routing table, where routes go unless a rule says otherwise.
 pub(crate) const RT_TABLE_MAIN: u32 = 254;
+/// The table the kernel looks in after the main one, usually empty.
+pub(crate) const RT_TABLE_DEFAULT: u32 = 253;
+/// The kernel's own table, of the machine's own addresses.
+pub(crate) const RT_TABLE_LOCAL: u32 = 255;
 /// A route straight onto the link.
 pub(crate) const RT_SCOPE_LINK: u8 = 253;
 /// A route through a router.
 pub(crate) const RT_SCOPE_UNIVERSE: u8 = 0;
 /// An ordinary route to somewhere.
 pub(crate) const RTN_UNICAST: u8 = 1;
+/// A route that refuses what it takes, at once, with "no route to host".
+pub(crate) const RTN_UNREACHABLE: u8 = 7;
 
 /// `addr_gen_mode` 1, `IN6_ADDR_GEN_MODE_NONE`: the kernel gives the
 /// interface no IPv6 address of its own, link-local included.
@@ -374,6 +392,24 @@ pub(crate) struct Link {
     pub(crate) kind: Option<String>,
     /// The largest packet it sends, when it says.
     pub(crate) mtu: Option<u32>,
+    /// Whether IPv6 is on for it, so that it takes IPv6 routes.
+    pub(crate) ipv6: bool,
+}
+
+/// Whether IPv6 is on, from an interface's settings by family
+/// (`IFLA_AF_SPEC`): it has IPv6 settings, and they do not turn it off.
+fn ipv6_on(families: &[u8]) -> io::Result<bool> {
+    for (family, data) in attributes(families)? {
+        if family != u16::from(AF_INET6) {
+            continue;
+        }
+        for (kind, settings) in attributes(data)? {
+            if kind == IFLA_INET6_CONF {
+                return Ok(u32_at(settings, DEVCONF_DISABLE_IPV6 * 4)? == 0);
+            }
+        }
+    }
+    Ok(false)
 }
 
 impl Link {
@@ -382,10 +418,12 @@ impl Link {
         let mut name = None;
         let mut kind = None;
         let mut mtu = None;
+        let mut ipv6 = false;
         for (attr, data) in attributes(&body[16..])? {
             match attr {
                 IFLA_IFNAME => name = Some(text(data)?),
                 IFLA_MTU => mtu = Some(u32_of(data)?),
+                IFLA_AF_SPEC => ipv6 = ipv6_on(data)?,
                 IFLA_LINKINFO => {
                     for (inner, data) in attributes(data)? {
                         if inner == IFLA_INFO_KIND {
@@ -402,6 +440,7 @@ impl Link {
             flags: u32_at(fixed, 8)?,
             kind,
             mtu,
+            ipv6,
         })
     }
 
@@ -600,12 +639,61 @@ pub(crate) fn routes(family: u8) -> io::Result<Vec<Route>> {
         .collect()
 }
 
+/// A routing rule that looks packets up in a table, whichever packets it
+/// is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Rule {
+    pub(crate) family: u8,
+    pub(crate) table: u32,
+    /// Its place among the rules: the lowest is asked first.
+    pub(crate) priority: u32,
+}
+
+impl Rule {
+    /// The rule, or `None` for one that does something else.
+    pub(crate) fn parse(body: &[u8]) -> io::Result<Option<Self>> {
+        let fixed = body.get(..12).ok_or_else(|| invalid("a rule cut short"))?;
+        let (mut table, mut priority) = (u32::from(fixed[4]), 0);
+        for (kind, data) in attributes(&body[12..])? {
+            match kind {
+                FRA_TABLE => table = u32_of(data)?,
+                FRA_PRIORITY => priority = u32_of(data)?,
+                _ => {}
+            }
+        }
+        let family = fixed[0];
+        let rule = Self {
+            family,
+            table,
+            priority,
+        };
+        Ok((fixed[7] == FR_ACT_TO_TBL).then_some(rule))
+    }
+}
+
+/// Every IPv4 and IPv6 routing rule that looks packets up in a table.
+pub(crate) fn rules() -> io::Result<Vec<Rule>> {
+    let fixed = [0; 12];
+    let replies = dump(|| Request::new(RTM_GETRULE, NLM_F_DUMP, &fixed))?;
+    let wanted = |f: u8| f == AF_INET || f == AF_INET6;
+    replies
+        .iter()
+        .filter(|m| m.kind == RTM_NEWRULE && m.body.first().copied().is_some_and(wanted))
+        .filter_map(|m| Rule::parse(&m.body).transpose())
+        .collect()
+}
+
 /// The route the kernel would send a packet to `dest` by, as it would
 /// choose it now.
-pub(crate) fn route_to(dest: Ipv4Addr) -> io::Result<Route> {
-    let mut fixed = vec![AF_INET, 32, 0, 0, 0, 0, 0, 0];
+pub(crate) fn route_to(dest: impl Into<IpAddr>) -> io::Result<Route> {
+    let dest = dest.into();
+    let (family, bits) = match dest {
+        IpAddr::V4(_) => (AF_INET, 32),
+        IpAddr::V6(_) => (AF_INET6, 128),
+    };
+    let mut fixed = vec![family, bits, 0, 0, 0, 0, 0, 0];
     fixed.extend_from_slice(&0u32.to_ne_bytes());
-    let request = Request::new(RTM_GETROUTE, NLM_F_ACK, &fixed).attr(RTA_DST, &dest.octets());
+    let request = Request::new(RTM_GETROUTE, NLM_F_ACK, &fixed).attr(RTA_DST, &ip_bytes(dest));
     let replies = exchange(request)?;
     let mut routes = replies.iter().filter(|m| m.kind == RTM_NEWROUTE);
     match (routes.next(), routes.next()) {
@@ -797,11 +885,55 @@ mod tests {
         assert_eq!(link.kind.as_deref(), Some("tun"));
         assert_eq!(link.mtu, Some(1400));
         assert!(link.running());
+        assert!(!link.ipv6, "no IPv6 settings");
+        let with_settings = |settings: &[u8]| {
+            let conf = attribute(IFLA_INET6_CONF, settings);
+            let inet6 = attribute(u16::from(AF_INET6), &conf);
+            let mut body = body.clone();
+            body.extend_from_slice(&attribute(IFLA_AF_SPEC, &inet6));
+            Link::parse(&body)
+        };
+        // Every other setting set: only `disable_ipv6` decides.
+        let mut settings = [1u8; 4 * 40];
+        let at = 4 * DEVCONF_DISABLE_IPV6;
+        assert!(!with_settings(&settings).unwrap().ipv6, "turned off");
+        settings[at..at + 4].fill(0);
+        assert!(with_settings(&settings).unwrap().ipv6, "on");
+        assert!(with_settings(&settings[..at]).is_err(), "cut short");
         let down = Link {
             flags: IFF_UP,
             ..link
         };
         assert!(!down.running(), "up with no link");
+    }
+
+    #[test]
+    fn a_rule_has_its_family_and_table() {
+        let rule = |action: u8, attrs: &[u8]| {
+            let mut body = vec![AF_INET6, 0, 0, 0, 100, 0, 0, action, 0, 0, 0, 0];
+            body.extend_from_slice(attrs);
+            Rule::parse(&body)
+        };
+        let to = |table, priority| {
+            let family = AF_INET6;
+            Some(Rule {
+                family,
+                table,
+                priority,
+            })
+        };
+        assert_eq!(rule(FR_ACT_TO_TBL, &[]).unwrap(), to(100, 0));
+        let long = attribute(FRA_TABLE, &51_820u32.to_ne_bytes());
+        assert_eq!(rule(FR_ACT_TO_TBL, &long).unwrap(), to(51_820, 0));
+        let placed = [
+            long.clone(),
+            attribute(FRA_PRIORITY, &5_270u32.to_ne_bytes()),
+        ]
+        .concat();
+        assert_eq!(rule(FR_ACT_TO_TBL, &placed).unwrap(), to(51_820, 5_270));
+        assert_eq!(rule(7, &long).unwrap(), None, "unreachable");
+        assert!(rule(FR_ACT_TO_TBL, &long[..6]).is_err(), "cut short");
+        assert!(Rule::parse(&[AF_INET6; 11]).is_err(), "a short fixed part");
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! Linux: the channel is a Unix socket (see `unix`), and the folders follow
 //! the usual system places and the XDG rules. Routes, DNS and network events
 //! each come from a file of their own; routes and events ask the kernel
-//! through route netlink (`netlink`). Full mode is not written yet. The
-//! service is installed as a systemd unit (`install`).
+//! through route netlink (`netlink`). Full mode's routes are in
+//! `full_tunnel`; its DNS is not written yet. The service is installed as a
+//! systemd unit (`install`).
 
 mod dns;
 #[cfg(test)]
@@ -10,6 +11,7 @@ mod dns_tests;
 mod events;
 #[cfg(test)]
 mod events_tests;
+mod full_tunnel;
 #[cfg(test)]
 mod full_tunnel_tests;
 pub mod install;

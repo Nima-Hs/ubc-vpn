@@ -948,6 +948,21 @@ pub fn check_full_tunnel(
     // The gateway route is not a half, and stays.
     assert_eq!(routes.uses_interface(gateway, &wire), yes, "the gateway");
 
+    // The user's own subnets on the tunnel are not halves either, and stay.
+    let subnet: Ipv4Net = "198.51.100.0/24".parse().expect("a network");
+    let in_subnet = Ipv4Addr::new(198, 51, 100, 9);
+    routes
+        .add_tunnel_routes(tunnel, &[subnet])
+        .expect("add a subnet");
+    routes.add_full_tunnel(tunnel).expect("add the halves");
+    let removed = routes.remove_full_tunnel(tunnel);
+    let kept = routes.uses_interface(in_subnet, tunnel);
+    routes
+        .remove_tunnel_routes(tunnel, &[subnet])
+        .expect("remove the subnet");
+    assert_eq!(removed, Ok(()), "remove beside a subnet");
+    assert_eq!(kept, yes, "a subnet went with full mode");
+
     // After a restart, removing everything removes the halves too.
     routes.add_full_tunnel(tunnel).expect("add the halves");
     let cleared = restarted().remove_all();

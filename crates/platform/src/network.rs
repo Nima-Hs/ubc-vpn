@@ -399,7 +399,10 @@ pub trait Routes: Send + Sync {
     /// make every IPv6 connection that no more specific route takes
     /// elsewhere fail at once, rather than leave by the physical network.
     /// More specific routes still win, as for IPv4: the local network's
-    /// link-local and on-link prefixes, and any other interface's.
+    /// link-local and on-link prefixes, and any other interface's. Linux
+    /// would send from another interface's address into the tunnel, so it
+    /// adds an `unreachable` route of the product's in front of each IPv6
+    /// half, which makes the connection fail at once there too.
     ///
     /// It first decides about IPv6 exactly as [`Routes::full_tunnel_ipv6`]
     /// does, and on a refusal fails with [`Error::Unsupported`] having added
@@ -425,7 +428,9 @@ pub trait Routes: Send + Sync {
     /// Whether a route to any of the four halves already goes through an
     /// interface other than `tunnel`, or a next hop: somebody else, such as
     /// another VPN, already sends all traffic somewhere, and full mode would
-    /// fight it. Read-only, for the service to refuse before it changes
+    /// fight it. On Linux a routing rule before the main table's, to a table
+    /// that holds a default route or a half, is the same, for whichever
+    /// packets it is. Read-only, for the service to refuse before it changes
     /// anything. `Ok(false)` when there is none.
     fn foreign_full_tunnel(&self, tunnel: &str) -> Result<bool>;
 
@@ -442,7 +447,9 @@ pub trait Routes: Send + Sync {
     /// It fails closed on a tie: `Yes` only when every winning route goes
     /// through `interface`, `No` only when none does or no route matches,
     /// and `Unknown` when they disagree or the table, or any route in it,
-    /// cannot be read.
+    /// cannot be read. On Linux a destination full mode refuses (see
+    /// [`Routes::add_full_tunnel`]) counts as the tunnel's, when the half
+    /// behind the refusal is on `interface`.
     fn uses_interface_v6(&self, dest: Ipv6Addr, interface: &str) -> Verified;
 }
 
