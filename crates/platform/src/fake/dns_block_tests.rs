@@ -34,6 +34,7 @@ const INTERFACES: BlockInterfaces<'static> = BlockInterfaces {
     lookalike: Ok(LOOKALIKE),
     unknown: Ok(UNKNOWN),
     missing: MISSING,
+    forwarded: Ok(()),
 };
 
 fn fake() -> Fake {

@@ -604,6 +604,12 @@ pub struct BlockInterfaces<'a> {
     pub unknown: std::result::Result<&'a str, Missing>,
     /// The name of no interface.
     pub missing: &'a str,
+    /// `Err` says why forwarded packets cannot be sent or seen here, or why
+    /// the OS cannot block them, which [`DnsBlock::ForwardedNotBlocked`] must
+    /// then say. They are not probed.
+    ///
+    /// [`DnsBlock::ForwardedNotBlocked`]: crate::DnsBlock::ForwardedNotBlocked
+    pub forwarded: std::result::Result<(), &'static str>,
 }
 
 /// What [`check_dns_block`] needs of the machine it runs on.
@@ -722,8 +728,10 @@ pub fn check_dns_block(
                     tcp: bits & 1 != 0,
                     port,
                 };
-                // Nothing is forwarded out of the loopback interface.
-                if probe.forwarded && interface == loopback {
+                // Nothing is forwarded out of the loopback interface, nor
+                // probed where it cannot be.
+                let unprobed = interfaces.forwarded.is_err() || interface == loopback;
+                if probe.forwarded && unprobed {
                     continue;
                 }
                 let leaves = world.leaves(probe);
@@ -759,7 +767,16 @@ pub fn check_dns_block(
     // Without a block.
     assert_eq!(dns.unblock_dns(), Ok(()), "unblock with nothing blocked");
     let possible = dns.dns_block_possible();
-    assert_eq!(possible, Ok(crate::DnsBlock::Possible), "possible");
+    let wanted = match interfaces.forwarded {
+        Ok(()) => vec![crate::DnsBlock::Possible],
+        Err(_) => vec![
+            crate::DnsBlock::Possible,
+            crate::DnsBlock::ForwardedNotBlocked,
+        ],
+    };
+    // The step's name alone, as the fake's tests look for it.
+    let is_wanted = possible.as_ref().is_ok_and(|one| wanted.contains(one));
+    assert!(is_wanted, "possible\n{possible:?}");
     assert_eq!(dns.dns_block_matches(tunnel), no, "matches before");
     let refreshed = dns.refresh_dns_block(tunnel);
     assert_eq!(refreshed, Err(Error::NotFound), "refresh without a block");

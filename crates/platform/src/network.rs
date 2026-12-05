@@ -500,6 +500,15 @@ pub enum DnsBlock {
     Possible,
     /// The OS asks a resolver outside the tunnel on another port.
     OtherPort,
+    /// The firewall that holds what a virtual machine or a container sends
+    /// is off for one of them, so the block cannot take their DNS. The
+    /// service refuses, saying which and how to turn it back on: `wsl` says
+    /// whether WSL's is (its `firewall` setting in `.wslconfig`).
+    VmFirewallOff { wsl: bool },
+    /// The block holds for this machine, but this OS cannot block what it
+    /// forwards for a virtual machine or a container. The service goes ahead
+    /// and tells the user.
+    ForwardedNotBlocked,
 }
 
 /// Split DNS. There is at most one tunnel, so at most one setting.
@@ -636,7 +645,8 @@ pub trait Dns: Send + Sync {
     ///
     /// The service asks before it changes anything, and again whenever it
     /// calls [`Dns::refresh_dns_block`], and refuses or ends full mode on
-    /// anything but [`DnsBlock::Possible`].
+    /// anything but [`DnsBlock::Possible`] and
+    /// [`DnsBlock::ForwardedNotBlocked`].
     ///
     /// # Errors
     ///
