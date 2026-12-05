@@ -59,9 +59,9 @@
     {
       "expect" : "failed: a pass in an earlier anchor",
       "file" : "crates/platform/src/macos/pf.rs",
-      "find" : "match self.filter(&child, inner, depth + 1)? {",
+      "find" : "false => self.filter(&child, inner, depth + 1)?,",
       "id" : "pf-earlier-anchors-not-read",
-      "replace" : "match Ended::Through {",
+      "replace" : "false => Ended::Through,",
       "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::pf::tests::a_block_that_pf_no_longer_applies_is_not_in_effect --nocapture"
     },
     {
@@ -95,6 +95,46 @@
       "id" : "pf-other-interfaces-let-through",
       "replace" : "if !ours {",
       "test" : "t=$(cargo test --locked -q -p ubc-vpn-platform --features dev-mode --no-run --message-format=json | jq -r 'select(.reason == \"compiler-artifact\" and .profile.test and .executable) | .executable') && sudo env UBC_VPN_REQUIRE_ROOT=1 \"$t\" os::pf::tests::a_block_that_pf_no_longer_applies_is_not_in_effect --nocapture"
+    },
+    {
+      "expect" : "a pass in an anchor in a quick anchor",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "let inner = quick || words.contains(&\"quick\");",
+      "id" : "pf-quick-not-passed-down",
+      "replace" : "let inner = words.contains(&\"quick\");",
+      "test" : "cargo test --locked -q -p ubc-vpn-platform --features dev-mode os::pf::tests::"
+    },
+    {
+      "expect" : "a /* anchor past the limit",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "        if self.too_much(depth) {\n            return Ok(None);\n        }\n        let mut children",
+      "id" : "pf-listing-limit-empty",
+      "replace" : "        if self.too_much(depth) {\n            return Ok(Some(Vec::new()));\n        }\n        let mut children",
+      "test" : "cargo test --locked -q -p ubc-vpn-platform --features dev-mode os::pf::tests::"
+    },
+    {
+      "expect" : "a conditional anchor",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "Ended::Ours if !always => return Ok(Ended::Passed),",
+      "id" : "pf-conditional-anchor-trusted",
+      "replace" : "",
+      "test" : "cargo test --locked -q -p ubc-vpn-platform --features dev-mode os::pf::tests::"
+    },
+    {
+      "expect" : "a 9-deep chain",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "depth > DEEPEST || self.read >= MOST_RULESETS",
+      "id" : "pf-no-depth-limit",
+      "replace" : "self.read >= MOST_RULESETS",
+      "test" : "cargo test --locked -q -p ubc-vpn-platform --features dev-mode os::pf::tests::"
+    },
+    {
+      "expect" : "an anchor that calls itself",
+      "file" : "crates/platform/src/macos/pf.rs",
+      "find" : "        if self.too_much(depth) {\n            return Ok(Ended::Passed);",
+      "id" : "pf-limit-passes-through",
+      "replace" : "        if self.too_much(depth) {\n            return Ok(Ended::Through);",
+      "test" : "cargo test --locked -q -p ubc-vpn-platform --features dev-mode os::pf::tests::"
     }
   ],
   "os" : [
