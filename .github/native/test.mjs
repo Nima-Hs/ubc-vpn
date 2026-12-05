@@ -349,6 +349,8 @@ try {
   // In a workflow, the stand-in for gh is refused unless the tests set it.
   r = scriptIn(repo, { GITHUB_ACTIONS: 'true', FIND_RUN_TEST: '' }, 'push', pushEvent, 'find', 'linux');
   check('in a workflow, FIND_RUN_GH_STUB is refused without FIND_RUN_TEST', !ok(r) && r.calls === '' && r.stderr.includes('for the tests only'), r.stderr);
+  r = scriptIn(repo, { GITHUB_ACTIONS: 'true', FIND_RUN_TEST: '0' }, 'push', pushEvent, 'find', 'linux');
+  check('in a workflow, FIND_RUN_TEST must be 1, not just set', !ok(r) && r.calls === '' && r.stderr.includes('for the tests only'), r.stderr);
   r = scriptIn(repo, { GITHUB_ACTIONS: 'true' }, 'push', pushEvent, 'find', 'linux');
   check('in a workflow, the tests may use it', ok(r) && r.stdout.trim() === '11', r.stderr);
 } finally {
