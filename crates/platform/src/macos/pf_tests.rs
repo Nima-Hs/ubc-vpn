@@ -235,8 +235,10 @@ fn a_block_that_pf_no_longer_applies_is_not_in_effect() {
             let reached = MacDns.dns_block_matches(&tunnel);
 
             // Switched off and on again by someone else, pf is on, but the
-            // reference held is dropped: unblocking still succeeds.
-            pfctl(&["-d"], None).expect("switch pf off");
+            // reference held is dropped: unblocking still succeeds. pf may
+            // be off already if the block above did not turn it on, which
+            // the checks below report, so switching off may fail.
+            let _ = pfctl(&["-d"], None);
             pfctl(&["-e"], None).expect("switch pf on");
             let removed = MacDns.unblock_dns();
             let after = MacDns.dns_block_matches(&tunnel);
