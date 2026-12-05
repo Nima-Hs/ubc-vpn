@@ -298,6 +298,7 @@ case "\$1 \$2" in
   *) exit 3 ;;
 esac
 EOF
+chmod +x "$art/gh"
 printf '{"os": ["linux"], "artifacts": [{"workflow": "build.yml", "name": "pkg"}], "mutants": [%s]}\n' "$(m a1 a b t e)" > "$art/file.json"
 sha=0123456789abcdef0123456789abcdef01234567
 artifacts() { # <want status> <name> <run line> [bad]
