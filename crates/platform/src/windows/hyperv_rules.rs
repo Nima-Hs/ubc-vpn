@@ -20,7 +20,7 @@
 use std::net::IpAddr;
 
 use super::dns_https::Route;
-use crate::{DNS_PORTS, VmFirewall};
+use crate::{DNS_PORTS, DnsBlock, VmFirewall};
 
 /// Where the firewall's classes are.
 pub(super) const NAMESPACE: &str = r"root\StandardCimv2";
@@ -59,10 +59,9 @@ const ALLOW: u32 = 2;
 const BLOCK: u32 = 4;
 const ENABLED: u32 = 1;
 const DISABLED: u32 = 0;
-/// Our rules' priority: the first a rule can have.
+/// Our rules' priority. Lower is evaluated first, so an allow rule at 0 or 1
+/// comes before or with them.
 pub(super) const PRIORITY: u32 = 1;
-/// The priority Windows gives an allow rule that sets none.
-const ALLOW_DEFAULT: u32 = 2;
 /// Windows' own rules that apply to constrained interfaces alone, which
 /// report any other as `ConstrainedInterfaceNotApplicable`: not counted.
 pub(super) const CONSTRAINED: [&str; 2] = [
@@ -309,6 +308,35 @@ pub(super) fn firewall_off(seen: &Seen) -> Option<VmFirewall> {
     })
 }
 
+/// What `dns_block_possible` answers: `seen` is the Hyper-V firewall, if
+/// Windows has one, and `https` the answer for servers asked over HTTPS.
+pub(super) fn possible(seen: Option<&Seen>, https: DnsBlock) -> DnsBlock {
+    if let Some(kind) = seen.and_then(firewall_off) {
+        return DnsBlock::VmFirewallOff(kind);
+    }
+    match (https, seen) {
+        (DnsBlock::Possible, None) => DnsBlock::ForwardedNotBlocked,
+        (answer, _) => answer,
+    }
+}
+
+/// The generation of rules to write, given the names of the rules there,
+/// and whether ours of it must go first: both are there when a run died
+/// between writing one and removing the other.
+pub(super) fn next_generation(names: &[String]) -> (char, bool) {
+    let has = |generation: char| {
+        let infix = format!("}}-{generation}-");
+        names
+            .iter()
+            .any(|name| is_ours(name) && name.contains(&infix))
+    };
+    match (has('a'), has('b')) {
+        (false, _) => ('a', false),
+        (true, false) => ('b', false),
+        (true, true) => ('a', true),
+    }
+}
+
 /// Whether `seen` blocks forwarded DNS as `wanted` does.
 pub(super) fn judge(seen: &Seen, wanted: &[Rule]) -> Verdict {
     if let Some(kind) = firewall_off(seen) {
@@ -345,11 +373,8 @@ pub(super) fn judge(seen: &Seen, wanted: &[Rule]) -> Verdict {
 /// Whether `rule`, of somebody else's, could let DNS to `blocked` out before
 /// ours are evaluated. What this does not read is taken to match.
 fn lets_dns_out(rule: &Rule, blocked: &[Span]) -> bool {
-    let priority = match rule.priority {
-        0 => ALLOW_DEFAULT,
-        set => set,
-    };
-    let is_first = priority <= PRIORITY;
+    // As read: 0 is a priority of its own, before ours.
+    let is_first = rule.priority <= PRIORITY;
     let is_allow = rule.enabled == ENABLED && rule.direction == OUTBOUND && rule.action == ALLOW;
     let protocol = rule.protocol.trim().to_ascii_uppercase();
     let protocol = match protocol.as_str() {

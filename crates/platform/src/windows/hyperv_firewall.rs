@@ -7,7 +7,7 @@ use windows_sys::Win32::System::Registry::KEY_READ;
 use super::dns::{open, strings, value};
 use super::hyperv_rules::{
     FIRST_BUILD, NAMESPACE, PROFILE_CLASS, RULE_CLASS, Rule, SETTING_CLASS, Seen, Setting, is_ours,
-    plan,
+    next_generation, plan,
 };
 use super::management::{Field, Management};
 use crate::{Error, Result};
@@ -62,31 +62,36 @@ pub(super) fn read() -> Result<Option<Seen>> {
     let settings = management.read(NAMESPACE, SETTING_CLASS, Some(ACTIVE), &["Name", "Enabled"])?;
     let profiles = ["Name", "Enabled", "AllowLocalFirewallRules"];
     let profiles = management.read(NAMESPACE, PROFILE_CLASS, Some(ACTIVE), &profiles)?;
-    let setting = |row: &[Field]| Setting {
-        creator: text(&row[0]),
-        enabled: number(&row[1]),
-        local_rules: row.get(2).map(number),
-    };
     let mut seen = Seen {
-        rules: rules.iter().map(|row| rule(row)).collect(),
-        settings: settings.iter().map(|row| setting(row)).collect(),
+        rules: rules.iter().map(|row| rule(row)).collect::<Result<_>>()?,
+        settings: settings
+            .iter()
+            .map(|row| setting(row))
+            .collect::<Result<_>>()?,
     };
-    seen.settings
-        .extend(profiles.iter().map(|row| setting(row)));
+    for row in &profiles {
+        seen.settings.push(setting(row)?);
+    }
     Ok(Some(seen))
 }
 
-/// Replaces our rules with ones of the other generation that block DNS to
-/// `remote`: the new ones are written before the old ones go. Nothing to
+/// Replaces our rules with ones of the generation not there that block DNS
+/// to `remote`: the new ones are written before the old ones go. Nothing to
 /// block deletes them all.
 pub(super) fn replace(remote: &[String]) -> Result<()> {
     let mut management = Management::open()?;
     let names = management.read(NAMESPACE, RULE_CLASS, None, &["InstanceID"])?;
-    let names: Vec<String> = names.iter().map(|row| text(&row[0])).collect();
-    let is_a = names
+    let names: Vec<String> = names
         .iter()
-        .any(|name| is_ours(name) && name.contains("}-a-"));
-    let rules = plan(if is_a { 'b' } else { 'a' }, remote);
+        .map(|row| text(&row[0]))
+        .collect::<Result<_>>()?;
+    let (generation, clear) = next_generation(&names);
+    let rules = plan(generation, remote);
+    if clear {
+        let infix = format!("}}-{generation}-");
+        let stale = |name: &str| is_ours(name) && name.contains(&infix);
+        management.delete(NAMESPACE, RULE_CLASS, "InstanceID", &stale)?;
+    }
     for one in &rules {
         management.create(NAMESPACE, RULE_CLASS, &fields(one))?;
     }
@@ -120,55 +125,78 @@ pub(super) fn wanted(seen: &Seen, remote: &[String]) -> Vec<Rule> {
     plan(if is_b { 'b' } else { 'a' }, remote)
 }
 
-fn text(field: &Field) -> String {
+/// A value of a type this does not read: an error, so that nothing is
+/// taken as a harmless default.
+fn unread(field: &Field) -> Error {
+    Error::Failed(format!(
+        "a Hyper-V firewall value of another type: {field:?}"
+    ))
+}
+
+fn text(field: &Field) -> Result<String> {
     match field {
-        Field::Text(text) => text.clone(),
-        _ => String::new(),
+        Field::Text(text) => Ok(text.clone()),
+        Field::Null => Ok(String::new()),
+        other => Err(unread(other)),
     }
 }
 
-fn texts(field: &Field) -> Vec<String> {
+fn texts(field: &Field) -> Result<Vec<String>> {
     match field {
-        Field::Texts(texts) => texts.clone(),
-        Field::Text(text) => vec![text.clone()],
-        _ => Vec::new(),
+        Field::Texts(texts) => Ok(texts.clone()),
+        Field::Text(text) => Ok(vec![text.clone()]),
+        Field::Null => Ok(Vec::new()),
+        other => Err(unread(other)),
     }
 }
 
-fn number(field: &Field) -> u32 {
+/// A number, or `null` where there is none.
+fn number(field: &Field, null: u32) -> Result<u32> {
     match field {
-        Field::Number(number) => *number,
-        // A setting that is missing is the default: on.
-        _ => 1,
+        Field::Number(number) => Ok(*number),
+        Field::Null => Ok(null),
+        other => Err(unread(other)),
     }
 }
 
-/// A rule read in the order of [`RULE_FIELDS`].
-fn rule(row: &[Field]) -> Rule {
-    Rule {
-        name: text(&row[0]),
-        enabled: number(&row[1]),
-        direction: number(&row[2]),
-        action: number(&row[3]),
-        priority: match &row[4] {
-            Field::Number(number) => *number,
-            _ => 0,
-        },
-        creator: text(&row[5]),
-        protocol: text(&row[6]),
-        local_addresses: texts(&row[7]),
-        local_ports: texts(&row[8]),
-        remote_addresses: texts(&row[9]),
-        remote_ports: texts(&row[10]),
-        profiles: match &row[11] {
-            Field::Number(number) => *number,
-            _ => 0,
-        },
-    }
+/// Not configured, which leaves a setting as Windows has it: on.
+const NOT_CONFIGURED: u32 = 2;
+
+/// A setting of a VM creator or a profile, read in the order name, enabled
+/// and, for a profile, whether local rules apply.
+pub(super) fn setting(row: &[Field]) -> Result<Setting> {
+    Ok(Setting {
+        creator: text(&row[0])?,
+        enabled: number(&row[1], NOT_CONFIGURED)?,
+        local_rules: row
+            .get(2)
+            .map(|one| number(one, NOT_CONFIGURED))
+            .transpose()?,
+    })
+}
+
+/// A rule read in the order of [`RULE_FIELDS`]. Where a value is empty it is
+/// read as the one that lets the most out: somebody else's rule then counts
+/// against ours, and ours no longer reads back as written.
+pub(super) fn rule(row: &[Field]) -> Result<Rule> {
+    Ok(Rule {
+        name: text(&row[0])?,
+        enabled: number(&row[1], 1)?,
+        direction: number(&row[2], 2)?,
+        action: number(&row[3], 2)?,
+        priority: number(&row[4], 0)?,
+        creator: text(&row[5])?,
+        protocol: text(&row[6])?,
+        local_addresses: texts(&row[7])?,
+        local_ports: texts(&row[8])?,
+        remote_addresses: texts(&row[9])?,
+        remote_ports: texts(&row[10])?,
+        profiles: number(&row[11], 0)?,
+    })
 }
 
 /// `rule` as the properties written.
-fn fields(rule: &Rule) -> Vec<(&'static str, Field)> {
+pub(super) fn fields(rule: &Rule) -> Vec<(&'static str, Field)> {
     vec![
         ("InstanceID", Field::Text(rule.name.clone())),
         ("ElementName", Field::Text(rule.name.clone())),

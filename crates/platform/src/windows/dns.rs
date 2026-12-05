@@ -614,19 +614,12 @@ impl Dns for WinDns {
         // Forwarded packets: a VM creator's firewall that is off refuses,
         // and a Windows without one is a gap the user is told of.
         let seen = hyperv_firewall::read()?;
-        if let Some(kind) = seen.as_ref().and_then(hyperv_rules::firewall_off) {
-            return Ok(DnsBlock::VmFirewallOff(kind));
-        }
         let lists = others_servers()?;
         let known = known_servers()?;
         let interfaces = self.block.system().interfaces()?;
         let table = routes::networks()?;
-        Ok(
-            match dns_https::answer(&lists, &known, &interfaces, &table) {
-                DnsBlock::Possible if seen.is_none() => DnsBlock::ForwardedNotBlocked,
-                answer => answer,
-            },
-        )
+        let https = dns_https::answer(&lists, &known, &interfaces, &table);
+        Ok(hyperv_rules::possible(seen.as_ref(), https))
     }
 
     /// Blocks forwarded DNS too, where Windows can, after this machine's.

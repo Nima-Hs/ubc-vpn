@@ -359,7 +359,8 @@ fn the_known_https_servers_are_where_we_look() {
 #[test]
 fn the_hyperv_rules_are_written_read_back_and_removed() {
     use super::hyperv_firewall;
-    use super::hyperv_rules::is_ours;
+    use super::hyperv_rules::{NAMESPACE, RULE_CLASS, is_ours, plan, rule_name};
+    use super::management::Management;
     if !on_runner() {
         return println!("not on a GitHub-hosted runner");
     }
@@ -394,8 +395,51 @@ fn the_hyperv_rules_are_written_read_back_and_removed() {
     assert_eq!(dns.block_dns(TUNNEL), Ok(()));
     assert_eq!(dns.dns_block_matches(TUNNEL), Verified::Yes);
     assert_eq!(ours(), 2, "replaced");
+    // A run that died between writing one generation and removing the
+    // other leaves both; the next replace still succeeds.
+    let mut management = Management::open().unwrap();
+    let other: Vec<String> = vec!["192.0.2.0/24".into()];
+    for one in plan('a', &other).into_iter().chain(plan('b', &other)) {
+        match management.create(NAMESPACE, RULE_CLASS, &hyperv_firewall::fields(&one)) {
+            Ok(()) | Err(Error::AlreadyExists) => {}
+            Err(error) => panic!("leftover {}: {error:?}", one.name),
+        }
+    }
+    assert_eq!(ours(), 4, "leftovers");
+    assert_eq!(dns.block_dns(TUNNEL), Ok(()));
+    assert_eq!(dns.dns_block_matches(TUNNEL), Verified::Yes);
+    assert_eq!(ours(), 2, "after leftovers");
+    // Other programs' rules stay: one named apart, and one with our start
+    // after its first character.
+    let foreign = [
+        "{0A1B2C3D-0000-4000-8000-00000000BEEF}-dns".to_string(),
+        format!("x{}", rule_name('a', "TCP")),
+    ];
+    for name in &foreign {
+        let mut rule = plan('a', &other).remove(0);
+        rule.name = name.clone();
+        let created = management.create(NAMESPACE, RULE_CLASS, &hyperv_firewall::fields(&rule));
+        assert_eq!(created, Ok(()), "{name}");
+    }
+    let names = || {
+        let seen = hyperv_firewall::read().unwrap().unwrap();
+        seen.rules
+            .into_iter()
+            .map(|one| one.name)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(dns.unblock_dns(), Ok(()));
     assert_eq!(ours(), 0, "unblocked");
+    assert_eq!(hyperv_firewall::remove(), Ok(()));
+    let left = names();
+    let is_foreign = |name: &str| foreign.iter().any(|one| one == name);
+    management
+        .delete(NAMESPACE, RULE_CLASS, "InstanceID", &is_foreign)
+        .unwrap();
+    for name in &foreign {
+        assert!(left.contains(name), "{name} removed: {left:?}");
+    }
+    assert!(!names().iter().any(|name| is_foreign(name)), "cleaned up");
     ran("dns block hyperv");
 }
 

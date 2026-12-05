@@ -4,8 +4,10 @@
 use std::net::IpAddr;
 
 use super::dns_https::Route;
+use super::hyperv_firewall;
 use super::hyperv_rules::*;
-use crate::VmFirewall;
+use super::management::{self, Field};
+use crate::{DnsBlock, VmFirewall};
 
 const CARD: u64 = 6;
 const TUNNEL: u64 = 100;
@@ -241,8 +243,9 @@ fn theirs() -> Rule {
 fn an_allow_rule_first_for_dns_overrules() {
     let wanted = plan('a', &remote());
     type Change = fn(&mut Rule);
-    let changes: [Change; 7] = [
+    let changes: [Change; 8] = [
         |_| {},
+        |rule| rule.priority = 0,
         |rule| rule.remote_addresses = vec!["Any".into()],
         |rule| rule.remote_addresses = vec!["192.0.2.53".into()],
         |rule| rule.remote_addresses = vec!["nonsense".into()],
@@ -264,8 +267,7 @@ fn an_allow_rule_first_for_dns_overrules() {
 fn other_rules_that_let_no_dns_out_first_are_harmless() {
     let wanted = plan('a', &remote());
     type Change = fn(&mut Rule);
-    let changes: [Change; 9] = [
-        |rule| rule.priority = 0,
+    let changes: [Change; 8] = [
         |rule| rule.priority = 2,
         |rule| rule.action = 4,
         |rule| rule.direction = 1,
@@ -328,8 +330,52 @@ fn windows_own_rules_as_a_runner_has_them_leave_ours_in_effect() {
         windows_own("MPSSVC_LOOPBACK_RULE_OUT", 2, 0, &loopback),
     ]);
     assert_eq!(judge(&seen, &wanted), Verdict::InEffect);
-    seen.rules.push(windows_own("SOMEBODY_ELSE", 2, 1, &local));
-    assert_eq!(judge(&seen, &wanted), Verdict::Overruled);
+    let near = [
+        "SOMEBODY_ELSE",
+        "MPSSVC_CONSTRAINED_INTERFACE_RULE_OUTBOUND_ALLOW_2",
+        "MPSSVC_CONSTRAINED_INTERFACE_RULE_OUTBOUND_ALLOW ",
+        "mpssvc_constrained_interface_rule_outbound_allow",
+        "MPSSVC_OTHER",
+    ];
+    for name in near {
+        let mut seen = seen.clone();
+        seen.rules.push(windows_own(name, 2, 1, &local));
+        assert_eq!(judge(&seen, &wanted), Verdict::Overruled, "{name}");
+    }
+}
+
+// Security rule: full mode is refused when a VM creator's firewall is off,
+// whatever else is so, and a Windows without the Hyper-V firewall is a gap
+// that is said.
+#[test]
+fn the_answer_names_a_firewall_that_is_off_first() {
+    let off = Seen {
+        settings: vec![setting(WSL, 0, None)],
+        ..seen()
+    };
+    for https in [DnsBlock::Possible, DnsBlock::OtherPort] {
+        let refused = DnsBlock::VmFirewallOff(VmFirewall::Wsl);
+        assert_eq!(possible(Some(&off), https), refused);
+        assert_eq!(possible(Some(&seen()), https), https);
+    }
+    assert_eq!(
+        possible(None, DnsBlock::Possible),
+        DnsBlock::ForwardedNotBlocked
+    );
+    assert_eq!(possible(None, DnsBlock::OtherPort), DnsBlock::OtherPort);
+}
+
+// One generation is written while the other may still be there; with both
+// left by a run that died, ours of the one written go first.
+#[test]
+fn the_next_generation_is_one_not_there() {
+    let name = |generation| rule_name(generation, "TCP");
+    let other = "SOMEBODY_ELSE".to_string();
+    assert_eq!(next_generation(&[]), ('a', false));
+    assert_eq!(next_generation(std::slice::from_ref(&other)), ('a', false));
+    assert_eq!(next_generation(&[name('a')]), ('b', false));
+    assert_eq!(next_generation(&[name('b'), other]), ('a', false));
+    assert_eq!(next_generation(&[name('a'), name('b')]), ('a', true));
 }
 
 #[test]
@@ -340,4 +386,52 @@ fn the_names_never_change_and_tests_have_their_own() {
     assert!(is_ours(&rule_name('b', "UDP")));
     assert!(!is_ours(&PRODUCT_PREFIX.to_lowercase()));
     assert_eq!(WSL, "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}");
+}
+
+// MI may give an empty array as a null pointer, which a slice must not be
+// made from.
+#[test]
+fn an_empty_array_of_texts_may_be_null() {
+    // SAFETY: a null pointer is allowed, with any size.
+    assert!(unsafe { management::texts(std::ptr::null(), 0) }.is_empty());
+    // SAFETY: as above.
+    assert!(unsafe { management::texts(std::ptr::null(), 3) }.is_empty());
+    let mut one: Vec<u16> = "192.0.2.53\0".encode_utf16().collect();
+    let pointers = [one.as_mut_ptr(), std::ptr::null_mut()];
+    // SAFETY: two pointers, a live string and a null one.
+    let read = unsafe { management::texts(pointers.as_ptr(), 2) };
+    assert_eq!(read, ["192.0.2.53", ""]);
+}
+
+// Security rule: a value of a type this does not read is an error, not the
+// default that leaves a VM creator's firewall on or a rule harmless. Only
+// an empty value is not configured.
+#[test]
+fn a_value_of_another_type_is_an_error() {
+    const MI_BOOLEAN: i32 = 0;
+    let odd = Field::Unread(MI_BOOLEAN);
+    let name = Field::Text(WSL.into());
+    assert!(hyperv_firewall::setting(&[name.clone(), odd.clone()]).is_err());
+    let local = [name.clone(), Field::Number(1), odd.clone()];
+    assert!(hyperv_firewall::setting(&local).is_err());
+    let empty = hyperv_firewall::setting(&[name, Field::Null]).unwrap();
+    assert_ne!(empty.enabled, 0);
+    let row = |at: usize, value: Field| {
+        let mut row = vec![Field::Null; 12];
+        row[0] = Field::Text("SOMEBODY_ELSE".into());
+        row[at] = value;
+        row
+    };
+    for at in 0..12 {
+        assert!(
+            hyperv_firewall::rule(&row(at, odd.clone())).is_err(),
+            "{at}"
+        );
+    }
+    // An empty rule reads as one that lets everything out first.
+    let wanted = plan('a', &remote());
+    let mut seen = seen();
+    seen.rules
+        .push(hyperv_firewall::rule(&row(1, Field::Null)).unwrap());
+    assert_eq!(judge(&seen, &wanted), Verdict::Overruled);
 }

@@ -28,8 +28,10 @@ pub(super) enum Field {
     Text(String),
     Texts(Vec<String>),
     Number(u32),
-    /// No value, or one of another type.
-    Missing,
+    /// No value: empty, or not a property of the instance.
+    Null,
+    /// A value of a type this does not read, by its MI type.
+    Unread(MI_Type),
 }
 
 type ApplicationClose = unsafe extern "system" fn(*mut MI_Application) -> MI_Result;
@@ -75,6 +77,8 @@ type QueryInstances = unsafe extern "system" fn(
     *mut MI_Operation,
 );
 type OperationClose = unsafe extern "system" fn(*mut MI_Operation) -> MI_Result;
+/// `MI_OperationFT.Cancel`: the operation and an `MI_CancellationReason`.
+type Cancel = unsafe extern "system" fn(*mut MI_Operation, i32) -> MI_Result;
 type GetInstance = unsafe extern "system" fn(
     *mut MI_Operation,
     *mut *const MI_Instance,
@@ -399,21 +403,22 @@ enum SessionAction {
 /// Takes every result of `operation`, running `each` on each instance.
 fn results(operation: &mut MI_Operation, each: &mut dyn FnMut(*const MI_Instance)) -> Result<()> {
     loop {
-        let (mut instance, mut more, mut result) = (null(), 0u8, MI_RESULT_OK);
-        let (mut message, mut details) = (null(), null());
-        // SAFETY: the operation was started; the out pointers are valid.
-        let code = unsafe {
-            let get: GetInstance = entry((*operation.ft).GetInstance);
-            get(
-                operation,
-                &mut instance,
-                &mut more,
-                &mut result,
-                &mut message,
-                &mut details,
-            )
-        };
-        checked(code, "reading a result")?;
+        let (code, instance, more, result) = next(operation);
+        if let Err(error) = checked(code, "reading a result") {
+            // Closing an operation that is not finished may wait for it, so
+            // it is cancelled and what is left is taken first.
+            // SAFETY: the operation was started and is not closed.
+            unsafe {
+                let cancel: Cancel = entry((*operation.ft).Cancel);
+                cancel(operation, 0);
+            }
+            for _ in 0..DRAIN {
+                if next(operation).2 == 0 {
+                    break;
+                }
+            }
+            return Err(error);
+        }
         if !instance.is_null() {
             each(instance);
         }
@@ -421,6 +426,30 @@ fn results(operation: &mut MI_Operation, each: &mut dyn FnMut(*const MI_Instance
             return checked(result, "the operation");
         }
     }
+}
+
+/// How many results a cancelled operation may still give before it is
+/// closed anyway.
+const DRAIN: usize = 64;
+
+/// The next result of `operation`: the call's code, the instance, whether
+/// more follow, and the operation's own result once none do.
+fn next(operation: &mut MI_Operation) -> (MI_Result, *const MI_Instance, u8, MI_Result) {
+    let (mut instance, mut more, mut result) = (null(), 0u8, MI_RESULT_OK);
+    let (mut message, mut details) = (null(), null());
+    // SAFETY: the operation was started; the out pointers are valid.
+    let code = unsafe {
+        let get: GetInstance = entry((*operation.ft).GetInstance);
+        get(
+            operation,
+            &mut instance,
+            &mut more,
+            &mut result,
+            &mut message,
+            &mut details,
+        )
+    };
+    (code, instance, more, result)
 }
 
 /// Operation options, deleted when dropped.
@@ -482,24 +511,39 @@ unsafe fn field(instance: *const MI_Instance, name: &[u16]) -> Field {
             null_mut(),
         )
     };
-    if code != MI_RESULT_OK || flags & MI_FLAG_NULL != 0 {
-        return Field::Missing;
+    match code {
+        MI_RESULT_OK if flags & MI_FLAG_NULL != 0 => return Field::Null,
+        MI_RESULT_OK => {}
+        MI_RESULT_NOT_FOUND => return Field::Null,
+        _ => return Field::Unread(kind),
     }
     // SAFETY: the type says which member is in use; strings are in the
     // instance's memory, which is live.
     unsafe {
         match kind {
             MI_STRING => Field::Text(text(value.string)),
-            MI_STRINGA => {
-                let list = value.stringa;
-                let items = std::slice::from_raw_parts(list.data, list.size as usize);
-                Field::Texts(items.iter().map(|one| text(*one)).collect())
-            }
+            MI_STRINGA => Field::Texts(texts(value.stringa.data, value.stringa.size)),
             MI_UINT16 => Field::Number(u32::from(value.uint16)),
             MI_UINT32 => Field::Number(value.uint32),
-            _ => Field::Missing,
+            other => Field::Unread(other),
         }
     }
+}
+
+/// The `size` texts at `data`. MI may give an empty array as a null pointer.
+///
+/// # Safety
+///
+/// `data` must be null or point at `size` live pointers, each null or a live
+/// NUL-terminated string.
+pub(super) unsafe fn texts(data: *const *mut u16, size: u32) -> Vec<String> {
+    if data.is_null() || size == 0 {
+        return Vec::new();
+    }
+    // SAFETY: the caller promises `size` live pointers at `data`.
+    let items = unsafe { std::slice::from_raw_parts(data, size as usize) };
+    // SAFETY: each is null or a live string, as the caller promises.
+    items.iter().map(|one| unsafe { text(*one) }).collect()
 }
 
 /// The NUL-terminated text at `pointer`.
@@ -550,7 +594,7 @@ unsafe fn add(instance: *mut MI_Instance, name: &str, value: &Field) -> Result<(
             raw.uint16 = u16::try_from(*number).map_err(|_| Error::InvalidInput)?;
             MI_UINT16
         }
-        Field::Missing => return Err(Error::InvalidInput),
+        Field::Null | Field::Unread(_) => return Err(Error::InvalidInput),
     };
     // SAFETY: the caller promises the instance; the name, value and what it
     // points to outlive the call, and flags 0 make MI copy them.
