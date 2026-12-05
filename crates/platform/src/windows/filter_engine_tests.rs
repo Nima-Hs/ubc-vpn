@@ -301,7 +301,23 @@ fn a_wintun_adapter_is_a_layer_3_tunnel_and_the_rest_are_not() {
     let Some(wintun) = wintun() else { return };
     let before = Windows.interfaces().unwrap();
     println!("interfaces: {before:?}");
-    assert!(!before.iter().any(Interface::is_layer3_tunnel));
+    // Another test's Wintun adapters may be there, made by a process of its
+    // own or still going away, so the runner's card is found by its default
+    // route.
+    let tunnels: Vec<&Interface> = before.iter().filter(|one| one.is_layer3_tunnel()).collect();
+    println!("layer-3 tunnels already there: {tunnels:?}");
+    let table = super::routes::networks().unwrap();
+    let cards: Vec<u64> = table
+        .iter()
+        .filter(|one| one.prefix_len == 0)
+        .map(|one| one.interface)
+        .collect();
+    assert!(!cards.is_empty(), "no default route");
+    for card in &cards {
+        let found = before.iter().find(|one| one.luid == *card);
+        let found = found.unwrap_or_else(|| panic!("no interface {card}"));
+        assert!(!found.is_layer3_tunnel(), "the card: {found:?}");
+    }
     let _adapters = adapters(&wintun);
     let ours = luid(TUNNEL).unwrap();
     let after = Windows.interfaces().unwrap();

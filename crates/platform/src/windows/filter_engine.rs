@@ -33,7 +33,11 @@ use crate::{Error, Result};
 /// Who may change our objects: SYSTEM and Administrators, with every right
 /// there is (`FWPM_GENERIC_ALL`). Without it Network Configuration Operators
 /// could too.
-const SDDL: &str = "O:SYG:SYD:P(A;;0xf07ff;;;SY)(A;;0xf07ff;;;BA)";
+///
+/// No owner is named: Windows makes the caller the owner, SYSTEM for the
+/// service, which the list already lets do everything. Naming SYSTEM would
+/// refuse an administrator who is not SYSTEM, such as the tests.
+const SDDL: &str = "D:P(A;;0xf07ff;;;SY)(A;;0xf07ff;;;BA)";
 /// What our objects are called in Windows' own tools.
 const NAME: &str = "UBC VPN DNS block";
 /// How long a transaction waits for another program's, so a check never
@@ -74,6 +78,11 @@ fn optional(guid: *const GUID) -> Option<u128> {
 /// The result of a filtering call. Looking for what is not there is
 /// [`Error::NotFound`].
 fn checked(code: u32) -> Result<()> {
+    // The error keeps no code, so the tests' log shows it.
+    #[cfg(test)]
+    if code != 0 {
+        eprintln!("FILTERING CALL FAILED: {code:#x}");
+    }
     match code.cast_signed() {
         0 => Ok(()),
         FWP_E_ALREADY_EXISTS => Err(Error::AlreadyExists),
