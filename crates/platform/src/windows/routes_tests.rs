@@ -56,8 +56,10 @@ pub(super) fn step(what: &str) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = what.to_string();
 }
 
-/// How long all the routing tests in one process may take together.
-const DEADLINE: std::time::Duration = std::time::Duration::from_secs(180);
+/// How long all the tests in one process that make adapters may take
+/// together: the routing tests and the DNS block's, about four minutes on a
+/// runner.
+const DEADLINE: std::time::Duration = std::time::Duration::from_secs(420);
 
 /// The child process the crash test started, so the watchdog can end it.
 static CHILD_PROCESS: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
