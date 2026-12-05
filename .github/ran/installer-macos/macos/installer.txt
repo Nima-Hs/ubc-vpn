@@ -1,0 +1,27 @@
+minimum stops an install
+install
+only root can change the scripts
+files as packaged
+who can change
+installed app
+service
+app starts
+owner
+update over itself
+scripts twice
+failed update
+failed update, service cannot start
+failed update, job cannot be written
+job on disk not loaded
+helpers folder others could change
+another disk refused
+hostile environment
+run cut short
+run cut short, then a failed update
+policy kept only from root's folders
+removal
+failed first install
+failed first install, removal fails
+install again
+nothing else changed in /usr/local
+nothing runs from the app
