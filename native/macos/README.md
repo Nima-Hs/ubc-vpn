@@ -37,6 +37,7 @@ SOURCE_COMMIT=$(git rev-parse HEAD) native/macos/bundle.sh build libopenconnect-
 
 - is arm64 and declares macOS 14.0 as its minimum;
 - has no weak imports, which is how a function missing from macOS 14 would show up;
+- imports from macOS only functions and variables that macOS 14 has, by the SDK's availability marks (`check-imports.sh`). A call through a declaration of the library's own, as a configure test makes, imports a function strongly and is not caught by the weak-import check; `tests/imports.sh` shows this check catching one;
 - loads only the other libraries in the folder and the system libraries listed above;
 - contains no path from the build machine, and is signed.
 
