@@ -212,11 +212,21 @@ fn start(rig: &Rig, channel: &Scripted, timeouts: Timeouts) -> Service {
 }
 
 /// Waits for something that should happen soon. A regression fails here.
+///
+/// It looks again at once for the first moments, giving the service's
+/// threads the processor in between, and only then sleeps between looks.
+/// Some tests wait here a thousand times, and a short sleep on a macOS runner
+/// takes several times as long as asked, which made one test take about 25
+/// seconds there and under 5 elsewhere.
 fn until(what: &str, happened: impl Fn() -> bool) {
     let started = Instant::now();
     while !happened() {
         assert!(started.elapsed() < WAIT, "never happened: {what}");
-        std::thread::sleep(Duration::from_millis(5));
+        if started.elapsed() < Duration::from_millis(20) {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
