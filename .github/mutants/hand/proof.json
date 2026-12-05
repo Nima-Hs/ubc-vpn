@@ -1,0 +1,23 @@
+{
+  "mutants" : [
+    {
+      "expect" : "FAIL: 'full tunnel foreign' must not satisfy 'full tunnel'",
+      "file" : ".github/ran/check.sh",
+      "find" : "grep -qxF -- \"$prefix$name\"",
+      "id" : "proof-known-killed",
+      "replace" : "grep -qF -- \"$prefix$name\"",
+      "test" : "bash .github/ran/test.sh"
+    },
+    {
+      "expect" : "FAIL: a folder with no list should fail",
+      "file" : ".github/ran/check.sh",
+      "find" : "# Usage: check.sh <folder> <prefix> <log>",
+      "id" : "proof-unkillable",
+      "replace" : "# Usage: check.sh <folder> <prefix> <log> (a comment no test can see)",
+      "test" : "bash .github/ran/test.sh"
+    }
+  ],
+  "os" : [
+    "linux"
+  ]
+}
