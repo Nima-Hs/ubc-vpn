@@ -1209,7 +1209,9 @@ mod tests {
             ("The gateway goes", check_full(untold(GATEWAY))),
         ];
         for (words, checked) in cases {
-            let why = checked.unwrap_err();
+            let Err(why) = checked else {
+                panic!("not refused: {words}")
+            };
             assert!(why.starts_with(words), "{words}: {why}");
         }
         // The one exception, said as such so that the caller can log it.
@@ -1301,7 +1303,9 @@ mod tests {
             }),
         ];
         for (words, spoil) in cases {
-            let why = gone(spoil).unwrap_err();
+            let Err(why) = gone(spoil) else {
+                panic!("not refused: {words}")
+            };
             assert!(why.starts_with(words), "{words}: {why}");
         }
     }

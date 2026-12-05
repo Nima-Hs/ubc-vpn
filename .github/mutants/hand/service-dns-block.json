@@ -11,7 +11,7 @@
       "test" : "cargo test --locked -p ubc-vpn-service --test full -- each_reason_full_mode_cannot_be_had_refuses_the_connect"
     },
     {
-      "expect" : "Connected {",
+      "expect" : "the block was made without asking again",
       "file" : "crates/service/src/full.rs",
       "find" : "        let blocks_forwarded = may_block(self.dns.dns_block_possible())\n            .map_err(|why| (ErrorCode::RouteRefused, why))?;\n",
       "id" : "service-block-not-asked-again",
@@ -51,7 +51,7 @@
       "test" : "cargo test --locked -p ubc-vpn-service --test full -- connect_in_full_mode_applies_in_order_and_verifies"
     },
     {
-      "expect" : "unwrap_err()",
+      "expect" : "not refused: DNS outside the tunnel is not blocked",
       "file" : "crates/service/src/verify.rs",
       "find" : "    if dns.dns_block_matches(tunnel) != Verified::Yes {\n        return Err(\"DNS outside the tunnel is not blocked.\".to_string());\n    }\n",
       "id" : "service-verify-full-skips-the-block",
@@ -59,7 +59,7 @@
       "test" : "cargo test --locked -p ubc-vpn-service --lib -- verify::tests::every_full_mode_check_must_answer_as_required"
     },
     {
-      "expect" : "unwrap_err()",
+      "expect" : "not refused: DNS outside the tunnel is not blocked",
       "file" : "crates/service/src/verify.rs",
       "find" : "    if dns.dns_block_matches(tunnel) != Verified::Yes {",
       "id" : "service-verify-full-block-unknown-passes",
@@ -67,7 +67,7 @@
       "test" : "cargo test --locked -p ubc-vpn-service --lib -- verify::tests::every_full_mode_check_must_answer_as_required"
     },
     {
-      "expect" : "unwrap_err()",
+      "expect" : "not refused: DNS outside the tunnel is still blocked",
       "file" : "crates/service/src/verify.rs",
       "find" : "    if dns.dns_block_matches(tunnel) != Verified::No {",
       "id" : "service-verify-split-block-unknown-passes",
@@ -91,7 +91,7 @@
       "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_block_that_stops_holding_closes_full_mode"
     },
     {
-      "expect" : "Disconnected",
+      "expect" : "a failed unblock reported as clean",
       "file" : "crates/service/src/teardown.rs",
       "find" : "        let clean = dns_clear && routes_clear && unblocked;",
       "id" : "service-teardown-ignores-a-failed-unblock",
@@ -123,7 +123,7 @@
       "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_block_that_holds_keeps_full_mode"
     },
     {
-      "expect" : "an answer in time",
+      "expect" : "tampered with: the connection stayed up",
       "file" : "crates/service/src/session.rs",
       "find" : "                if subscription == self.watching.load(Ordering::SeqCst) && self.applied.block =>",
       "id" : "service-network-change-skips-the-block",
@@ -131,7 +131,7 @@
       "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_change_of_network_checks_the_block_at_once"
     },
     {
-      "expect" : "an answer in time",
+      "expect" : "unreadable: the connection stayed up",
       "file" : "crates/service/src/full.rs",
       "find" : "            && self.dns.dns_block_matches(tunnel) == Verified::Yes;",
       "id" : "service-watch-block-unknown-passes",
@@ -139,7 +139,7 @@
       "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_block_that_stops_holding_closes_full_mode"
     },
     {
-      "expect" : "an answer in time",
+      "expect" : "not renewed: the connection stayed up",
       "file" : "crates/service/src/full.rs",
       "find" : "            && self.dns.refresh_dns_block(tunnel).is_ok()\n",
       "id" : "service-watch-block-not-renewed",
@@ -147,7 +147,7 @@
       "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_block_that_stops_holding_closes_full_mode"
     },
     {
-      "expect" : "an answer in time",
+      "expect" : "another port: the connection stayed up",
       "file" : "crates/service/src/full.rs",
       "find" : "        let held = may_block(self.dns.dns_block_possible()).is_ok()\n            && self",
       "id" : "service-watch-block-not-asked",

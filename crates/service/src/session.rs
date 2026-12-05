@@ -219,6 +219,9 @@ pub(crate) struct Machine {
     dns_due: Option<Instant>,
     /// Whether the last look could not tell which servers those are.
     dns_unknown: bool,
+    /// Whether the last teardown could not remove full mode's block of DNS
+    /// outside the tunnel, which then stays until it is removed.
+    pub(crate) still_blocked: bool,
     hub: Arc<Hub>,
     gate: Arc<Mutex<Gate>>,
     commands: Sender<Command>,
@@ -283,6 +286,7 @@ impl Session {
             dns_look,
             dns_due: None,
             dns_unknown: false,
+            still_blocked: false,
             hub,
             gate: gate.clone(),
             commands: commands.clone(),
@@ -662,7 +666,7 @@ impl Machine {
         let torn_down = panic::catch_unwind(AssertUnwindSafe(|| self.teardown()));
         let message = match torn_down {
             Ok(true) => "Something went wrong inside the service. The connection was closed.",
-            _ => LEFT_BEHIND,
+            _ => self.left_behind(),
         };
         // The gate first: a client that hears `failed` may ask again at once.
         lock(&self.gate).phase = Phase::Idle;
@@ -936,7 +940,7 @@ impl Machine {
         self.hidden = Some(hidden);
         let result = match clean {
             true => self.set_up(params, cancel),
-            false => Err((ErrorCode::Internal, LEFT_BEHIND.to_string())),
+            false => Err((ErrorCode::Internal, self.left_behind().to_string())),
         };
         let cancelled = {
             let mut gate = lock(&self.gate);
@@ -1046,7 +1050,7 @@ impl Machine {
         let state = if clean {
             state
         } else {
-            failed(ErrorCode::Internal, LEFT_BEHIND)
+            failed(ErrorCode::Internal, self.left_behind())
         };
         open(&mut lock(&self.gate).phase);
         self.publish(state);
@@ -1063,9 +1067,23 @@ impl Machine {
         };
         thread::Builder::new().spawn(forward).map(drop)
     }
+
+    /// Why the last teardown did not end clean, as the user is told: with
+    /// what to do when full mode's block of DNS outside the tunnel stayed,
+    /// which leaves no name resolving.
+    fn left_behind(&self) -> &'static str {
+        match self.still_blocked {
+            true => BLOCK_LEFT,
+            false => LEFT_BEHIND,
+        }
+    }
 }
 
 const LEFT_BEHIND: &str = "Some routes or DNS settings could not be removed.";
+
+/// Why a teardown did not end clean when the block stayed.
+const BLOCK_LEFT: &str = "DNS outside the tunnel could not be unblocked, so names may \
+    not resolve. Connect again, or restart the UBC VPN service, to remove the block.";
 
 const NETWORK_CHANGED: &str = "The network changed, so the connection was closed. Connect again.";
 

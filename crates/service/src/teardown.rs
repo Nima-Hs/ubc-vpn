@@ -94,6 +94,7 @@ impl Machine {
         // removed whether or not this connection blocked, an earlier run's
         // included; one that stays would leave no name resolving.
         let unblocked = step("unblocking DNS outside the tunnel", self.dns.unblock_dns());
+        self.still_blocked = !unblocked;
         // The tunnel is closed and the cookie has no further use. It is
         // left to the cleaning of the log for a short time more, because
         // the client's lines about a connect that failed arrive just now.

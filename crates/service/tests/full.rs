@@ -1175,6 +1175,12 @@ const BLOCK_LOST: [(&str, Spoil); 6] = [
 /// Waits for the connection to close because the block no longer holds,
 /// and checks that nothing is left.
 fn closed_for_the_block(rig: &Rig, alice: &mut Peer, case: &str) {
+    // Named, rather than left to the wait for a state to run out.
+    let closed = (0..250).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        rig.fake.applied().full_tunnel.is_none()
+    });
+    assert!(closed, "{case}: the connection stayed up");
     let state = alice.state();
     assert!(
         failed_with(&state, ErrorCode::VerificationFailed),
@@ -1235,8 +1241,8 @@ fn a_block_that_holds_keeps_full_mode() {
 }
 
 // Security rule: a block that cannot be removed at disconnect stays, so
-// that nothing leaks, and the disconnect says it did not end clean. The
-// next connect removes it first.
+// that nothing leaks, and the disconnect says it did not end clean, and how
+// to get names resolving again. The next connect removes it first.
 #[test]
 fn a_block_that_cannot_be_removed_is_removed_before_the_next_connect() {
     let (rig, mut alice) = home_rig();
@@ -1246,7 +1252,12 @@ fn a_block_that_cannot_be_removed_is_removed_before_the_next_connect() {
     assert_eq!(alice.ask(RequestBody::Disconnect), ACCEPTED);
     assert_eq!(alice.state(), ConnState::Disconnecting);
     let state = alice.state();
-    assert!(failed_with(&state, ErrorCode::Internal), "{state:?}");
+    assert!(
+        failed_with(&state, ErrorCode::Internal),
+        "a failed unblock reported as clean: {state:?}"
+    );
+    let told = "Connect again, or restart the UBC VPN service";
+    assert!(message_of(&state).contains(told), "{state:?}");
     let left = rig.fake.applied();
     assert!(left.dns_block.is_some(), "the block went");
     assert_eq!(left.full_tunnel, None);
@@ -1310,7 +1321,8 @@ fn the_block_asks_again_just_before_it_is_made() {
     rig.os.release();
     assert_eq!(alice.state(), ConnState::Connecting);
     let state = alice.state();
-    assert!(failed_with(&state, ErrorCode::RouteRefused), "{state:?}");
+    let asked = failed_with(&state, ErrorCode::RouteRefused);
+    assert!(asked, "the block was made without asking again: {state:?}");
     let words = "on a port that cannot be blocked";
     assert!(message_of(&state).contains(words), "{state:?}");
     let calls = rig.fake.calls();
