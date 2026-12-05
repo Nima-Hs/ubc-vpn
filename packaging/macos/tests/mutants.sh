@@ -38,9 +38,12 @@ if [ -L "$HELPERS" ] && [ -d "$HELPERS.aside" ]; then
     sudo rm -f "$HELPERS"
     sudo mv "$HELPERS.aside" "$HELPERS"
 fi
-sudo chown root:wheel "$HELPERS"
-sudo chmod 755 "$HELPERS"
-sudo chmod -N "$HELPERS" 2> /dev/null || true
+# A runner may not have it until the first install makes it.
+if [ -d "$HELPERS" ]; then
+    sudo chown root:wheel "$HELPERS"
+    sudo chmod go-w "$HELPERS"
+    sudo chmod -N "$HELPERS" 2> /dev/null || true
+fi
 sudo chmod go-w /Library
 pkill -x "UBC VPN" 2> /dev/null || true
 sudo launchctl bootout "system/$LABEL" 2> /dev/null || true
