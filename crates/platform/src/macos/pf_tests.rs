@@ -234,6 +234,10 @@ fn a_block_that_pf_no_longer_applies_is_not_in_effect() {
             pfctl(&["-f", "/etc/pf.conf"], None).expect("load pf.conf");
             let reached = MacDns.dns_block_matches(&tunnel);
 
+            // Switched off and on again by someone else, pf is on, but the
+            // reference held is dropped: unblocking still succeeds.
+            pfctl(&["-d"], None).expect("switch pf off");
+            pfctl(&["-e"], None).expect("switch pf on");
             let removed = MacDns.unblock_dns();
             let after = MacDns.dns_block_matches(&tunnel);
             say(&format!(
@@ -246,7 +250,7 @@ fn a_block_that_pf_no_longer_applies_is_not_in_effect() {
             assert_eq!(on_again, Verified::Yes, "pf on again");
             assert_eq!(passed_first, Verified::No, "the anchor not reached");
             assert_eq!(reached, Verified::Yes, "reached again");
-            assert_eq!(removed, Ok(()));
+            assert_eq!(removed, Ok(()), "unblock with a dropped reference");
             assert_eq!(after, Verified::No, "unblocked");
         },
     );
