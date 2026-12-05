@@ -44,7 +44,7 @@ import {
 } from "./update-launcher-guard";
 
 const PROFILE = "0123456789abcdef0123456789abcdef";
-const LISTED = { size: 1, sha256: "0".repeat(64) };
+const LISTED = { size: 1, sha256: "0".repeat(64), version: "0.2.0" };
 const NOW = 1_800_000_000_000;
 const installer = Buffer.from("a stand-in for the setup program, never run");
 let folder: string;
@@ -122,7 +122,11 @@ describe("restart to update", () => {
         expect(dirname(dirname(seen.launchedPath ?? ""))).toBe(folder);
         expect(seen.launchedBytes).toEqual(installer);
         // What the list says of it, which the macOS helper checks again as root.
-        expect(seen.listed).toMatchObject({ size: installer.length, sha256: sha256(installer) });
+        expect(seen.listed).toMatchObject({
+            size: installer.length,
+            sha256: sha256(installer),
+            version: "0.2.0",
+        });
     });
 
     it("makes a new folder for every run", async () => {

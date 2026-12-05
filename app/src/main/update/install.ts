@@ -22,8 +22,11 @@ import type { ReadyInstaller } from "./updater";
 /** What starting the setup program came to. */
 export type Launched = "started" | "cancelled" | "failed";
 
-/** The size and SHA-256 the list gives the installer, which the macOS helper checks again. */
-export type ListedInstaller = Pick<UpdateFile, "size" | "sha256">;
+/**
+ * What the list says of the installer: its size and SHA-256, which the macOS
+ * helper checks again, and the version, which the macOS prompt names.
+ */
+export type ListedInstaller = Pick<UpdateFile, "size" | "sha256"> & { version: string };
 
 /** Starts the setup program at `path`, silently, behind the system's administrator prompt. */
 export type Launcher = (path: string, listed: ListedInstaller) => Promise<Launched>;
@@ -140,7 +143,9 @@ export async function installUpdate(
     } catch (error) {
         return giveUp(error instanceof UpdateRefused ? "changed" : "failed");
     }
-    const launched = await steps.launch(copy, ready.entry).catch((): Launched => "failed");
+    const launched = await steps
+        .launch(copy, { ...ready.entry, version: ready.version })
+        .catch((): Launched => "failed");
     if (launched !== "started") {
         return giveUp(launched);
     }

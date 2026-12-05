@@ -26,28 +26,27 @@ import {
 /** The root helper, put in the service's folder by the package. */
 export const MACOS_HELPER = "/Library/PrivilegedHelperTools/io.github.nima-hs.ubc-vpn/update.sh";
 
-/** The text of the administrator prompt. */
-export const PROMPT = "UBC VPN wants to install an update.";
-
 /**
  * The AppleScript that raises the prompt. It is fixed: the helper and its
  * arguments (the package, its size, its SHA-256 and the app's process ID, in
- * the order the helper takes them) come as `argv`, and each is made one shell
- * word with `quoted form of`. Nothing is ever pasted into this text. The helper
- * is put in the background, so the prompt returns once it is approved, with the
- * helper's process ID. It always returns a line: `started <pid>`, or
- * `error <number>`, where -128 is the user's Cancel.
+ * the order the helper takes them) come as items 1 to 5 of `argv`, and each is
+ * made one shell word with `quoted form of`. Item 6, the version, goes only into
+ * the prompt's text, never into the command. Nothing is ever pasted into this
+ * text. The helper is put in the background, so the prompt returns once it is
+ * approved, with the helper's process ID. It always returns a line:
+ * `started <pid>`, or `error <number>`, where -128 is the user's Cancel.
  */
 export const ELEVATE = [
     "on run argv",
-    '\tif (count of argv) is not 5 then return "error 0"',
+    '\tif (count of argv) is not 6 then return "error 0"',
     '\tset command to "/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash -p"',
-    "\trepeat with value in argv",
-    '\t\tset command to command & " " & quoted form of (contents of value)',
+    "\trepeat with index from 1 to 5",
+    '\t\tset command to command & " " & quoted form of (item index of argv)',
     "\tend repeat",
     '\tset command to command & " </dev/null >/dev/null 2>&1 & echo $!"',
+    '\tset question to "UBC VPN wants to install version " & (item 6 of argv) & "."',
     "\ttry",
-    `\t\tset helper to do shell script command with administrator privileges with prompt "${PROMPT}"`,
+    "\t\tset helper to do shell script command with administrator privileges with prompt question",
     "\ton error errorText number errorNumber",
     '\t\treturn "error " & errorNumber',
     "\tend try",
@@ -73,7 +72,7 @@ function seconds(ms: number): number {
  * The launcher, as a `/bin/sh` script. Every value is one of its arguments,
  * never part of its text: `$1` the AppleScript, `$2` the helper, `$3` the
  * package, `$4` its size, `$5` its SHA-256, `$6` the app's process ID, `$7` the
- * app's bundle and `$8` its program. `options` exist so that a test can run it
+ * app's bundle, `$8` its program and `$9` the version, for the prompt. `options` exist so that a test can run it
  * with stand-ins for osascript and open, and short waits.
  *
  * - **Exit 2** is AppleScript's -128, the user's Cancel: the same "cancelled"
@@ -108,7 +107,7 @@ export function macosScript(change: {
         ...change,
     };
     return [
-        `said=$(${options.osascript} -e "$1" "$2" "$3" "$4" "$5" "$6" 2>/dev/null) || exit 1`,
+        `said=$(${options.osascript} -e "$1" "$2" "$3" "$4" "$5" "$6" "$9" 2>/dev/null) || exit 1`,
         "case $said in",
         '"error -128") exit 2 ;;',
         `"started "*) helper=\${said#started } ;;`,
@@ -153,6 +152,8 @@ export interface MacosLauncher {
 }
 
 const SHA256 = /^[0-9a-f]{64}$/;
+/** A plain version number, as the list gives it: no quotes, spaces or other characters. */
+const VERSION = /^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(?:-[0-9A-Za-z.-]{1,64})?$/;
 
 /** Whether `text` has a control character, such as a newline, which no path the app makes has. */
 function hasControl(text: string): boolean {
@@ -193,6 +194,7 @@ export function macosArguments(
         Number.isSafeInteger(listed.size) &&
         listed.size > 0 &&
         SHA256.test(listed.sha256) &&
+        VERSION.test(listed.version) &&
         Number.isSafeInteger(launcher.pid) &&
         launcher.pid > 1 &&
         plainPath(helper) &&
@@ -211,6 +213,7 @@ export function macosArguments(
         String(launcher.pid),
         bundle,
         launcher.app,
+        listed.version,
     ];
 }
 

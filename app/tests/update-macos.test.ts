@@ -23,7 +23,7 @@ import {
     productionMacosScript,
 } from "../src/main/update/macos";
 
-const LISTED = { size: 1234, sha256: "ab".repeat(32) };
+const LISTED = { size: 1234, sha256: "ab".repeat(32), version: "0.2.0" };
 const COPY = "/Users/someone/Library/Caches/UBC VPN/updates/run-x1/ubc-vpn-0.2.0-arm64.pkg";
 const LAUNCHER = {
     app: "/Applications/UBC VPN.app/Contents/MacOS/UBC VPN",
@@ -50,6 +50,7 @@ describe("the macOS launcher's arguments", () => {
             "4242",
             "/Applications/UBC VPN.app",
             LAUNCHER.app,
+            "0.2.0",
         ]);
     });
 
@@ -88,6 +89,10 @@ describe("the macOS launcher's arguments", () => {
             [COPY, { ...LISTED, sha256: "AB".repeat(32) }, {}],
             [COPY, { ...LISTED, sha256: "ab".repeat(31) }, {}],
             [COPY, { ...LISTED, sha256: `${"ab".repeat(31)}a'` }, {}],
+            [COPY, { ...LISTED, version: "0.2" }, {}],
+            [COPY, { ...LISTED, version: '0.2.0" & (do shell script "id") & "' }, {}],
+            [COPY, { ...LISTED, version: "0.2.0\n" }, {}],
+            [COPY, { ...LISTED, version: "v0.2.0" }, {}],
             [COPY, LISTED, { pid: 0 }],
             [COPY, LISTED, { pid: 1 }],
             [COPY, LISTED, { pid: 4.2 }],
@@ -107,7 +112,9 @@ describe("the macOS launcher's arguments", () => {
 
     it("raises the prompt with a fixed script that quotes every value", () => {
         expect(ELEVATE.startsWith("on run argv\n")).toBe(true);
-        expect(ELEVATE).toContain("quoted form of (contents of value)");
+        expect(ELEVATE).toContain("repeat with index from 1 to 5");
+        expect(ELEVATE).toContain("quoted form of (item index of argv)");
+        expect(ELEVATE).toContain("with prompt question");
         expect(ELEVATE).toContain("with administrator privileges with prompt");
         expect(ELEVATE).toContain(
             "/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash -p",
@@ -330,7 +337,7 @@ describe.runIf(process.platform !== "win32")("the macOS launcher script, run for
         expect(result.status).toBe(0);
         expect(result.stdout).toBe("started\n");
         expect(readFileSync(`${osascript}.args`, "utf8")).toBe(
-            `${["-e", ELEVATE, MACOS_HELPER, copy, "1234", LISTED.sha256, "999999999"].join("\n")}\n`,
+            `${["-e", ELEVATE, MACOS_HELPER, copy, "1234", LISTED.sha256, "999999999", "0.2.0"].join("\n")}\n`,
         );
         expect(readFileSync(`${open}.args`, "utf8")).toBe(`-a\n${join(root, "UBC VPN.app")}\n`);
         expect(existsSync(run)).toBe(false);
