@@ -6,14 +6,13 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rustix::net::{AddressFamily, SocketFlags, SocketType, socket_with};
+use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType, socket_with};
 
 use super::dns::LinuxDns;
 use super::dns_block::{
@@ -227,6 +226,43 @@ fn throw(dest: SocketAddr, tcp: bool) {
     let socket = UdpSocket::bind(any).expect("a socket");
     // It may be refused, which the test sees as nothing leaving.
     let _ = socket.send_to(b"probe", dest);
+}
+
+/// Sends one packet to `dest` from a socket made as `user`, and says what
+/// the socket answered. The packet is handed on before this returns: no
+/// program is run and nothing waits on a clock. The socket is given back,
+/// so that it is closed only once the caller has looked.
+///
+/// The block reads the sender's user from the socket, where it is fixed
+/// when the socket is made: from the file-system user of the thread that
+/// makes it. Only this thread's is changed, and it is set back at once.
+fn throw_as(dest: SocketAddr, tcp: bool, user: u32) -> (OwnedFd, String) {
+    let family = if dest.is_ipv6() {
+        AddressFamily::INET6
+    } else {
+        AddressFamily::INET
+    };
+    let kind = if tcp {
+        SocketType::STREAM
+    } else {
+        SocketType::DGRAM
+    };
+    let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
+    // SAFETY: the call takes a number and changes only this thread's
+    // file-system user.
+    unsafe { libc::setfsuid(user) };
+    let made = socket_with(family, kind, flags, None);
+    // SAFETY: as above, back to root's.
+    unsafe { libc::setfsuid(0) };
+    let socket = made.expect("a socket");
+    // A connection's first packet is the one looked for: "in progress" is
+    // what a connect that sent it says.
+    let said = if tcp {
+        rustix::net::connect(&socket, &dest)
+    } else {
+        rustix::net::sendto(&socket, b"probe", SendFlags::empty(), &dest).map(drop)
+    };
+    (socket, format!("{said:?}"))
 }
 
 /// Whether a packet reaches a listener on the loopback interface.
@@ -606,34 +642,39 @@ fn the_resolvers_user_is_refused_on_every_port() {
         give_ipv6();
         let (vpn, other) = (Net::new("uvt-res0", 23), Net::ethernet("uvt-res1", 24));
         ip_ok(&["-4", "route", "add", "224.0.0.0/4", "dev", "uvt-res1"]);
-        let shout = |dest: SocketAddr, tcp: bool, user: u32| {
-            let kind = if tcp { "tcp" } else { "udp" };
-            let script = format!("echo x > /dev/{kind}/{}/{}", dest.ip(), dest.port());
-            let mut run = Command::new("timeout");
-            run.args(["1", "bash", "-c", &script]).uid(user);
-            let _ = run.stderr(Stdio::null()).status().expect("run bash");
-        };
+        // Whether the device is handed the packet, and what the socket said.
         let reaches = |net: &Net, ip: IpAddr, tcp: bool, user: u32| {
             let dest = SocketAddr::new(ip, 5300);
             net.drain();
-            shout(dest, tcp, user);
-            net.sees(dest, tcp, SEEN)
+            let (_socket, said) = throw_as(dest, tcp, user);
+            (
+                net.sees(dest, tcp, SEEN),
+                format!("{dest} tcp {tcp}: {said}"),
+            )
         };
-        let all = |net: &Net, user| {
-            [net.v4, net.v6].map(|ip| [false, true].map(|tcp| reaches(net, ip, tcp, user)))
+        let expect = |net: &Net, user, wanted: bool, what: &str| {
+            let mut said = Vec::new();
+            let seen = [net.v4, net.v6].map(|ip| {
+                [false, true].map(|tcp| {
+                    let (seen, answer) = reaches(net, ip, tcp, user);
+                    said.push(answer);
+                    seen
+                })
+            });
+            assert_eq!(seen, [[wanted; 2]; 2], "{what}: {said:?}");
         };
         let group: IpAddr = "224.0.0.251".parse().expect("an address");
-        let (yes, no) = ([[true; 2]; 2], [[false; 2]; 2]);
-        assert_eq!(all(&other, NOBODY), yes, "the control");
+        expect(&other, NOBODY, true, "the control");
 
         let dns = block();
         dns.install(&vpn.name).expect("block");
-        assert_eq!(all(&other, NOBODY), no, "the resolver's user");
-        assert_eq!(all(&vpn, NOBODY), yes, "by the tunnel");
-        assert_eq!(all(&other, 0), yes, "another user");
-        assert!(reaches(&other, group, false, NOBODY), "multicast");
+        expect(&other, NOBODY, false, "the resolver's user");
+        expect(&vpn, NOBODY, true, "by the tunnel");
+        expect(&other, 0, true, "another user");
+        let (seen, said) = reaches(&other, group, false, NOBODY);
+        assert!(seen, "multicast: {said}");
         dns.remove().expect("unblock");
-        assert_eq!(all(&other, NOBODY), yes, "unblocked");
+        expect(&other, NOBODY, true, "unblocked");
     });
 }
 
