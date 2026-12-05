@@ -37,8 +37,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::dynamic_store::{Store, Value};
+use super::pf::{self, Pf};
 use crate::unsupported::Native;
-use crate::{Dns, Error, PhysicalNetwork, Result, SplitDns, Verified, lock};
+use crate::{DNS_PORTS, Dns, DnsBlock, Error, PhysicalNetwork, Result, SplitDns, Verified, lock};
 
 /// The product's own service id in the dynamic store. Never change it: a
 /// later version must find an earlier one's entry to remove it.
@@ -80,6 +81,9 @@ pub(super) struct MacDns;
 /// One session for the whole process, so its entry is one key, held as long
 /// as the process runs.
 static PRODUCT: SessionDns = SessionDns::new(SERVICE);
+
+/// Full mode's DNS block, under the anchor this build uses.
+static BLOCK: Pf = Pf::new(pf::ANCHOR);
 
 /// Split DNS and the catch-all as supplemental resolver entries under
 /// `service`, held by a dynamic store session of their own. Tests give their
@@ -336,6 +340,8 @@ pub(super) struct Resolver {
     /// Its place among the resolvers for the same domain: the lowest is
     /// asked. `None` when it shows none.
     pub(super) order: Option<u32>,
+    /// The port it is asked on, when it shows one.
+    pub(super) port: Option<u16>,
 }
 
 impl Resolver {
@@ -416,6 +422,9 @@ impl Effective {
             } else if name == "order" {
                 let order = value.parse().map_err(|_| unreadable(line))?;
                 resolver.order = Some(order);
+            } else if name == "port" {
+                let port = value.parse().map_err(|_| unreadable(line))?;
+                resolver.port = Some(port);
             }
             // Anything else about a resolver (its interface, timeout and so
             // on) does not decide where a name goes.
@@ -514,6 +523,13 @@ impl Effective {
         ours.nameservers == servers && defaults.all(|r| order(ours) < order(r))
     }
 
+    /// Whether every resolver is asked on one of [`DNS_PORTS`], the ports
+    /// full mode's block rejects. One that shows no port is asked on 53.
+    pub(super) fn on_dns_ports(&self) -> bool {
+        let port = |r: &Resolver| r.port.unwrap_or(53);
+        self.main.iter().all(|r| DNS_PORTS.contains(&port(r)))
+    }
+
     /// Whether any name under `domains` still goes to `servers` through an
     /// entry for that domain.
     fn still_sends(&self, domains: &[String], servers: &[String]) -> bool {
@@ -570,7 +586,7 @@ fn scutil_dns() -> Result<String> {
 }
 
 /// Waits up to [`SCUTIL_LIMIT`] for `child`, and stops it after that.
-fn finish(child: &mut Child) -> Result<std::process::ExitStatus> {
+pub(super) fn finish(child: &mut Child) -> Result<std::process::ExitStatus> {
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -723,23 +739,42 @@ impl Dns for MacDns {
         PRODUCT.foreign_catch_all()
     }
 
+    fn dns_block_possible(&self) -> Result<DnsBlock> {
+        // pf must answer: it does only to root.
+        BLOCK.any()?;
+        match Effective::now()?.on_dns_ports() {
+            true => Ok(DnsBlock::Possible),
+            false => Ok(DnsBlock::OtherPort),
+        }
+    }
+
     fn block_dns(&self, tunnel: &str) -> Result<()> {
-        PRODUCT.block_dns(tunnel)
+        BLOCK.block(tunnel)
     }
 
     fn refresh_dns_block(&self, tunnel: &str) -> Result<()> {
-        PRODUCT.refresh_dns_block(tunnel)
+        BLOCK.refresh(tunnel)
     }
 
+    // Nothing is ever claimed on macOS (see `claim_announced`), so there is
+    // no claim to refuse an unblock for.
     fn unblock_dns(&self) -> Result<()> {
-        PRODUCT.unblock_dns()
+        BLOCK.unblock()
     }
 
     fn dns_block_matches(&self, tunnel: &str) -> Verified {
-        PRODUCT.dns_block_matches(tunnel)
+        BLOCK.matches(tunnel)
     }
 
-    fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
-        PRODUCT.claim_announced(physical)
+    // The catch-all comes before the network's own resolver for every
+    // name, its announced domains included, so there is nothing to claim:
+    // it changes nothing, and reads from the system each time that the
+    // block and the catch-all are there.
+    fn claim_announced(&self, _physical: &PhysicalNetwork) -> Result<()> {
+        let catch_all = PRODUCT.every_name_servers()?.is_some();
+        match BLOCK.any()? && catch_all {
+            true => Ok(()),
+            false => Err(Error::NotFound),
+        }
     }
 }
