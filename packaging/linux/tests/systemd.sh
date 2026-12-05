@@ -372,6 +372,9 @@ while ! given_up; do
     within 30 "the service neither restarted nor stopped for good" restarted_or_given_up "$pid"
 done
 echo "systemd gave up after $kills kills"
+# At least one restart came between: otherwise the start-up, not the
+# clean-up, could be what removed the routes left before.
+[ "$kills" -ge 2 ] || fail "systemd gave up after $kills kill"
 [ "$(active)" = failed ] || fail "the unit is $(active)"
 ! left_one || fail "the route left before the last kill is still there"
 [ -z "$(tunnel_links)" ] || fail "a tunnel device is left: $(tunnel_links)"
