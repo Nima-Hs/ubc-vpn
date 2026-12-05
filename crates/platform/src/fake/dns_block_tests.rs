@@ -1,9 +1,10 @@
 //! Tests of the fake's DNS block, and that the shared check fails what is
 //! wrong.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::suite::{BlockInterfaces, BlockWorld, Probe, check_dns_block};
+use crate::suite::{BlockInterfaces, BlockWorld, Missing, Probe, check_dns_block};
 use crate::{Dns, DnsBlock, Routes};
 
 use super::*;
@@ -43,6 +44,9 @@ fn fake() -> Fake {
     fake
 }
 
+/// Puts somebody else's rules in place of the usual way.
+type PutTheirs = fn(&Altered, bool) -> std::result::Result<(), Missing>;
+
 /// The fake with a method replaced, or the machine it runs on.
 ///
 /// The counts are of the calls that worked, so that a replacement can be
@@ -64,6 +68,10 @@ struct Altered {
     /// Whether somebody else's rules can be put only once.
     theirs_once: bool,
     theirs_put: AtomicBool,
+    put: Option<PutTheirs>,
+    interfaces: BlockInterfaces<'static>,
+    /// What the check printed.
+    said: Mutex<Vec<String>>,
 }
 
 impl Altered {
@@ -84,6 +92,9 @@ impl Altered {
             watch_blind: false,
             theirs_once: false,
             theirs_put: AtomicBool::new(false),
+            put: None,
+            interfaces: INTERFACES,
+            said: Mutex::new(Vec::new()),
         }
     }
 
@@ -106,7 +117,7 @@ impl Altered {
 
     fn check(&self) {
         let physical = self.fake.capture_physical(GATEWAY).unwrap();
-        check_dns_block(self, &INTERFACES, self, &physical);
+        check_dns_block(self, &self.interfaces, self, &physical);
     }
 }
 
@@ -182,9 +193,12 @@ impl BlockWorld for Altered {
             false => open + self.fake.dns_block_gaps() - gaps,
         }
     }
-    fn put_theirs(&self, _beside: bool) -> std::result::Result<(), &'static str> {
+    fn put_theirs(&self, beside: bool) -> std::result::Result<(), Missing> {
+        if let Some(put) = self.put {
+            return put(self, beside);
+        }
         if self.theirs_put.swap(true, Ordering::SeqCst) && self.theirs_once {
-            return Err("only once");
+            return Err(Missing::Os("only once"));
         }
         self.fake.set_foreign_block(true);
         Ok(())
@@ -206,6 +220,9 @@ impl BlockWorld for Altered {
     }
     fn leave_behind(&self) {
         self.fake.leave_dns_block(OLD);
+    }
+    fn say(&self, line: &str) {
+        self.said.lock().unwrap().push(line.to_string());
     }
 }
 
@@ -255,11 +272,96 @@ fn the_shared_dns_block_check_passes_without_what_an_os_cannot_have() {
     let altered = Altered::new();
     let physical = altered.fake.capture_physical(GATEWAY).unwrap();
     let interfaces = BlockInterfaces {
-        layer2: Err("the OS has none"),
-        ipsec: Err("the OS has none"),
+        layer2: Err(Missing::Os("it has none")),
+        ipsec: Err(Missing::Machine {
+            why: "no keys",
+            tested: "the other runner",
+        }),
         ..INTERFACES
     };
     check_dns_block(&altered, &interfaces, &Alone(&altered), &physical);
+    let said = altered.said.lock().unwrap();
+    let left_out = |line: &str| format!("DNS BLOCK LEFT OUT {line}");
+    let wanted = [
+        "a layer-2 tunnel: the OS cannot: it has none",
+        "an IPsec interface: this machine cannot: no keys; tested instead: the other runner",
+        "somebody else's rules beside ours: the OS cannot: it keeps others out",
+        "somebody else's rules alone: the OS cannot: it keeps others out",
+    ];
+    assert_eq!(*said, wanted.map(left_out));
+}
+
+const NONE: Missing = Missing::Os("it has none");
+
+/// Why this machine cannot have an interface, without saying enough.
+const fn machine(why: &'static str, tested: &'static str) -> Missing {
+    Missing::Machine { why, tested }
+}
+
+#[test]
+fn the_shared_dns_block_check_fails_what_is_left_out_without_saying_enough() {
+    assert_each_fails(&[
+        ("no reason for a layer-2 tunnel", |a| {
+            a.interfaces.layer2 = Err(Missing::Os(""));
+        }),
+        ("no reason for a bridge or a VLAN", |a| {
+            a.interfaces.bridge = Err(Missing::Os(" \n"));
+        }),
+        ("no reason for an IPsec interface", |a| {
+            a.interfaces.ipsec = Err(machine(" ", "the other runner"));
+        }),
+        ("tested nowhere: a lookalike", |a| {
+            a.interfaces.lookalike = Err(machine("no room", " "));
+        }),
+        ("tested nowhere: an unknown type", |a| {
+            a.interfaces.unknown = Err(machine("no room", ""));
+        }),
+        ("every kind is left out", |a| {
+            a.interfaces.layer2 = Err(NONE);
+            a.interfaces.bridge = Err(NONE);
+            a.interfaces.ipsec = Err(NONE);
+            a.interfaces.lookalike = Err(NONE);
+            a.interfaces.unknown = Err(NONE);
+        }),
+        ("no reason for somebody else's rules beside ours", |a| {
+            a.put = Some(|_, _| Err(Missing::Os("")));
+        }),
+        ("no reason for somebody else's rules alone", |a| {
+            a.put = Some(|_, beside| Err(Missing::Os(if beside { "none" } else { " " })));
+        }),
+        ("left behind: somebody else's rules beside ours", |a| {
+            a.put = Some(|a, _| {
+                a.fake.set_foreign_block(true);
+                Err(NONE)
+            });
+        }),
+        ("left behind: somebody else's rules alone", |a| {
+            a.put = Some(|a, beside| {
+                a.fake.set_foreign_block(!beside);
+                Err(NONE)
+            });
+        }),
+    ]);
+}
+
+// One interface cannot stand for two kinds.
+#[test]
+fn the_shared_dns_block_check_fails_one_interface_named_twice() {
+    let twice: [Alter; 9] = [
+        |a| a.interfaces.second = TUNNEL,
+        |a| a.interfaces.loopback = SECOND,
+        |a| a.interfaces.card = TUNNEL,
+        |a| a.interfaces.layer2 = Ok(PHYSICAL_INTERFACE),
+        |a| a.interfaces.bridge = Ok(TAP),
+        |a| a.interfaces.ipsec = Ok(PHYSICAL_INTERFACE),
+        |a| a.interfaces.lookalike = Ok(SECOND),
+        |a| a.interfaces.unknown = Ok(LOOKALIKE),
+        |a| a.interfaces.missing = BRIDGE,
+    ];
+    for (n, alter) in twice.into_iter().enumerate() {
+        let message = failure(alter).unwrap_or_else(|| panic!("passed: {n}"));
+        assert!(message.starts_with("one name twice: "), "{n}: {message}");
+    }
 }
 
 /// A machine whose OS lets nobody else under the product's name.
@@ -272,8 +374,8 @@ impl BlockWorld for Alone<'_> {
     fn leaving_during(&self, interface: &str, change: &mut dyn FnMut()) -> usize {
         self.0.leaving_during(interface, change)
     }
-    fn put_theirs(&self, _beside: bool) -> std::result::Result<(), &'static str> {
-        Err("the OS keeps others out")
+    fn put_theirs(&self, _beside: bool) -> std::result::Result<(), Missing> {
+        Err(Missing::Os("it keeps others out"))
     }
     fn theirs_are_there(&self) -> bool {
         false
@@ -290,6 +392,9 @@ impl BlockWorld for Alone<'_> {
     }
     fn leave_behind(&self) {
         self.0.leave_behind();
+    }
+    fn say(&self, line: &str) {
+        BlockWorld::say(self.0, line);
     }
 }
 

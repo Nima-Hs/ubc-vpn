@@ -16,6 +16,7 @@
 //! machine, behave the same is left to each real implementation's own tests.
 
 use std::fmt::Debug;
+use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -541,11 +542,46 @@ pub struct Probe<'a> {
     pub port: u16,
 }
 
+/// Why [`check_dns_block`] leaves something out.
+///
+/// No text may be blank. Each is printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// The OS cannot have it, on any machine.
+    Os(&'static str),
+    /// This machine cannot have it, though the OS can.
+    Machine {
+        /// Why this machine cannot.
+        why: &'static str,
+        /// Where it is tested instead, such as another runner.
+        tested: &'static str,
+    },
+}
+
+impl Missing {
+    /// Prints that `what` is left out, and why.
+    fn say(&self, what: &str, world: &dyn BlockWorld) {
+        let given = |text: &str| !text.trim().is_empty();
+        let line = match self {
+            Self::Os(why) => {
+                assert!(given(why), "no reason for {what}");
+                format!("the OS cannot: {why}")
+            }
+            Self::Machine { why, tested } => {
+                assert!(given(why), "no reason for {what}");
+                assert!(given(tested), "tested nowhere: {what}");
+                format!("this machine cannot: {why}; tested instead: {tested}")
+            }
+        };
+        world.say(&format!("DNS BLOCK LEFT OUT {what}: {line}"));
+    }
+}
+
 /// The interfaces [`check_dns_block`] sends packets by.
 ///
-/// An `Err` says why the OS or the test machine cannot have such an interface,
-/// and that kind is then left out. Every other one must be real, so that a
-/// kind cannot be left out by mistake.
+/// An `Err` says why there is no such interface, and that kind is then left
+/// out. Not all five may be. Every other one must be real and have a name of
+/// its own, so that a kind cannot be left out by mistake.
 #[derive(Debug, Clone, Copy)]
 pub struct BlockInterfaces<'a> {
     /// A software tunnel, as the product's.
@@ -557,15 +593,15 @@ pub struct BlockInterfaces<'a> {
     /// A network card, or what is the same to the OS.
     pub card: &'a str,
     /// A layer-2 tunnel (TAP).
-    pub layer2: std::result::Result<&'a str, &'static str>,
+    pub layer2: std::result::Result<&'a str, Missing>,
     /// A bridge or a VLAN.
-    pub bridge: std::result::Result<&'a str, &'static str>,
+    pub bridge: std::result::Result<&'a str, Missing>,
     /// An interface of the OS's own IPsec.
-    pub ipsec: std::result::Result<&'a str, &'static str>,
+    pub ipsec: std::result::Result<&'a str, Missing>,
     /// One named like a software tunnel that is not one.
-    pub lookalike: std::result::Result<&'a str, &'static str>,
+    pub lookalike: std::result::Result<&'a str, Missing>,
     /// One of a type the product does not know.
-    pub unknown: std::result::Result<&'a str, &'static str>,
+    pub unknown: std::result::Result<&'a str, Missing>,
     /// The name of no interface.
     pub missing: &'a str,
 }
@@ -588,9 +624,10 @@ pub trait BlockWorld {
     ///
     /// # Errors
     ///
-    /// Why the OS cannot have them: it keeps others out, or cannot tell whose
-    /// the rules are. The steps that need them are then left out.
-    fn put_theirs(&self, beside: bool) -> std::result::Result<(), &'static str>;
+    /// Why they cannot be there: the OS keeps others out, or cannot tell whose
+    /// the rules are. Nothing is left behind, and the steps that need them are
+    /// left out. Where they could be there and could not be put, it panics.
+    fn put_theirs(&self, beside: bool) -> std::result::Result<(), Missing>;
 
     /// Whether the rules of [`BlockWorld::put_theirs`] are there.
     fn theirs_are_there(&self) -> bool;
@@ -609,6 +646,12 @@ pub trait BlockWorld {
 
     /// Leaves things as a process that died with the block in effect does.
     fn leave_behind(&self);
+
+    /// Prints `line` where it is seen in the log of a test that passes.
+    fn say(&self, line: &str) {
+        // Not `eprintln!`, which such a test's log leaves out.
+        let _ = writeln!(std::io::stderr(), "{line}");
+    }
 }
 
 /// Checks full mode's DNS block.
@@ -633,16 +676,39 @@ pub fn check_dns_block(
         ..
     } = interfaces;
     let kinds = [
-        interfaces.layer2,
-        interfaces.bridge,
-        interfaces.ipsec,
-        interfaces.lookalike,
-        interfaces.unknown,
+        ("a layer-2 tunnel", interfaces.layer2),
+        ("a bridge or a VLAN", interfaces.bridge),
+        ("an IPsec interface", interfaces.ipsec),
+        ("a lookalike", interfaces.lookalike),
+        ("an unknown type", interfaces.unknown),
     ];
-    let blocked_ones: Vec<&str> = std::iter::once(card)
-        .chain(kinds.into_iter().flatten())
-        .collect();
+    let mut blocked_ones = vec![card];
+    for (what, kind) in kinds {
+        match kind {
+            Ok(name) => blocked_ones.push(name),
+            Err(missing) => missing.say(what, world),
+        }
+    }
+    assert!(blocked_ones.len() > 1, "every kind is left out");
     let free = [tunnel, second, loopback];
+    let mut names = [&free[..], &blocked_ones, &[missing]].concat();
+    names.sort_unstable();
+    assert!(
+        names.is_sorted_by(|a, b| a < b),
+        "one name twice: {names:?}"
+    );
+    let put_theirs = |beside: bool| match world.put_theirs(beside) {
+        Ok(()) => true,
+        Err(missing) => {
+            let what = match beside {
+                true => "somebody else's rules beside ours",
+                false => "somebody else's rules alone",
+            };
+            missing.say(what, world);
+            assert!(!world.theirs_are_there(), "left behind: {what}");
+            false
+        }
+    };
 
     // The numbers, not `DNS_PORTS`, so a wrong one there fails.
     let dns_ports = &[53, 853];
@@ -743,7 +809,7 @@ pub fn check_dns_block(
     blocked("moved");
 
     // Somebody else's rules beside ours.
-    if world.put_theirs(true).is_ok() {
+    if put_theirs(true) {
         let refused = dns.block_dns(second);
         let refreshed = dns.refresh_dns_block(second);
         let matches = dns.dns_block_matches(second);
@@ -774,7 +840,7 @@ pub fn check_dns_block(
     all_leave("unblocked");
 
     // Somebody else's rules alone.
-    if world.put_theirs(false).is_ok() {
+    if put_theirs(false) {
         let refused = dns.block_dns(tunnel);
         let there = world.theirs_are_there();
         let matches = dns.dns_block_matches(tunnel);
