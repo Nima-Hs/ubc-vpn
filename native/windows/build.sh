@@ -158,15 +158,25 @@ locked_source() {
 
 # Downloads that source package into out/source, and checks it against
 # sources.lock and against the signature of an MSYS2 packager.
+#
+# One an earlier run kept in cache/sources is used instead of a download, and
+# checked the same way, so nothing kept there can change what is built.
 fetch_source() {
-    curl -fsSL -o "$work/sources/$srcfile" "$SOURCES/$srcfile" &&
-        curl -fsSL -o "$work/sources/$srcfile.sig" "$SOURCES/$srcfile.sig" ||
-        die "cannot download the source of $pkg from $SOURCES/$srcfile"
+    local kept=$here/cache/sources
+    if [ -f "$kept/$srcfile" ] && [ -f "$kept/$srcfile.sig" ]; then
+        cp "$kept/$srcfile" "$kept/$srcfile.sig" "$work/sources/"
+    else
+        curl -fsSL -o "$work/sources/$srcfile" "$SOURCES/$srcfile" &&
+            curl -fsSL -o "$work/sources/$srcfile.sig" "$SOURCES/$srcfile.sig" ||
+            die "cannot download the source of $pkg from $SOURCES/$srcfile"
+    fi
     [ "$(sha256 "$work/sources/$srcfile")" = "$srcsha" ] ||
         die "$srcfile does not have the SHA-256 in sources.lock"
     gpg --homedir "$work/gnupg" --no-permission-warning --batch --quiet --verify \
         "$work/sources/$srcfile.sig" "$work/sources/$srcfile" ||
         die "the signature of $srcfile is not from an MSYS2 packager"
+    mkdir -p "$kept"
+    cp "$work/sources/$srcfile" "$work/sources/$srcfile.sig" "$kept/"
     mv "$work/sources/$srcfile" "$out/source/"
 }
 
