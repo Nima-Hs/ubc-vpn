@@ -1,8 +1,9 @@
 //! Windows: the channel is a named pipe, and the well-known folders come from
 //! the shell's known-folder API. Routes and the tunnel's address go through
 //! the IP Helper API (`routes`), split DNS through name resolution policy
-//! rules (`dns`), and network and sleep events through the IP Helper and
-//! power notifications (`events`); each module says how.
+//! rules (`dns`), full mode's DNS block through the Windows Filtering Platform
+//! (`dns_block`, `filter_engine`), and network and sleep events through the IP
+//! Helper and power notifications (`events`); each module says how.
 //!
 //! How the pipe keeps the channel's promises:
 //!
@@ -38,11 +39,18 @@
 //! is open, so closing the listener also closes the connections it accepted.
 
 mod dns;
+mod dns_block;
+#[cfg(test)]
+mod dns_block_tests;
+mod dns_https;
 #[cfg(test)]
 mod dns_tests;
 mod events;
 #[cfg(test)]
 mod events_tests;
+mod filter_engine;
+#[cfg(test)]
+mod filter_engine_tests;
 #[cfg(test)]
 mod full_tunnel_tests;
 pub mod install;
@@ -116,7 +124,7 @@ pub(crate) fn native(mode: Mode) -> Result<Platform> {
     let paths = paths(mode, &me)?;
     Ok(Platform {
         routes: Arc::new(routes::WinRoutes::new(mode, &paths)),
-        dns: Arc::new(dns::WinDns),
+        dns: Arc::new(dns::WinDns::new()),
         events: Arc::new(events::WinEvents),
         paths,
         transport: Arc::new(PipeTransport { mode, me }),

@@ -1,0 +1,5 @@
+dns block
+dns block weak host
+dns block session
+dns block interfaces
+dns block known servers

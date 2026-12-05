@@ -59,6 +59,7 @@ pub mod suite;
 pub mod terminal;
 #[cfg(unix)]
 mod unix;
+#[cfg(any(test, not(windows)))]
 mod unsupported;
 
 #[cfg(target_os = "linux")]

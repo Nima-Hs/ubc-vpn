@@ -20,10 +20,14 @@
 //!   namespace `.`: every name not under a split domain goes to its
 //!   resolvers. Another program's rule for `.` is reported, and not fought;
 //!   it takes none of the split names, which are more specific.
+//! - **The DNS block** of full mode is in `dns_block`. What it does not see is
+//!   a lookup over HTTPS, which Windows makes only to a server it knows, so
+//!   [`Dns::dns_block_possible`] reads whether a rule of somebody else's asks
+//!   one outside the tunnel (`dns_https`).
 //! - **Tests** use identifiers of their own (`TEST_RULES`, `TEST_CATCH_ALL`),
 //!   so no test can touch the rules of a product in use on the same machine.
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
@@ -37,9 +41,10 @@ use windows_sys::Win32::System::Registry::{
     RegDeleteTreeW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 
+use super::dns_block::{Block, System};
 use super::security::{Descriptor, os_error, sid_text, wide};
-use crate::unsupported::Native;
-use crate::{Dns, Error, PhysicalNetwork, Result, SplitDns, Verified};
+use super::{dns_https, filter_engine, routes};
+use crate::{Dns, DnsBlock, Error, PhysicalNetwork, Result, SplitDns, Verified};
 
 /// Where the DNS client reads local rules.
 pub(super) const LOCAL: &str =
@@ -465,7 +470,18 @@ fn owner(key: &Key) -> Result<String> {
     sid
 }
 
-pub(crate) struct WinDns;
+/// Windows' DNS client, and the block of DNS outside the tunnel.
+pub(crate) struct WinDns {
+    block: Block<filter_engine::Windows>,
+}
+
+impl WinDns {
+    /// Opens and changes nothing.
+    pub(crate) fn new() -> Self {
+        let block = Block::new(filter_engine::Windows);
+        Self { block }
+    }
+}
 
 impl Dns for WinDns {
     fn set_split_dns(&self, _tunnel: &str, dns: &SplitDns) -> Result<()> {
@@ -568,25 +584,65 @@ impl Dns for WinDns {
             .any(|(_, names)| names.iter().any(|name| name.trim() == ".")))
     }
 
+    fn dns_block_possible(&self) -> Result<DnsBlock> {
+        let mut asked = Vec::new();
+        for (id, _) in others()? {
+            let key = open(&format!(r"{LOCAL}\{id}"), KEY_READ)?;
+            let list = key.map(|key| value(&key, "GenericDNSServers"));
+            if let Some((_, data)) = list.transpose()?.flatten() {
+                let lists = strings(&data).into_iter();
+                asked.extend(lists.flat_map(|list| dns_https::servers_in(&list)));
+            }
+        }
+        if asked.is_empty() {
+            return Ok(DnsBlock::Possible);
+        }
+        let known = known_servers()?;
+        let interfaces = self.block.system().interfaces()?;
+        let tunnels = interfaces.iter().filter(|one| one.is_layer3_tunnel());
+        let free: Vec<u64> = tunnels.map(|one| one.luid).collect();
+        let table = routes::networks()?;
+        Ok(
+            match dns_https::asks_outside(&asked, &known, &table, &free) {
+                true => DnsBlock::OtherPort,
+                false => DnsBlock::Possible,
+            },
+        )
+    }
+
     fn block_dns(&self, tunnel: &str) -> Result<()> {
-        Native.block_dns(tunnel)
+        self.block.set(tunnel)
     }
 
     fn refresh_dns_block(&self, tunnel: &str) -> Result<()> {
-        Native.refresh_dns_block(tunnel)
+        self.block.refresh(tunnel)
     }
 
+    /// Never refuses for a claim: the catch-all takes the names a network
+    /// announces, so there is nothing else to take back.
     fn unblock_dns(&self) -> Result<()> {
-        Native.unblock_dns()
+        self.block.clear()
     }
 
     fn dns_block_matches(&self, tunnel: &str) -> Verified {
-        Native.dns_block_matches(tunnel)
+        self.block.matches(tunnel)
     }
 
-    fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
-        Native.claim_announced(physical)
+    /// Changes nothing: the catch-all takes the names a network announces.
+    fn claim_announced(&self, _physical: &PhysicalNetwork) -> Result<()> {
+        match self.block.is_there()? && read_rule(CATCH_ALL)?.is_some() {
+            true => Ok(()),
+            false => Err(Error::NotFound),
+        }
     }
+}
+
+/// The resolvers Windows knows to answer over HTTPS.
+pub(super) fn known_servers() -> Result<Vec<IpAddr>> {
+    let key = open(dns_https::KNOWN, KEY_READ)?;
+    let names = key.map(|key| subkeys(&key)).transpose()?;
+    let names = names.unwrap_or_default().into_iter();
+    Ok(names.filter_map(|name| name.parse().ok()).collect())
 }
 
 /// The catch-all rule for `resolvers`: the namespace `.`, which every name

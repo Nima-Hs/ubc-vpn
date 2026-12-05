@@ -51,6 +51,7 @@ use windows_sys::Win32::Networking::WinSock::{
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
+use super::dns_https::Route;
 use super::security::{os_error, wide};
 use crate::journal::{Boot, Journal, Prefix, Row, Store};
 use crate::network::{Zoned, known_servers};
@@ -524,6 +525,22 @@ fn dad_state(state: NL_DAD_STATE) -> DadState {
         IpDadStateDuplicate => DadState::Duplicate,
         _ => DadState::Invalid,
     }
+}
+
+/// The network, length and interface of every route, of both families.
+pub(super) fn networks() -> Result<Vec<Route>> {
+    let mut networks = Vec::new();
+    for family in [AF_INET, AF_INET6] {
+        let rows = routes_of(family)?;
+        networks.extend(rows.iter().filter_map(|row| {
+            Some(Route {
+                network: ip_of(&row.DestinationPrefix.Prefix)?,
+                prefix_len: row.DestinationPrefix.PrefixLength,
+                interface: value(&row.InterfaceLuid),
+            })
+        }));
+    }
+    Ok(networks)
 }
 
 /// The route the system would use to reach `dest`.
