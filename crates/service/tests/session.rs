@@ -16,11 +16,13 @@ use ubc_vpn_service::DNS_UNCONFIRMED;
 
 const ACCEPTED: Result<ResponseBody, ErrorCode> = Ok(ResponseBody::Accepted);
 /// What start-up does, and what each connect does before the tunnel exists.
-const BEFORE_OPEN: [Op; 5] = [
+const BEFORE_OPEN: [Op; 7] = [
     Op::ClearSplitDns,
     Op::RemoveAllRoutes,
+    Op::UnblockDns,
     Op::ClearSplitDns,
     Op::RemoveAllRoutes,
+    Op::UnblockDns,
     Op::CapturePhysical,
 ];
 /// Configuring the device, applying, then one check per subnet, the gateway,
@@ -36,11 +38,12 @@ const AFTER_OPEN: [Op; 9] = [
     Op::VerifyRoute,
     Op::VerifyDns,
 ];
-const TEARDOWN: [Op; 4] = [
+const TEARDOWN: [Op; 5] = [
     Op::ClearSplitDns,
     Op::RemoveTunnelRoutes,
     Op::RemoveGatewayRoute,
     Op::RemoveAllRoutes,
+    Op::UnblockDns,
 ];
 
 fn failed_with(state: &ConnState, expected: ErrorCode) -> bool {
@@ -69,7 +72,7 @@ fn connect_applies_in_order_and_verifies_before_connected() {
     let state = connected(&mut alice);
     assert_eq!(rig.spy.opens()[0].1, BEFORE_OPEN, "before the tunnel");
     assert_eq!(
-        rig.fake.calls()[5..],
+        rig.fake.calls()[7..],
         AFTER_OPEN,
         "by the time of the event"
     );
@@ -199,7 +202,7 @@ fn each_refusal_has_its_code_and_leaves_nothing_behind() {
     for (body, code) in refused {
         assert_eq!(alice.ask(body), Err(code));
     }
-    assert_eq!(rig.fake.calls().len(), 2, "only the start-up cleanup ran");
+    assert_eq!(rig.fake.calls().len(), 3, "only the start-up cleanup ran");
     assert!(rig.spy.opens().is_empty());
 
     // Refused by the gateway.
@@ -540,7 +543,7 @@ fn a_dns_server_outside_the_subnets_gets_its_own_route() {
         Op::VerifyRoute,
         Op::VerifyDns,
     ];
-    assert_eq!(rig.fake.calls()[5..], after_open);
+    assert_eq!(rig.fake.calls()[7..], after_open);
 
     assert_eq!(alice.ask(RequestBody::Disconnect), ACCEPTED);
     assert_eq!(
@@ -569,7 +572,7 @@ fn without_dns_domains_no_dns_is_set_and_no_server_is_routed() {
         Op::VerifyRoute,
         Op::VerifyRoute,
     ];
-    assert_eq!(rig.fake.calls()[5..], after_open);
+    assert_eq!(rig.fake.calls()[7..], after_open);
 }
 
 /// Connects against a gateway that assigns `servers` and returns the rig and

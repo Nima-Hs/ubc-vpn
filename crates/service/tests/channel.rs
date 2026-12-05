@@ -396,12 +396,13 @@ fn start_up_cleans_up_before_it_listens() {
     rig.fake.add_gateway_route(gateway, &physical).unwrap();
     rig.fake.add_tunnel_routes("old0", &subnets).unwrap();
     rig.fake.set_split_dns("old0", &dns).unwrap();
+    rig.fake.leave_dns_block("old0");
 
     let broken = Some(Error::PermissionDenied);
     rig.fake.set_failure(Op::Listen, broken);
     assert!(rig.start().is_err());
     assert_eq!(rig.fake.applied(), Applied::default());
-    let cleanup = [Op::ClearSplitDns, Op::RemoveAllRoutes];
+    let cleanup = [Op::ClearSplitDns, Op::RemoveAllRoutes, Op::UnblockDns];
     assert_eq!(rig.fake.calls()[4..], cleanup);
 }
 
@@ -447,6 +448,7 @@ fn the_clean_up_removes_what_a_crash_left_and_reports_a_failure() {
         rig.fake.add_tunnel_routes("old0", &subnets).unwrap();
         rig.fake.set_split_dns("old0", &dns).unwrap();
         rig.fake.set_catch_all_dns(&dns.resolvers).unwrap();
+        rig.fake.leave_dns_block("old0");
     };
 
     leave_some();
