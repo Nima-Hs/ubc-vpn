@@ -112,6 +112,9 @@ fn arrives(tun: &Tun, dest: impl Into<IpAddr>) -> bool {
         }
         let mut packet = [0u8; 2048];
         let read = rustix::io::read(&tun.fd, &mut packet[..]).expect("read");
+        // The wire is Ethernet: its frames start with a 14-byte header.
+        let header = if tun.ethernet { 14 } else { 0 };
+        let (packet, read) = (&packet[header..], read.saturating_sub(header));
         let to = match (packet[0] >> 4, dest) {
             (4, IpAddr::V4(v4)) if read >= 20 => packet[16..20] == v4.octets(),
             (6, IpAddr::V6(v6)) if read >= 40 => packet[24..40] == v6.octets(),
@@ -326,7 +329,9 @@ fn the_ipv6_block_is_removed_with_the_tunnel_gone() {
 // Security rule: another VPN's routing rules are seen, as `wg-quick` and
 // Mullvad set them, IPv4 and IPv6: a rule, for whichever packets, to a table
 // that takes everything. A table no rule asks, and one that takes only some
-// networks, as Tailscale's without an exit node, are not that.
+// networks, as Tailscale's without an exit node, are not that, unless the
+// route that takes everything is on another tunnel: that is foreign in any
+// table, since the DNS block lets that tunnel through.
 #[test]
 fn another_vpns_rules_are_seen() {
     as_root("full tunnel rules", "another_vpns_rules_are_seen", || {
@@ -340,9 +345,18 @@ fn another_vpns_rules_are_seen() {
         ip_ok(&["-4", "route", "del", "default", "dev", dev, "metric", "50"]);
         assert!(!foreign(), "and gone again");
         for (family, some) in [("-4", "198.51.100.0/24"), ("-6", "2001:db8:7::/48")] {
+            let on = |verb, net, dev| {
+                ip_ok(&[family, "route", verb, net, "dev", dev, "table", "51820"]);
+            };
+            on("add", "default", dev);
+            assert!(
+                foreign(),
+                "{family}: another tunnel's, in a table no rule asks"
+            );
+            on("del", "default", dev);
+            // The rules alone, on a device that is not a tunnel.
             let rule = |verb| ip_ok(&[family, "rule", verb, "fwmark", "51820", "table", "51820"]);
-            let route =
-                |verb, net| ip_ok(&[family, "route", verb, net, "dev", dev, "table", "51820"]);
+            let route = |verb, net| on(verb, net, WIRE);
             route("add", "default");
             assert!(!foreign(), "{family}: a table no rule asks");
             rule("add");
