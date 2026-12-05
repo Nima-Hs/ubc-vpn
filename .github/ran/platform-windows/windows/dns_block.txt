@@ -7,3 +7,4 @@ dns block inbound
 dns block killed
 dns block https
 dns block hyperv
+dns block suite

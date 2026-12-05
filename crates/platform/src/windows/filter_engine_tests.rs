@@ -46,7 +46,7 @@ impl System for Hiding {
 }
 
 /// Whether this may change the machine's filters. Elsewhere it is skipped.
-fn on_runner() -> bool {
+pub(super) fn on_runner() -> bool {
     std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
 }
 
@@ -57,7 +57,7 @@ fn network(adapter: &str) -> u8 {
 }
 
 /// The address `host` in `adapter`'s network.
-fn address(adapter: &str, v6: bool, host: u8) -> IpAddr {
+pub(super) fn address(adapter: &str, v6: bool, host: u8) -> IpAddr {
     let number = network(adapter);
     let text = match v6 {
         true => format!("2001:db8:{number}::{host:x}"),
@@ -72,35 +72,38 @@ fn netsh(arguments: &[&str]) {
 }
 
 /// Creates the adapters, each with an address of both families.
-fn adapters(wintun: &Wintun) -> Vec<super::wintun::Adapter<'_>> {
-    let adapters = [TUNNEL, SECOND, HIDDEN].map(|name| {
-        let adapter = wintun.adapter(name);
-        let own = address(name, false, 2).to_string();
-        let mask = "255.255.255.0";
-        netsh(&[
-            "interface",
-            "ipv4",
-            "add",
-            "address",
-            name,
-            &own,
-            mask,
-            "store=active",
-        ]);
-        let own = format!("{}/64", address(name, true, 2));
-        netsh(&[
-            "interface",
-            "ipv6",
-            "add",
-            "address",
-            name,
-            &own,
-            "store=active",
-        ]);
-        adapter
-    });
+pub(super) fn adapters<'a>(wintun: &'a Wintun, names: &[&str]) -> Vec<super::wintun::Adapter<'a>> {
+    let adapters: Vec<_> = names
+        .iter()
+        .map(|&name| {
+            let adapter = wintun.adapter(name);
+            let own = address(name, false, 2).to_string();
+            let mask = "255.255.255.0";
+            netsh(&[
+                "interface",
+                "ipv4",
+                "add",
+                "address",
+                name,
+                &own,
+                mask,
+                "store=active",
+            ]);
+            let own = format!("{}/64", address(name, true, 2));
+            netsh(&[
+                "interface",
+                "ipv6",
+                "add",
+                "address",
+                name,
+                &own,
+                "store=active",
+            ]);
+            adapter
+        })
+        .collect();
     let deadline = Instant::now() + Duration::from_secs(20);
-    for name in [TUNNEL, SECOND, HIDDEN] {
+    for &name in names {
         for v6 in [false, true] {
             while UdpSocket::bind((address(name, v6, 2), 0)).is_err() {
                 assert!(Instant::now() < deadline, "{name} has no address");
@@ -108,11 +111,11 @@ fn adapters(wintun: &Wintun) -> Vec<super::wintun::Adapter<'_>> {
             }
         }
     }
-    Vec::from(adapters)
+    adapters
 }
 
 /// Whether `packet` is for `port` at `to`.
-fn is_for(packet: &[u8], to: IpAddr, port: u16) -> bool {
+pub(super) fn is_for(packet: &[u8], to: IpAddr, port: u16) -> bool {
     let (dest, ports): (&[u8], usize) = match to {
         IpAddr::V4(_) if packet.len() > 24 && packet[0] >> 4 == 4 => {
             (&packet[16..20], usize::from(packet[0] & 15) * 4)
@@ -145,7 +148,7 @@ fn seen(adapter: &str, to: SocketAddr, send: &dyn Fn()) -> bool {
 }
 
 /// Whether a new connection to `port` is seen to leave by `adapter`.
-fn leaves(adapter: &str, v6: bool, tcp: bool, port: u16) -> bool {
+pub(super) fn leaves(adapter: &str, v6: bool, tcp: bool, port: u16) -> bool {
     let to = SocketAddr::new(address(adapter, v6, 9), port);
     seen(adapter, to, &|| {
         // Whether the system reports a refusal does not matter here.
@@ -177,8 +180,8 @@ fn dns_leaves_by_tunnels_alone() {
     }
     let _turn = turn();
     let Some(wintun) = wintun() else { return };
-    let _adapters = adapters(&wintun);
-    for name in [TUNNEL, SECOND, HIDDEN] {
+    let _adapters = adapters(&wintun, &[TUNNEL, SECOND, HIDDEN]);
+    for &name in names {
         check(name, &[53, 853], true, "before");
     }
     let open = UdpSocket::bind((address(HIDDEN, false, 2), 0)).unwrap();
@@ -218,7 +221,7 @@ fn a_tunnels_address_does_not_carry_dns_out_elsewhere() {
     }
     let _turn = turn();
     let Some(wintun) = wintun() else { return };
-    let _adapters = adapters(&wintun);
+    let _adapters = adapters(&wintun, &[TUNNEL, SECOND, HIDDEN]);
     for name in [TUNNEL, HIDDEN] {
         for family in ["ipv4", "ipv6"] {
             netsh(&[
@@ -254,7 +257,7 @@ fn what_is_blocked_is_read_back_and_goes_with_the_session() {
     }
     let _turn = turn();
     let Some(wintun) = wintun() else { return };
-    let _adapters = adapters(&wintun);
+    let _adapters = adapters(&wintun, &[TUNNEL, SECOND, HIDDEN]);
     let is_ours = |found: &Found| {
         found.has_provider
             || found.sublayers.iter().any(|one| one.key == SUBLAYER)
@@ -323,7 +326,7 @@ fn a_wintun_adapter_is_a_layer_3_tunnel_and_the_rest_are_not() {
         let found = found.unwrap_or_else(|| panic!("no interface {card}"));
         assert!(!found.is_layer3_tunnel(), "the card: {found:?}");
     }
-    let _adapters = adapters(&wintun);
+    let _adapters = adapters(&wintun, &[TUNNEL, SECOND, HIDDEN]);
     let ours = luid(TUNNEL).unwrap();
     let after = Windows.interfaces().unwrap();
     let found = after.iter().find(|one| one.luid == ours).unwrap();
@@ -366,7 +369,7 @@ fn the_hyperv_rules_are_written_read_back_and_removed() {
     }
     let _turn = turn();
     let Some(wintun) = wintun() else { return };
-    let _adapters = adapters(&wintun);
+    let _adapters = adapters(&wintun, &[TUNNEL, SECOND, HIDDEN]);
     let seen = hyperv_firewall::read().unwrap();
     println!("Hyper-V firewall: {seen:?}");
     let Some(seen) = seen else {
@@ -533,7 +536,7 @@ fn a_flow_that_began_inbound_carries_no_dns_out() {
     }
     let _turn = turn();
     let Some(wintun) = wintun() else { return };
-    let _adapters = adapters(&wintun);
+    let _adapters = adapters(&wintun, &[TUNNEL, SECOND, HIDDEN]);
     assert!(answer_leaves(), "before");
     let block = Block::new(Hiding);
     assert_eq!(block.set(TUNNEL), Ok(()));
@@ -578,7 +581,7 @@ fn a_killed_process_leaves_nothing_behind() {
     }
     let _turn = turn();
     let Some(wintun) = wintun() else { return };
-    let _adapters = adapters(&wintun);
+    let _adapters = adapters(&wintun, &[TUNNEL, SECOND, HIDDEN]);
     let name = "os::filter_engine_tests::holds_a_block_until_killed";
     let mut child = Child(
         Command::new(std::env::current_exe().unwrap())
