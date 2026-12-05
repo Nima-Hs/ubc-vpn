@@ -80,7 +80,13 @@ export const UNPACKED_APP = "Contents/Resources/app";
 
 /** What the installer unpacks where only root can change it. */
 const SCRIPT_FILES = ["policy.json", "postinstall", "service"];
-const SERVICE_FILES = [...LIBRARIES, "ownership.sh", "ubc-vpn-service", "uninstall.sh"].sort();
+const SERVICE_FILES = [
+    ...LIBRARIES,
+    "ownership.sh",
+    "ubc-vpn-service",
+    "uninstall.sh",
+    "update.sh",
+].sort();
 
 /** The one component's identifier, the app's id. */
 const IDENTIFIER = "io.github.nima-hs.ubc-vpn";
@@ -187,6 +193,7 @@ function checkPackage(pkg) {
             join(component, "PackageInfo"),
             join(scripts, "postinstall"),
             join(service, "uninstall.sh"),
+            join(service, "update.sh"),
             join(service, "ownership.sh"),
             join(service, "ubc-vpn-service"),
             join(service, "libopenconnect.5.dylib"),

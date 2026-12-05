@@ -287,6 +287,90 @@ stranger status > /dev/null 2>&1 || status=$?
 [ ! -e "$FOLDER.old" ] && [ ! -e "$FOLDER.next" ] || fail "the update left a folder behind"
 ran "update over itself"
 
+# --- 8b. The update script installs only its own checked copy -------------------
+
+# As the app runs it once the prompt is approved, with sudo in place of the
+# prompt. tests/update.sh tests each of its rules with stand-ins; this is the
+# installed script, as root, with the real installer.
+HELPER=$FOLDER/update.sh
+[ "$(owner_and_mode "$HELPER")" = "0:0 755" ] || fail "$HELPER is $(owner_and_mode "$HELPER")"
+update_with() {
+    sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash -p "$HELPER" "$@"
+}
+# A process that is not this shell's child, so none is left a zombie.
+detached() { "$@" > /dev/null 2>&1 & echo $!; }
+version_installed() { pkgutil --pkg-info "$LABEL" | sed -n 's/^version: //p'; }
+no_copy_left() {
+    [ -z "$(sudo find "$DATA" -maxdepth 1 -name 'update.*')" ] || fail "$1: a copy was left"
+}
+# <status> <about> <args>...: refused with that status, nothing installed.
+refused() {
+    local want=$1 about=$2 status=0 before
+    shift 2
+    before=$(version_installed)
+    update_with "$@" || status=$?
+    [ "$status" = "$want" ] || fail "$about: exit $status, not $want"
+    [ "$(version_installed)" = "$before" ] || fail "$about: it installed"
+    no_copy_left "$about"
+}
+
+# The next version: the same package, its records saying one more, in a folder
+# the user can write, as the app's download is.
+version=$(version_installed)
+next=$version.1
+nextdir=$(mktemp -d "$work/next-XXXXXX")
+rmdir "$nextdir"
+pkgutil --expand "$pkg" "$nextdir"
+sed -i '' "s/version=\"$version\"/version=\"$next\"/g" \
+    "$nextdir/Distribution" "$nextdir/$LABEL.pkg/PackageInfo"
+grep -qF "version=\"$next\"" "$nextdir/$LABEL.pkg/PackageInfo" ||
+    fail "the next package's version was not set"
+user=$(mktemp -d "$work/user-XXXXXX")
+next_pkg=$user/ubc-vpn-$next-arm64.pkg
+pkgutil --flatten "$nextdir" "$next_pkg"
+size=$(stat -f %z "$next_pkg")
+hash=$(shasum -a 256 "$next_pkg" | cut -d' ' -f1)
+cp "$next_pkg" "$user/kept.pkg"
+
+status=0
+env -i PATH=/usr/bin:/bin /bin/bash -p "$HELPER" "$next_pkg" "$size" "$hash" 99999 ||
+    status=$?
+[ "$status" = 1 ] || fail "not root: exit $status, not 1"
+refused 2 "no arguments"
+refused 2 "a size that is not a number" "$next_pkg" 12ab "$hash" 99999
+refused 5 "a wrong hash" "$next_pkg" "$size" "$(shasum -a 256 "$pkg" | cut -d' ' -f1)" 99999
+ln -s "$next_pkg" "$user/link.pkg"
+refused 5 "a link" "$user/link.pkg" "$size" "$hash" 99999
+{ cat "$next_pkg"; head -c 1048576 /dev/zero; } > "$user/big.pkg"
+refused 5 "a bigger file" "$user/big.pkg" "$size" "$hash" 99999
+sudo chmod 775 "$FOLDER"
+refused 3 "a service folder others can change" "$next_pkg" "$size" "$hash" 99999
+sudo chmod 755 "$FOLDER"
+app=$(detached sleep 120)
+refused 4 "an app that does not quit" "$next_pkg" "$size" "$hash" "$app"
+kill "$app"
+# Swapped for another file while the app quits, after the hash was given.
+app=$(detached sh -c 'sleep 2; cp "$1" "$2"' swap "$pkg" "$next_pkg")
+refused 5 "a package swapped after its hash was given" "$next_pkg" "$size" "$hash" "$app"
+cp "$user/kept.pkg" "$next_pkg"
+
+state=$(sha "$STATE")
+before=$(job_setting pid)
+app=$(detached sleep 3)
+update_with "$next_pkg" "$size" "$hash" "$app"
+[ "$(version_installed)" = "$next" ] || fail "the update installed $(version_installed), not $next"
+[ "$(sha "$STATE")" = "$state" ] || fail "the update changed state.json"
+[ "$(job_setting pid)" != "$before" ] || fail "the update did not start the service again"
+service_is_right
+files_are_right
+who_can_change
+no_copy_left "the update"
+cmp "$next_pkg" "$user/kept.pkg" || fail "the update changed the user's file"
+sudo grep -F 'ubc-vpn update: installed' /var/log/install.log ||
+    fail "the update script's messages are not in /var/log/install.log"
+rm -rf "$nextdir" "$user"
+ran "update script"
+
 # --- 9. The script is safe to repeat ------------------------------------------
 
 scripts=$(mktemp -d "$work/scripts-XXXXXX")

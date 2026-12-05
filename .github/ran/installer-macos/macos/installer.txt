@@ -25,3 +25,4 @@ failed first install, removal fails
 install again
 nothing else changed in /usr/local
 nothing runs from the app
+update script

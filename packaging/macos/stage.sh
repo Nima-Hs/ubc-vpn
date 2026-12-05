@@ -22,8 +22,8 @@
 #                   postinstall  the script
 #                   policy.json  the policy `ubc-vpn-service install` copies
 #                   service/     the service, the libraries it loads, the
-#                                uninstall script, and ownership.sh, which
-#                                both scripts source
+#                                uninstall and update scripts, and
+#                                ownership.sh, which the scripts source
 #
 # Everything is a real file: the service refuses to run beside a link, and
 # bundle.sh's link for the linker is left out. The ad-hoc signatures the linker
@@ -69,6 +69,7 @@ find "$native/lib" -maxdepth 1 -type f -name '*.dylib' -exec cp {} "$scripts/ser
 
 cp "$root/packaging/macos/scripts/postinstall" "$scripts/"
 cp "$root/packaging/macos/uninstall.sh" "$scripts/service/"
+cp "$root/packaging/macos/update.sh" "$scripts/service/"
 cp "$root/packaging/macos/ownership.sh" "$scripts/service/"
 cp "$root/packaging/windows/policy.json" "$scripts/policy.json"
 cp -R "$native/licenses/." "$stage/licenses/native/"
@@ -106,7 +107,8 @@ tar -czf "$sources" -C "$native" sources licenses manifest.json native-build.txt
 find "$stage" -type d -exec chmod 755 {} +
 find "$stage" -type f -exec chmod 644 {} +
 chmod 755 "$stage/bin/ubc-vpn" "$scripts/postinstall" \
-  "$scripts/service/ubc-vpn-service" "$scripts/service/uninstall.sh"
+  "$scripts/service/ubc-vpn-service" "$scripts/service/uninstall.sh" \
+  "$scripts/service/update.sh"
 
 if find "$stage" ! -type f ! -type d | grep .; then
   echo "error: the stage holds something that is not a file or a folder, listed above." \
