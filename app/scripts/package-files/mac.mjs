@@ -39,6 +39,9 @@ const LIBRARIES = [
     "libopenconnect.5.dylib",
 ];
 
+/** The command-line client, as a path in the app. */
+const CLIENT = "Contents/Resources/bin/ubc-vpn";
+
 /** Files that must be in the app. */
 export const REQUIRED_FILES = [
     "Contents/MacOS/UBC VPN",
@@ -50,7 +53,7 @@ export const REQUIRED_FILES = [
     "Contents/Resources/licenses/fonts/geist-mono/LICENSE",
     "Contents/Resources/licenses/fonts/instrument-sans/LICENSE",
     // packaging/macos/stage.sh: the client, the libraries and their licences.
-    "Contents/Resources/bin/ubc-vpn",
+    CLIENT,
     ...LIBRARIES.map((library) => `Contents/Resources/bin/${library}`),
     "Contents/Resources/licenses/SOURCES.txt",
     "Contents/Resources/licenses/native/openconnect/COPYING.LGPL",
@@ -155,8 +158,14 @@ function checkPackage(pkg) {
 
         // Who owns what will land, and who may change it, from the package's
         // own bill of materials: the unpacked copy here belongs to this user.
+        // A list that names nothing would pass the checks below, so it must at
+        // least name the client.
         const bom = run("/usr/bin/lsbom", ["-p", "fmUG", join(component, "Bom")]);
-        for (const line of bom.split("\n").filter(Boolean)) {
+        const entries = bom.split("\n").filter(Boolean);
+        if (!entries.some((line) => line.split("\t")[0].endsWith(`/${CLIENT}`))) {
+            problems.push("the .pkg's bill of materials does not list the client");
+        }
+        for (const line of entries) {
             const [path, mode, user, group] = line.split("\t");
             if (user !== "root") {
                 problems.push(`${path} in the .pkg belongs to ${user}, not root`);
@@ -178,6 +187,7 @@ function checkPackage(pkg) {
             join(component, "PackageInfo"),
             join(scripts, "postinstall"),
             join(service, "uninstall.sh"),
+            join(service, "ownership.sh"),
             join(service, "ubc-vpn-service"),
             join(service, "libopenconnect.5.dylib"),
         ];
@@ -187,13 +197,16 @@ function checkPackage(pkg) {
                 problems.push(`${file.slice(expanded.length)} names ${found[0]}`);
             }
         }
+        // The client, which must be found: a scan of no file would pass.
         const payload = join(component, "Payload");
-        for (const file of filesIn(payload)) {
-            if (file.includes("Contents/Resources/bin/ubc-vpn")) {
-                const found = readFileSync(file, "latin1").match(HOME_FOLDER);
-                if (found !== null) {
-                    problems.push(`the client names ${found[0]}`);
-                }
+        const clients = filesIn(payload).filter((file) => file.endsWith(`/${CLIENT}`));
+        if (clients.length !== 1) {
+            problems.push(`expected one client in the .pkg's payload, found ${clients.length}`);
+        }
+        for (const file of clients) {
+            const found = readFileSync(file, "latin1").match(HOME_FOLDER);
+            if (found !== null) {
+                problems.push(`the client names ${found[0]}`);
             }
         }
     } finally {
