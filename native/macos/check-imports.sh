@@ -35,6 +35,8 @@ undeclared=" ___stack_chk_fail ___stack_chk_guard __tlv_bootstrap ___chkstk_darw
     ___memcpy_chk ___memmove_chk ___memset_chk ___strcpy_chk ___strncpy_chk ___strcat_chk
     ___strncat_chk ___stpcpy_chk ___sprintf_chk ___snprintf_chk ___vsprintf_chk
     ___vsnprintf_chk "
+# One space between names, and around the list, so a name matches only whole.
+undeclared=" $(echo $undeclared) "
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -139,7 +141,7 @@ if ! xcrun clang -fsyntax-only -x c -std=c11 -mmacosx-version-min="$min" \
     grep -E 'error:' "$work/errors" | sed 's/^[^:]*:[0-9]*:[0-9]*: //' | sort -u >&2
     echo "FAIL: the libraries import the symbols above, which macOS $min does not have or the SDK does not declare." >&2
     echo "Which library imports them:" >&2
-    grep -o "'[A-Za-z0-9_]*'" "$work/errors" | tr -d "'" | sort -u | while IFS= read -r name; do
+    sed -n "s/^[^']*error: [^']*'\([A-Za-z0-9_]*\)'.*/\1/p" "$work/errors" | sort -u | while IFS= read -r name; do
         awk -v s="_$name" '$2 == s || index($2, s "$") == 1' "$work/imports"
     done | sort -u | sed 's/^/    /' >&2
     exit 1
