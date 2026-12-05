@@ -391,6 +391,8 @@ fn only_a_software_layer_3_device_is_a_tunnel() {
         interface(1, 6, 19),
         interface(1, 53, 15),
         interface(1, 1, 19),
+        // A bridge.
+        interface(1, 209, 0),
         with(|one| one.physical_medium = 14),
         with(|one| one.tunnel_type = 14),
         with(|one| one.is_physical = true),
