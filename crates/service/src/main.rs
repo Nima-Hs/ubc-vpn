@@ -173,8 +173,8 @@ fn the_end_in_dev_mode(
 fn clean_up() -> Result<(), String> {
     let platform = Platform::native(ubc_vpn_platform::Mode::Installed)
         .map_err(|e| format!("The system's network cannot be managed: {e}."))?;
-    let answer = platform.transport.connect(&platform.paths.channel_name);
-    ubc_vpn_service::may_clean_up(answer.map(drop))?;
+    let listening = platform.transport.listening(&platform.paths.channel_name);
+    ubc_vpn_service::may_clean_up(listening)?;
     let failed = ubc_vpn_service::clean_up(&platform);
     if !failed.is_empty() {
         return Err(format!("the clean-up failed: {}", failed.join("; ")));

@@ -183,23 +183,24 @@ pub fn clean_up(platform: &Platform) -> Vec<String> {
     failed.map(|error| error.to_string()).collect()
 }
 
-/// Whether `ubc-vpn-service clean-up` may run, from what connecting to the
-/// service's channel gave (`answer`).
+/// Whether `ubc-vpn-service clean-up` may run, from whether a listener holds
+/// the service's channel (`listening`, see [`Transport::listening`]).
 ///
-/// Security rule: never while the service answers there, whose routes and
-/// DNS it would take from under it. Nothing listening, a listener that is
-/// not the service, or a channel it may not open lets it run. That last says
-/// nothing either way: on Linux the socket outlives a killed service, kept
-/// to its owner, and systemd runs the clean-up without the right to open
-/// another user's files. Any other failure is refused.
+/// Security rule: never while the service listens, whose routes and DNS it
+/// would take from under it. Only a channel no one holds lets it run; an
+/// answer that cannot be had is refused. The channel is not connected to:
+/// under the service manager's limits on the clean-up, whether that is
+/// allowed says nothing about whether the service is there.
+///
+/// [`Transport::listening`]: ubc_vpn_platform::Transport::listening
 ///
 /// # Errors
 ///
 /// A sentence saying why it may not.
-pub fn may_clean_up(answer: Result<(), Error>) -> Result<(), String> {
-    match answer {
-        Err(Error::NotFound | Error::NotTheService | Error::PermissionDenied) => Ok(()),
-        Ok(()) => Err("the service is running, and removes what it applied itself".to_string()),
+pub fn may_clean_up(listening: Result<bool, Error>) -> Result<(), String> {
+    match listening {
+        Ok(false) => Ok(()),
+        Ok(true) => Err("the service is running, and removes what it applied itself".to_string()),
         Err(error) => Err(format!(
             "whether the service is running is unknown: {error}"
         )),

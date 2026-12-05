@@ -425,6 +425,35 @@ impl Transport for SocketTransport {
         }
         Ok(Connection::new(Box::new(SocketConnection::new(stream))))
     }
+
+    /// Asks the lock a listener holds for as long as it listens (see
+    /// [`Claim`]). The lock file is closed to other users, so no one else
+    /// can hold it, and the answer comes from the lock alone. A shared lock is taken and given up at once: a listener that starts
+    /// in that moment is refused once, as for any listener already there.
+    fn listening(&self, name: &str) -> Result<bool> {
+        let (path, _) = split(name)?;
+        let mut lock_path = path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let no_follow = OFlags::NOFOLLOW.bits() as i32;
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(no_follow)
+            .open(&lock_path);
+        let lock = match opened {
+            Ok(lock) => lock,
+            // Never listened, or the folder went with the computer's restart.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        match lock.try_lock_shared() {
+            Ok(()) => {
+                let _ = lock.unlock();
+                Ok(false)
+            }
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
 }
 
 struct SocketListener {

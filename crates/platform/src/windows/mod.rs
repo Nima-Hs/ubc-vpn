@@ -80,7 +80,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
+    ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SEM_TIMEOUT,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -353,6 +354,22 @@ impl Transport for PipeTransport {
             return Err(Error::NotTheService);
         }
         Ok(Connection::new(Box::new(End(Arc::new(Pipe::new(handle)?)))))
+    }
+
+    /// A pipe lasts only while a process holds an instance of it, so one
+    /// that exists has a listener. Waiting for a free instance takes none:
+    /// a free one or a timeout both say the pipe is there.
+    fn listening(&self, name: &str) -> Result<bool> {
+        let path = pipe_path(name)?;
+        // SAFETY: `path` is NUL-terminated and outlives the call.
+        if unsafe { WaitNamedPipeW(path.as_ptr(), 1) } != 0 {
+            return Ok(true);
+        }
+        match last_error() {
+            ERROR_FILE_NOT_FOUND => Ok(false),
+            ERROR_SEM_TIMEOUT => Ok(true),
+            code => Err(os_error(code)),
+        }
     }
 }
 

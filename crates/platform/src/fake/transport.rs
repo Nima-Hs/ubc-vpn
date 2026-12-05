@@ -34,6 +34,10 @@ impl Transport for Fake {
     fn connect(&self, name: &str) -> Result<Connection> {
         self.connect_as(name, &"fake-user".parse()?)
     }
+
+    fn listening(&self, name: &str) -> Result<bool> {
+        Ok(self.state().listeners.contains_key(name))
+    }
 }
 
 struct FakeListener {

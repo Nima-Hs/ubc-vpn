@@ -114,4 +114,7 @@ impl Transport for Native {
     fn connect(&self, _name: &str) -> Result<Connection> {
         Err(Error::Unsupported)
     }
+    fn listening(&self, _name: &str) -> Result<bool> {
+        Err(Error::Unsupported)
+    }
 }

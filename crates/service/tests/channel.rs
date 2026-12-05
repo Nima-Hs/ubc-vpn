@@ -405,27 +405,28 @@ fn start_up_cleans_up_before_it_listens() {
     assert_eq!(rig.fake.calls()[4..], cleanup);
 }
 
-// Security rule: `clean-up` never runs while the service answers on its
-// channel, whose routes and DNS it would take. Nothing listening, a listener
-// that is not the service, or a channel it may not open (a killed service's
-// socket, kept to its owner) lets it run; any other failure does not.
-// Against a running service, the channel's answer refuses it.
+// Security rule: `clean-up` never runs while the service listens on its
+// channel, whose routes and DNS it would take. Only a channel no one holds
+// lets it run; an answer that cannot be had does not. A running service
+// holds its channel, and one that has stopped does not.
 #[test]
-fn the_clean_up_refuses_while_the_service_answers() {
+fn the_clean_up_refuses_while_the_service_listens() {
     use ubc_vpn_service::may_clean_up;
-    for answer in [
-        Error::NotFound,
-        Error::NotTheService,
-        Error::PermissionDenied,
-    ] {
-        assert_eq!(may_clean_up(Err(answer.clone())), Ok(()), "{answer:?}");
+    assert_eq!(may_clean_up(Ok(false)), Ok(()));
+    let refused = [Ok(true), Err(Error::PermissionDenied), Err(Error::NotFound)];
+    for listening in refused {
+        assert!(may_clean_up(listening.clone()).is_err(), "{listening:?}");
     }
-    for answer in [Ok(()), Err(Error::TimedOut)] {
-        assert!(may_clean_up(answer.clone()).is_err(), "{answer:?}");
-    }
-    let rig = open_to_all(NEVER);
-    let answer = rig.raw("root").map(drop);
-    assert!(may_clean_up(answer).is_err(), "a running service");
+    let mut rig = open_to_all(NEVER);
+    let channel = ubc_vpn_platform::fake::paths(&rig.root).channel_name;
+    let running = may_clean_up(rig.fake.listening(&channel));
+    assert!(running.unwrap_err().contains("the service is running"));
+    rig.stop();
+    assert_eq!(
+        may_clean_up(rig.fake.listening(&channel)),
+        Ok(()),
+        "stopped"
+    );
 }
 
 // `ubc-vpn-service clean-up`, which the service manager runs once the
