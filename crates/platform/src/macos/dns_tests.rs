@@ -708,6 +708,7 @@ fn reads_the_resolver_configuration() {
             nameservers: vec!["192.0.2.53".to_string(), "192.0.2.54".to_string()],
             supplemental: true,
             order: Some(102_400),
+            port: None,
         }
     );
     let both = SplitDns {
