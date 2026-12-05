@@ -152,9 +152,12 @@ impl Machine {
         let routed = self.routes.add_tunnel_routes(tunnel, &routes);
         routed.map_err(os("The tunnel routes could not be added"))?;
 
-        // Full mode's halves go in once the tunnel's own routes are there.
-        // Its catch-all goes in beside split DNS.
+        // Full mode blocks DNS outside the tunnel first, once the tunnel's
+        // own routes are there, then adds its halves. Its catch-all goes in
+        // beside split DNS, and the local network's own domains are claimed
+        // last.
         if full {
+            self.block_dns(tunnel)?;
             self.add_halves(tunnel)?;
         }
         if let Some(dns) = &dns {
@@ -164,6 +167,7 @@ impl Machine {
         }
         if full {
             self.set_catch_all()?;
+            self.claim_announced();
         }
 
         let checked = self.check_applied(|_| Ok(()))?;

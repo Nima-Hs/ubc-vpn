@@ -139,7 +139,8 @@ enum Command {
     Network(u64, NetworkEvent),
     /// The tunnel with this number ended by itself.
     Ended(u64, TunnelEvent),
-    /// A look at the DNS servers the computer uses is due.
+    /// A look at the DNS servers the computer uses, or at full mode's block
+    /// of DNS outside the tunnel, is due.
     LookAtDns,
     Shutdown,
 }
@@ -178,6 +179,9 @@ pub(crate) struct Applied {
     pub(crate) ipv6: Option<Ipv6Block>,
     /// Whether full mode's catch-all may be set, as for `full`.
     pub(crate) catch_all: bool,
+    /// Whether full mode's block of DNS outside the tunnel may be in place,
+    /// as for `full`.
+    pub(crate) block: bool,
 }
 
 /// The worker's side: the only code that touches the tunnel, routes and DNS.
@@ -787,7 +791,24 @@ impl Machine {
                     self.finish_then_open(state, idle);
                 }
             }
+            // In full mode, every change of the network may let DNS by the
+            // block: it is renewed and read back at once.
+            Command::Network(subscription, _)
+                if subscription == self.watching.load(Ordering::SeqCst) && self.applied.block =>
+            {
+                if let Some(why) = self.block_moved() {
+                    self.close_unverified(&why);
+                }
+            }
             Command::LookAtDns => {
+                self.dns_due = None;
+                if let Some(why) = self.block_moved() {
+                    self.close_unverified(&why);
+                    return;
+                }
+                if !self.carries_local() {
+                    return;
+                }
                 if let Some(why) = self.dns_moved() {
                     let state = failed(ErrorCode::VerificationFailed, &why);
                     let idle = |phase: &mut Phase| {
@@ -804,16 +825,37 @@ impl Machine {
         }
     }
 
-    /// How long until the next look at the DNS servers, or nothing while the
-    /// tunnel carries no part of a local network.
-    fn next_dns_look(&mut self) -> Option<Duration> {
+    /// Ends the connection that is up, or being changed, as one that no
+    /// longer passes its checks, for the reason `why`.
+    fn close_unverified(&mut self, why: &str) {
+        let state = failed(ErrorCode::VerificationFailed, why);
+        let idle = |phase: &mut Phase| {
+            if matches!(*phase, Phase::Connected | Phase::Updating) {
+                *phase = Phase::Idle;
+            }
+        };
+        self.finish_then_open(state, idle);
+    }
+
+    /// Whether the tunnel carries part of a local network.
+    fn carries_local(&self) -> bool {
         let applied = &self.applied;
-        let part = applied.physical.as_ref().is_some_and(|physical| {
+        applied.physical.as_ref().is_some_and(|physical| {
             let local = physical.local();
             applied.subnets.iter().any(|net| local.strictly_hold(net))
-        });
+        })
+    }
+
+    /// How long until the next look at the DNS servers and at full mode's
+    /// block of DNS outside the tunnel, or nothing while the tunnel carries
+    /// no part of a local network and nothing is blocked.
+    fn next_dns_look(&mut self) -> Option<Duration> {
+        let part = self.carries_local();
         if !part {
-            (self.dns_due, self.dns_unknown) = (None, false);
+            self.dns_unknown = false;
+        }
+        if !part && !self.applied.block {
+            self.dns_due = None;
             return None;
         }
         let now = Instant::now();

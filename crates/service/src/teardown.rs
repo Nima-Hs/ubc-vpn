@@ -35,8 +35,8 @@ impl Drop for Closing {
 impl Machine {
     /// Runs every step, whatever earlier steps did and however far setup
     /// got, and logs each failure. Returns whether the system is known to be
-    /// clean: the two catch-all steps, which need no memory of what was
-    /// applied, both succeeded.
+    /// clean: the three catch-all steps, which need no memory of what was
+    /// applied, all succeeded.
     pub(crate) fn teardown(&mut self) -> bool {
         // Whatever watches the network for this connection stops.
         self.watching.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -88,13 +88,19 @@ impl Machine {
             step("removing the gateway route", removed);
         }
         let routes_clear = step("removing all routes", self.routes.remove_all());
+        // Security rule: full mode's block of DNS outside the tunnel goes
+        // last, once nothing sends a name to the tunnel and the tunnel is
+        // closed, so no lookup leaves by the local network meanwhile. It is
+        // removed whether or not this connection blocked, an earlier run's
+        // included; one that stays would leave no name resolving.
+        let unblocked = step("unblocking DNS outside the tunnel", self.dns.unblock_dns());
         // The tunnel is closed and the cookie has no further use. It is
         // left to the cleaning of the log for a short time more, because
         // the client's lines about a connect that failed arrive just now.
         if let Some(hidden) = self.hidden.take() {
             hidden.linger();
         }
-        let clean = dns_clear && routes_clear;
+        let clean = dns_clear && routes_clear && unblocked;
         // Said only when something had been applied: a teardown before each
         // connect usually finds nothing, and that is not news.
         if had_some && clean {

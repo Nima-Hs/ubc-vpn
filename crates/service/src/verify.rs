@@ -319,9 +319,12 @@ fn half_probes(expected: &Expected) -> Result<Vec<(Ipv4Net, Ipv4Addr)>, String> 
 ///   go through the tunnel. Not "go through the physical interface": a
 ///   network on an adapter of its own, such as a virtual machine program's
 ///   host-only network, rightly goes there;
-/// - each DNS server goes through the tunnel, and the catch-all sends every
-///   name to exactly them. It may answer [`Verified::Unobservable`], as
-///   split DNS may; that is said in the result.
+/// - each DNS server goes through the tunnel;
+/// - DNS that would leave by anything but a tunnel is blocked, read back
+///   from the OS: only [`Verified::Yes`] will do;
+/// - the catch-all sends every name to exactly the DNS servers. It may
+///   answer [`Verified::Unobservable`], as split DNS may; that is said in
+///   the result.
 pub(crate) fn verify_full(
     routes: &dyn Routes,
     dns: &dyn Dns,
@@ -377,6 +380,9 @@ pub(crate) fn verify_full(
             ));
         }
     }
+    if dns.dns_block_matches(tunnel) != Verified::Yes {
+        return Err("DNS outside the tunnel is not blocked.".to_string());
+    }
     match dns.catch_all_dns_matches(servers) {
         Verified::Yes => Ok(Confirmed::Fully),
         Verified::Unobservable => Ok(Confirmed::DnsUnobservable),
@@ -387,8 +393,10 @@ pub(crate) fn verify_full(
 /// Checks that full mode is gone after a switch to split: an address in
 /// each IPv4 half, outside the chosen subnets and the networks the machine
 /// is on, no longer goes through the tunnel; nor does an address in each
-/// IPv6 half, when they were blocked (`ipv6`); and the catch-all no longer
-/// takes every name. Anything but "no" is a failure.
+/// IPv6 half, when they were blocked (`ipv6`); the catch-all no longer
+/// takes every name; and DNS outside the tunnel is no longer blocked, so
+/// that names resolve again once the tunnel is gone. Anything but "no" is a
+/// failure.
 pub(crate) fn verify_full_gone(
     routes: &dyn Routes,
     dns: &dyn Dns,
@@ -410,6 +418,9 @@ pub(crate) fn verify_full_gone(
     }
     if dns.catch_all_dns_matches(expected.dns_servers) != Verified::No {
         return Err("DNS for every name still goes to the gateway's servers.".to_string());
+    }
+    if dns.dns_block_matches(tunnel) != Verified::No {
+        return Err("DNS outside the tunnel is still blocked.".to_string());
     }
     Ok(())
 }
@@ -1100,6 +1111,7 @@ mod tests {
         let subnets = [net("192.0.2.0/24")];
         let routed = [subnets[0], net("10.255.0.53/32")];
         fake.add_tunnel_routes(TUNNEL, &routed).unwrap();
+        fake.block_dns(TUNNEL).unwrap();
         let ipv6 = fake.add_full_tunnel(TUNNEL).unwrap();
         fake.set_catch_all_dns(&[SERVER]).unwrap();
         spoil(&fake);
@@ -1131,7 +1143,19 @@ mod tests {
             |dest: &'static str| move |fake: &Fake| fake.add_foreign_route("other0", net(dest));
         let untold = |dest: Ipv4Addr| move |fake: &Fake| fake.cannot_tell_route_to(dest);
         let unobserved = |dest: Ipv4Addr| move |fake: &Fake| fake.cannot_observe_route_to(dest);
-        let cases: [(&str, Result<Confirmed, String>); 13] = [
+        let cases: [(&str, Result<Confirmed, String>); 16] = [
+            (
+                "DNS outside the tunnel is not blocked",
+                check_full(|fake| fake.set_foreign_block(true)),
+            ),
+            (
+                "DNS outside the tunnel is not blocked",
+                check_full(Fake::tamper_with_dns_block),
+            ),
+            (
+                "DNS outside the tunnel is not blocked",
+                check_full(|fake| fake.set_failure(Op::VerifyDnsBlock, Some(Error::Unsupported))),
+            ),
             (
                 "0.0.0.0/1 is not routed",
                 check_full(elsewhere("1.0.0.0/8")),
@@ -1205,6 +1229,7 @@ mod tests {
         fake.add_gateway_route(GATEWAY, &physical).unwrap();
         fake.add_tunnel_routes(TUNNEL, &[net("10.255.0.53/32")])
             .unwrap();
+        fake.block_dns(TUNNEL).unwrap();
         let ipv6 = fake.add_full_tunnel(TUNNEL).unwrap();
         assert_eq!(ipv6, Ipv6Block::NothingToBlock);
         fake.set_catch_all_dns(&[SERVER]).unwrap();
@@ -1250,7 +1275,13 @@ mod tests {
         };
         assert_eq!(gone(&|_| {}), Ok(()));
         type Spoil<'a> = &'a dyn Fn(&Fake);
-        let cases: [(&str, Spoil); 5] = [
+        let cases: [(&str, Spoil); 7] = [
+            ("DNS outside the tunnel is still blocked", &|fake| {
+                fake.block_dns(TUNNEL).unwrap();
+            }),
+            ("DNS outside the tunnel is still blocked", &|fake| {
+                fake.set_failure(Op::VerifyDnsBlock, Some(Error::Unsupported));
+            }),
             ("0.0.0.0/1 still", &|fake| {
                 fake.add_foreign_route(TUNNEL, net("1.0.0.0/8"))
             }),
