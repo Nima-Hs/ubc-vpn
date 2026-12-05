@@ -623,7 +623,7 @@ impl Block {
             let (chains, rules) = (dump(GETCHAIN)?, dump(GETRULE)?);
             exactly(&table, &chains, &rules, port, tunnel, resolver)
         };
-        verdict(netlink::links(), tunnel, who, read)
+        in_effect(netlink::links(), tunnel, who, read)
     }
 }
 
@@ -633,7 +633,7 @@ impl Block {
 ///
 /// Security rule: `Yes` only when every answer was had and the table is
 /// exactly ours. One that could not be had makes it `Unknown`, never `Yes`.
-fn verdict(
+fn in_effect(
     links: io::Result<Vec<netlink::Link>>,
     tunnel: &str,
     who: impl FnOnce() -> Result<(u32, u32)>,
@@ -784,36 +784,40 @@ mod tests {
         };
         let ours = || vec![tun(TUNNEL, "uvt0", 0)];
         let failed = || io::Error::from_raw_os_error(libc::EIO);
-        let who = || Ok((USER, 55));
-        let read = |tunnel, who| {
+        let who = || -> Result<(u32, u32)> { Ok((USER, 55)) };
+        let read = |tunnel: u32, who: (u32, u32)| -> io::Result<bool> {
             assert_eq!((tunnel, who), (TUNNEL, (USER, 55)));
             Ok(true)
         };
-        assert_eq!(verdict(Ok(ours()), "uvt0", who, read), Verified::Yes);
+        assert_eq!(in_effect(Ok(ours()), "uvt0", who, read), Verified::Yes);
         assert_eq!(
-            verdict(Err(failed()), "uvt0", who, read),
+            in_effect(Err(failed()), "uvt0", who, read),
             Verified::Unknown,
             "links"
         );
-        let refused = || Err(Error::PermissionDenied);
+        let refused = || -> Result<(u32, u32)> { Err(Error::PermissionDenied) };
         assert_eq!(
-            verdict(Ok(ours()), "uvt0", refused, read),
+            in_effect(Ok(ours()), "uvt0", refused, read),
             Verified::Unknown,
             "resolver's user or port"
         );
-        let unread = |_, _| Err(failed());
+        let unread = |_: u32, _: (u32, u32)| -> io::Result<bool> { Err(failed()) };
         assert_eq!(
-            verdict(Ok(ours()), "uvt0", who, unread),
+            in_effect(Ok(ours()), "uvt0", who, unread),
             Verified::Unknown,
             "read back"
         );
-        let other = |_, _| Ok(false);
-        assert_eq!(verdict(Ok(ours()), "uvt0", who, other), Verified::No);
-        assert_eq!(verdict(Ok(ours()), "uvt9", who, read), Verified::No, "none");
+        let other = |_: u32, _: (u32, u32)| -> io::Result<bool> { Ok(false) };
+        assert_eq!(in_effect(Ok(ours()), "uvt0", who, other), Verified::No);
+        assert_eq!(
+            in_effect(Ok(ours()), "uvt9", who, read),
+            Verified::No,
+            "none"
+        );
         let mut disguised = ours();
         disguised.push(tun(9, "uvt1", netlink::IFF_BROADCAST));
         assert_eq!(
-            verdict(Ok(disguised), "uvt0", who, read),
+            in_effect(Ok(disguised), "uvt0", who, read),
             Verified::No,
             "disguised"
         );
