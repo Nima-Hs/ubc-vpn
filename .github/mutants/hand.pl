@@ -8,8 +8,17 @@
 #       Each file is well formed, and no id is used twice in any of them.
 #   hand.pl plan <changed> <file>...
 #       The matrix of shards hand-mutants.yml runs, as JSON: every file when
-#       <changed> is `all`, otherwise those whose mutants are touched by a
-#       path in the file <changed> (one path per line).
+#       <changed> is `all`, otherwise those that a path in the file <changed>
+#       (one path per line) reaches: the file itself, a file one of its
+#       mutants changes, a path under its `paths`, or a path named in a
+#       mutant's test or in its setup, since weakening the test that must
+#       catch a mutant is what the mutant is there to show.
+#   hand.pl artifacts <file>
+#       The file's artifacts, one "<workflow> <name>" per line.
+#   hand.pl verify <dir>
+#       Every file in <dir> is listed in <dir>/SHA256SUMS, as sha256sum
+#       writes it, with that SHA-256, and every file listed is there. No
+#       links. The producing workflow writes SHA256SUMS into the artifact.
 #   hand.pl split <file> <shard> <shards> <dir>
 #       This shard's mutants, one folder each in <dir>, and the file's setup
 #       and time limit.
@@ -160,6 +169,8 @@ if ($command eq 'check') {
       $wanted = 1 if $p eq $file;
       $wanted = 1 if grep { $p eq $_->{file} } @{ $data->{mutants} };
       $wanted = 1 if grep { substr($p, 0, length $_) eq $_ } @{ $data->{paths} // [] };
+      $wanted = 1 if grep { index($_->{test}, $p) >= 0 } @{ $data->{mutants} };
+      $wanted = 1 if defined $data->{setup} && index($data->{setup}, $p) >= 0;
     }
     next unless $wanted;
     my $count = @{ $data->{mutants} };
@@ -216,6 +227,47 @@ if ($command eq 'check') {
   fail("The text to replace is in $path $count times; it must be there once.") if $count > 1;
   substr($text, index($text, $find), length $find) = $replace;
   spew($path, $text);
+} elsif ($command eq 'artifacts') {
+  my ($file) = @ARGV;
+  fail("Usage: hand.pl artifacts <file>") unless defined $file && @ARGV == 1;
+  my (undef, $data) = @{ (check_all($file))[0] };
+  print "$_->{workflow} $_->{name}\n" for @{ $data->{artifacts} // [] };
+} elsif ($command eq 'verify') {
+  my ($dir) = @ARGV;
+  fail("Usage: hand.pl verify <dir>") unless defined $dir && @ARGV == 1;
+  require Digest::SHA;
+  require File::Find;
+  fail("There is no SHA256SUMS in $dir.") unless -f "$dir/SHA256SUMS" && !-l "$dir/SHA256SUMS";
+  my %listed;
+  for my $line (split /\n/, slurp("$dir/SHA256SUMS")) {
+    $line =~ s/\r$//;
+    next if $line eq '';
+    fail("$dir/SHA256SUMS: not a line of sha256sum: $line")
+      unless $line =~ /^([0-9a-f]{64}) [ *](.+)$/;
+    my ($sum, $path) = ($1, $2);
+    $path =~ s{^\./}{};
+    fail("$dir/SHA256SUMS: $path is not a path inside the artifact") unless is_path($path);
+    fail("$dir/SHA256SUMS: $path is listed twice") if exists $listed{$path};
+    $listed{$path} = $sum;
+  }
+  fail("$dir/SHA256SUMS lists no file.") unless %listed;
+  my @found;
+  File::Find::find({ no_chdir => 1, wanted => sub {
+    my $rel = substr($File::Find::name, length($dir) + 1);
+    return if $rel eq '' || $rel eq 'SHA256SUMS';
+    fail("$dir/$rel is a link.") if -l $File::Find::name;
+    push @found, $rel if -f $File::Find::name;
+  } }, $dir);
+  for my $rel (sort @found) {
+    fail("$dir/$rel is not listed in SHA256SUMS.") unless exists $listed{$rel};
+    my $sum = Digest::SHA->new(256)->addfile("$dir/$rel", 'b')->hexdigest;
+    fail("$dir/$rel does not match its SHA-256 in SHA256SUMS.") unless $sum eq $listed{$rel};
+  }
+  my %have = map { $_ => 1 } @found;
+  for my $rel (sort keys %listed) {
+    fail("$dir/$rel is listed in SHA256SUMS but is not there.") unless $have{$rel};
+  }
+  print scalar(@found) . " files in $dir match SHA256SUMS.\n";
 } else {
-  fail("Usage: hand.pl check|plan|split|apply ...");
+  fail("Usage: hand.pl check|plan|split|apply|artifacts|verify ...");
 }

@@ -208,9 +208,10 @@ mkdir -p plan
 printf '{"os": ["linux", "macos"], "paths": ["pkg/"], "mutants": [%s, %s, %s, %s, %s]}\n' \
   "$(m p1 a b t e)" "$(m p2 a b t e)" "$(m p3 a b t e)" "$(m p4 a b t e)" "$(m p5 a b t e)" > plan/one.json
 printf '{"os": ["windows"], "mutants": [{"id": "w1", "file": "other.sh", "find": "a", "replace": "b", "test": "t", "expect": "e"}]}\n' > plan/two.json
+printf '{"os": ["linux"], "setup": "bash tests/prepare.sh", "mutants": [{"id": "g1", "file": "guard.sh", "find": "a", "replace": "b", "test": "bash tests/guard-test.sh --all", "expect": "e"}]}\n' > plan/three.json
 plan() { # <changed lines...>: the plan's entries, one per line
   printf '%s\n' "$@" > changed
-  perl "$here/hand.pl" plan changed plan/one.json plan/two.json |
+  perl "$here/hand.pl" plan changed plan/one.json plan/two.json plan/three.json |
     perl -MJSON::PP -e 'local $/; for (@{ decode_json(<STDIN>)->{include} }) { print "$_->{file} $_->{runner} $_->{shard}/$_->{shards}\n" }'
 }
 expected=$(printf '%s\n' "plan/one.json ubuntu-24.04 0/2" "plan/one.json ubuntu-24.04 1/2" \
@@ -226,11 +227,97 @@ if [ -z "$(plan docs/readme.md)" ] && [ "$(plan other.sh)" = "plan/two.json wind
 else
   fail "a change to an unrelated file should run nothing"
 fi
+if [ "$(plan tests/guard-test.sh)" = "plan/three.json ubuntu-24.04 0/1" ]; then
+  pass "a change to the test that must catch a mutant runs its file"
+else
+  fail "weakening a mutant's test should run its mutants:"; plan tests/guard-test.sh
+fi
+if [ "$(plan tests/prepare.sh)" = "plan/three.json ubuntu-24.04 0/1" ]; then
+  pass "a change to a file's setup runs that file"
+else
+  fail "a change to the setup should run its mutants:"; plan tests/prepare.sh
+fi
 if [ "$(perl "$here/hand.pl" plan all plan/one.json plan/two.json | grep -o '"file"' | wc -l | tr -d ' ')" = 5 ]; then
   pass "all runs every file"
 else
   fail "'all' should run every file"
 fi
+
+# --- the result job -----------------------------------------------------
+
+result() { # <want status> <name> <plan> <mutants> <count>
+  local want=$1 name=$2 status=0
+  shift 2
+  bash "$here/hand-result.sh" "$@" > "$work/out" 2>&1 || status=$?
+  if [ "$status" = "$want" ]; then pass "result: $name"; else fail "result: $name: status $status, wanted $want"; cat "$work/out"; fi
+}
+result 0 "shards that succeeded pass" success success 3
+result 0 "no shards, skipped, passes" success skipped 0
+result 1 "a failed shard fails" success failure 3
+result 1 "a cancelled shard fails" success cancelled 3
+result 1 "shards skipped when some were planned fail" success skipped 3
+result 1 "shards that ran when none were planned fail" success success 0
+result 1 "a failed plan fails" failure skipped 0
+result 1 "a shard count that is not a number fails" success success ""
+
+# --- the artifacts ------------------------------------------------------
+
+art=$work/art
+mkdir -p "$art/ok/sub"
+printf 'package\n' > "$art/ok/app.pkg"
+printf 'notes\n' > "$art/ok/sub/notes.txt"
+(cd "$art/ok" && perl -MDigest::SHA -e 'for (@ARGV) { print Digest::SHA->new(256)->addfile($_, "b")->hexdigest, "  $_\n" }' app.pkg sub/notes.txt > SHA256SUMS)
+verify() { # <want status> <name> <dir>
+  local status=0
+  perl "$here/hand.pl" verify "$3" > "$work/out" 2>&1 || status=$?
+  if [ "$status" = "$1" ]; then pass "verify: $2"; else fail "verify: $2: status $status, wanted $1"; cat "$work/out"; fi
+}
+variant() { rm -rf "$art/$1"; cp -R "$art/ok" "$art/$1"; }
+verify 0 "files that match SHA256SUMS pass" "$art/ok"
+variant changed; printf 'other\n' > "$art/changed/app.pkg"
+verify 1 "a changed file fails" "$art/changed"
+variant extra; printf 'x\n' > "$art/extra/added.sh"
+verify 1 "a file not listed fails" "$art/extra"
+variant missing; rm "$art/missing/sub/notes.txt"
+verify 1 "a listed file that is missing fails" "$art/missing"
+variant nosums; rm "$art/nosums/SHA256SUMS"
+verify 1 "no SHA256SUMS fails" "$art/nosums"
+variant outside; printf '%s  ../escape\n' "$(printf '0%.0s' $(seq 1 64))" >> "$art/outside/SHA256SUMS"
+verify 1 "a path outside the artifact fails" "$art/outside"
+
+# A stand-in for gh: `run list` prints $FAKE_RUN, `run download` copies the
+# good artifact, or a changed one when FAKE_BAD is set.
+cat > "$art/gh" <<EOF
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "run list") printf '%s\n' "\$FAKE_RUN" ;;
+  "run download")
+    while [ "\$#" -gt 0 ]; do if [ "\$1" = --dir ]; then dir=\$2; fi; shift; done
+    cp -R "$art/ok" "\$dir"
+    if [ -n "\${FAKE_BAD:-}" ]; then printf 'tampered\n' > "\$dir/app.pkg"; fi ;;
+  *) exit 3 ;;
+esac
+EOF
+printf '{"os": ["linux"], "artifacts": [{"workflow": "build.yml", "name": "pkg"}], "mutants": [%s]}\n' "$(m a1 a b t e)" > "$art/file.json"
+sha=0123456789abcdef0123456789abcdef01234567
+artifacts() { # <want status> <name> <run line> [bad]
+  local status=0
+  rm -rf "$art/got"
+  FAKE_RUN=$3 FAKE_BAD=${4:-} HAND_MUTANTS_TEST=1 HAND_MUTANTS_GH="$art/gh" HAND_MUTANTS_POLL=0 \
+    bash "$here/hand-artifacts.sh" "$art/file.json" "$sha" pull_request "$art/got" > "$work/out" 2>&1 || status=$?
+  if [ "$status" = "$1" ]; then pass "artifacts: $2"; else fail "artifacts: $2: status $status, wanted $1"; cat "$work/out"; fi
+}
+artifacts 0 "a successful run at this commit for this event is used" "7 completed success pull_request $sha"
+if [ -f "$art/got/pkg/app.pkg" ]; then pass "artifacts: downloaded to <dir>/<name>"; else fail "artifacts: nothing in got/pkg"; fi
+artifacts 1 "a failed run is refused" "7 completed failure pull_request $sha"
+artifacts 1 "a cancelled run is refused" "7 completed cancelled pull_request $sha"
+artifacts 1 "a run for another event is refused" "7 completed success workflow_dispatch $sha"
+artifacts 1 "a run at another commit is refused" "7 completed success pull_request fedcba9876543210fedcba9876543210fedcba98"
+artifacts 1 "a run that never finishes is refused" "7 in_progress  pull_request $sha"
+artifacts 1 "an artifact that does not match its SHA256SUMS is refused" "7 completed success pull_request $sha" bad
+status=0
+HAND_MUTANTS_GH="$art/gh" bash "$here/hand-artifacts.sh" "$art/file.json" "$sha" pull_request "$art/got" > "$work/out" 2>&1 || status=$?
+if [ "$status" = 2 ]; then pass "artifacts: the stand-in for gh is refused outside the tests"; else fail "artifacts: HAND_MUTANTS_GH without HAND_MUTANTS_TEST should be refused"; fi
 
 # --- the committed files ------------------------------------------------
 
@@ -269,6 +356,14 @@ if sed -n '/^  result:$/,$p' "$workflow" | grep -q '^    if: always()$' &&
   pass "the result always runs and nothing continues on error"
 else
   fail "hand-mutants.yml's result job must run always(), and no step may continue on error"
+fi
+# The verdicts tested above are the ones the workflow uses.
+if [ "$(sed -n '/^  result:$/,$p' "$workflow" | grep -c 'run: bash .github/mutants/hand-result.sh "$PLAN" "$MUTANTS" "$COUNT"$')" = 1 ] &&
+  [ "$(grep -c 'bash .github/mutants/hand-artifacts.sh "$FILE" "$SHA" "$EVENT" "$RUNNER_TEMP/artifacts"$' "$workflow")" = 1 ] &&
+  ! grep -qE 'gh run (list|download)|HAND_MUTANTS_(GH|TEST)' "$workflow"; then
+  pass "the workflow's verdict and artifacts come from the tested scripts"
+else
+  fail "hand-mutants.yml must judge with hand-result.sh and fetch artifacts only with hand-artifacts.sh"
 fi
 
 if [ "$failures" -ne 0 ]; then

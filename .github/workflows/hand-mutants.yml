@@ -64,7 +64,7 @@ jobs:
           if [ "$EVENT" = pull_request ]; then
             git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
             # A change to the mutants' own tools runs every file.
-            if grep -qxE '\.github/mutants/hand(\.sh|\.pl|-test\.sh)|\.github/workflows/hand-mutants\.yml' "$RUNNER_TEMP/changed"; then
+            if grep -qxE '\.github/mutants/hand(\.sh|\.pl|-[a-z]+\.sh)|\.github/workflows/hand-mutants\.yml' "$RUNNER_TEMP/changed"; then
               changed=all
             else
               changed=$RUNNER_TEMP/changed
@@ -102,36 +102,17 @@ jobs:
           persist-credentials: false
       # The run of each named workflow at this commit, for the same event:
       # its artifacts, so the shard need not build them again. It waits
-      # for that run, which started with this one, and needs it to succeed.
+      # for that run, which started with this one, needs it to succeed, and
+      # checks every file against the SHA256SUMS that run wrote
+      # (.github/mutants/hand-artifacts.sh says what is trusted).
       - name: Artifacts from the runs at this commit
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           EVENT: ${{ github.event_name }}
         run: |
-          dir=$RUNNER_TEMP/artifacts
-          mkdir -p "$dir"
-          echo "HAND_MUTANTS_ARTIFACTS=$dir" >> "$GITHUB_ENV"
-          perl -MJSON::PP -e 'local $/; open my $f, "<", $ARGV[0] or die; for (@{ decode_json(<$f>)->{artifacts} // [] }) { print "$_->{workflow} $_->{name}\n" }' "$FILE" > "$RUNNER_TEMP/wanted"
-          # A pull request's runs, or else any run at this commit.
-          event=()
-          if [ "$EVENT" = pull_request ]; then event=(--event pull_request); fi
-          while read -r workflow name; do
-            for try in $(seq 1 90); do
-              run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --commit "$SHA" ${event[@]+"${event[@]}"} \
-                --limit 1 --json databaseId,status,conclusion --jq '.[0] | "\(.databaseId) \(.status) \(.conclusion)"' < /dev/null)
-              read -r id status conclusion <<< "$run"
-              if [ "$status" = completed ]; then break; fi
-              echo "Waiting for $workflow at $SHA ($status)."
-              sleep 20
-            done
-            if ! [[ $id =~ ^[0-9]+$ ]] || [ "$status" != completed ] || [ "$conclusion" != success ]; then
-              echo "$workflow has no successful run at $SHA: $run."
-              exit 1
-            fi
-            echo "Run $id of $workflow: $name"
-            gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$dir/$name" < /dev/null
-          done < "$RUNNER_TEMP/wanted"
+          echo "HAND_MUTANTS_ARTIFACTS=$RUNNER_TEMP/artifacts" >> "$GITHUB_ENV"
+          bash .github/mutants/hand-artifacts.sh "$FILE" "$SHA" "$EVENT" "$RUNNER_TEMP/artifacts"
       # From a copy, since a mutant may change hand.sh itself, and bash
       # reads a script as it runs it.
       - name: Mutants
@@ -157,11 +138,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # .github/mutants/hand-result.sh, tested by hand-test.sh.
       - env:
           PLAN: ${{ needs.plan.result }}
           MUTANTS: ${{ needs.mutants.result }}
           COUNT: ${{ needs.plan.outputs.count }}
-        run: |
-          echo "plan: $PLAN, mutants: $MUTANTS, shards: $COUNT"
-          test "$PLAN" = success
-          if [ "$COUNT" = 0 ]; then test "$MUTANTS" = skipped; else test "$MUTANTS" = success; fi
+        run: bash .github/mutants/hand-result.sh "$PLAN" "$MUTANTS" "$COUNT"

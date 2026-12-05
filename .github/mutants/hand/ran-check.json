@@ -20,5 +20,8 @@
   "os" : [
     "linux",
     "macos"
+  ],
+  "paths" : [
+    ".github/ran/"
   ]
 }
