@@ -1,2 +1,6 @@
 full tunnel
 full tunnel small packets
+full tunnel ipv6 blocked
+full tunnel bound
+full tunnel bound interface
+full tunnel crash

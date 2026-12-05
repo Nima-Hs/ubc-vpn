@@ -10,8 +10,14 @@
 //! can. They go with the device when the test's process ends, however it
 //! ends.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::path::Path;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use super::route_socket::{self, Change, Interface, Route, Route6};
 use super::routes::{
@@ -19,8 +25,8 @@ use super::routes::{
     present, through, winners,
 };
 use super::routes_tests::{
-    Cleanup, Outsider, UP, Utun, alone_as_root_in, dumped, find, index_of, interface, ip,
-    journal_rows, link, net, say, state_dir, utun,
+    Cleanup, DEADLINE, Outsider, UP, Utun, alone_as_root_in, dumped, find, index_of, interface, ip,
+    journal_rows, link, net, regain_root, say, state_dir, utun, watchdog,
 };
 use crate::journal::{Prefix, Row};
 use crate::suite::{self, Foreign};
@@ -300,6 +306,9 @@ fn the_platform_refuses_a_missing_tunnel() {
 // ---------------------------------------------------------------------------
 // The real tables: these need root.
 
+/// Tells `crash_child` where its journal is, and that it is wanted.
+const CRASH: &str = "UBC_VPN_FULL_CRASH_CHILD";
+
 fn as_root(test: &str, ran: &str, body: impl FnOnce()) {
     alone_as_root_in(module_path!(), test, ran, body);
 }
@@ -464,6 +473,323 @@ fn a_small_packet_size_still_blocks_ipv6() {
                 assert_eq!(now.mtu, u32::from(mtu));
                 assert_eq!(now.v6_addresses(), Vec::<Ipv6Addr>::new());
             }
+        },
+    );
+}
+
+/// Reads what comes to the device within `wait`, each packet without its
+/// address family, up to the first that `wanted` takes. Whether one was.
+fn arrives(device: &Utun, wait: Duration, mut wanted: impl FnMut(&[u8]) -> bool) -> bool {
+    let started = Instant::now();
+    while let Some(left) = wait.checked_sub(started.elapsed()) {
+        let left = Timespec::try_from(left).expect("fits");
+        let mut ready = [PollFd::new(&device.control, PollFlags::IN)];
+        if poll(&mut ready, Some(&left)).expect("poll") == 0 {
+            break;
+        }
+        let mut packet = [0u8; 2048];
+        let read = rustix::io::read(&device.control, &mut packet[..]).expect("read");
+        if packet[..read].get(4..).is_some_and(&mut wanted) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether an IP packet goes to `dest`.
+fn goes_to(packet: &[u8], dest: IpAddr) -> bool {
+    match (packet.first().map(|first| first >> 4), dest) {
+        (Some(4), IpAddr::V4(dest)) => packet.get(16..20) == Some(&dest.octets()),
+        (Some(6), IpAddr::V6(dest)) => packet.get(24..40) == Some(&dest.octets()),
+        _ => false,
+    }
+}
+
+/// Connects to `dest`, where nothing answers, and says how that ended, and
+/// how soon.
+fn connect(dest: Ipv6Addr) -> (std::io::ErrorKind, Duration) {
+    let started = Instant::now();
+    let to = SocketAddr::from((dest, 9));
+    let error = TcpStream::connect_timeout(&to, Duration::from_secs(2)).expect_err("no answer");
+    let took = started.elapsed();
+    say(&format!("CONNECT {dest}: {error:?} after {took:?}"));
+    (error.kind(), took)
+}
+
+// Security rule: in full mode IPv6 is blocked, not merely routed. With a
+// network that has IPv6 (a second device with a global address and a
+// default route) a connection goes out by it. With the halves the same
+// connection fails at once, and no packet leaves by that network. Used, the
+// halves keep their mark, so they can be removed.
+#[test]
+fn ipv6_connections_fail_at_once() {
+    as_root(
+        "ipv6_connections_fail_at_once",
+        "full tunnel ipv6 blocked",
+        || {
+            let dir = state_dir("full-v6");
+            let _cleanup = Cleanup(vec![dir.clone()]);
+            let (device, routes) = tunnel(&dir, 31);
+            let other = another(41);
+            Outsider.add_address_v6(&other.name, ip6("2001:db8:5::10"));
+            Outsider.add_route_v6(&other.name, Ipv6Addr::UNSPECIFIED, 0);
+            log_ipv6();
+            let wait = Duration::from_millis(500);
+            // One in each half.
+            for dest in [ip6("2001:db8:9::1"), ip6("a000::1")] {
+                let sent_to = |packet: &[u8]| goes_to(packet, dest.into());
+                connect(dest);
+                let works = arrives(&other, wait, sent_to);
+                assert!(works, "{dest}: the network with IPv6 does not work");
+                // What the connection left behind, read and forgotten.
+                arrives(&other, wait, |_| false);
+
+                let added = routes.add_full_tunnel(&device.name);
+                let (kind, took) = connect(dest);
+                let leaked = arrives(&other, wait, sent_to);
+                let tunnelled = arrives(&device, wait, sent_to);
+                let there = halves_there();
+                // The same while the address the halves need is there.
+                let address = ip6("fe80::1");
+                route_socket::add_ipv6_anycast(&device.name, address, 64).expect("the address");
+                let (for_a_moment, _) = connect(dest);
+                let moment_leaked = arrives(&other, wait, sent_to);
+                let moment_tunnelled = arrives(&device, wait, sent_to);
+                Outsider.remove_address_v6(&device.name, address);
+                let removed = routes.remove_full_tunnel(&device.name);
+                say(&format!("WITH THE ADDRESS: {for_a_moment:?}"));
+                assert_ne!(for_a_moment, std::io::ErrorKind::TimedOut, "{dest}");
+                assert!(!moment_leaked && !moment_tunnelled, "{dest}");
+                assert_eq!(added, Ok(Ipv6Block::Blocked));
+                assert_eq!(removed, Ok(()));
+                assert!(!leaked, "{dest} left by the other network");
+                assert!(!tunnelled, "{dest} went into the tunnel");
+                assert_ne!(kind, std::io::ErrorKind::TimedOut, "{dest}");
+                assert!(took < Duration::from_secs(1), "{dest}: {took:?}");
+                let marked = there.iter().filter(|(.., ours)| *ours).count();
+                assert_eq!(marked, 4, "{there:?}");
+                assert_eq!(halves_there(), []);
+            }
+            Outsider.remove_route_v6(&other.name, Ipv6Addr::UNSPECIFIED, 0);
+        },
+    );
+}
+
+// What full mode does with programs that choose an address themselves. One
+// that chose the physical interface's address, or connected before, fails
+// rather than leave by it, and any other goes to the tunnel. What it cannot
+// do (`docs/architecture.md`): once macOS has a default route scoped to that
+// interface, as it has for a network that is not its first choice, a program
+// that chose its address leaves by it. Choosing the interface itself is
+// another matter: see the test after this one.
+#[test]
+fn a_chosen_network_is_used_only_by_its_scoped_default_route() {
+    as_root(
+        "a_chosen_network_is_used_only_by_its_scoped_default_route",
+        "full tunnel bound",
+        || {
+            let dir = state_dir("full-bound");
+            let _cleanup = Cleanup(vec![dir.clone()]);
+            let (device, routes) = tunnel(&dir, 32);
+            let physical = routes.capture_physical(ip("192.0.2.1")).expect("capture");
+            let wire = find(physical.interface()).expect("the physical interface");
+            let own = wire.v4.first().expect("its address").addr;
+            let dests = [1, 2, 3, 4].map(|last| Ipv4Addr::new(203, 0, 113, last));
+            let before = UdpSocket::bind("0.0.0.0:0").expect("a socket");
+            before.connect((dests[0], 9)).expect("connect before");
+
+            let added = routes.add_full_tunnel(&device.name);
+            let bound = UdpSocket::bind((own, 0)).expect("a bound socket");
+            let free = UdpSocket::bind("0.0.0.0:0").expect("a socket");
+            let sent = [
+                before.send(b"before"),
+                bound.send_to(b"bound", (dests[1], 9)),
+                free.send_to(b"free", (dests[2], 9)),
+            ];
+            let scoped = |what| {
+                let default = net("0.0.0.0/0");
+                let router = physical.next_hop();
+                route_socket::change(what, default, wire.index, router, libc::RTF_IFSCOPE)
+            };
+            let added_scoped = scoped(Change::Add);
+            let sent_scoped = bound.send_to(b"scoped", (dests[3], 9));
+            let removed_scoped = scoped(Change::Delete);
+            let mut seen = Vec::new();
+            arrives(&device, Duration::from_millis(500), |packet| {
+                let at = dests.iter().position(|d| goes_to(packet, (*d).into()));
+                seen.extend(at);
+                false
+            });
+            let removed = routes.remove_full_tunnel(&device.name);
+            say(&format!("SENT {sent:?}, SEEN ON THE TUNNEL {seen:?}"));
+            assert_eq!(added, Ok(Ipv6Block::Blocked));
+            assert_eq!(removed, Ok(()));
+            assert_eq!(seen, [2], "before, bound and free, in that order");
+            let failed = sent.map(|sent| sent.is_err());
+            assert_eq!(failed, [true, true, false]);
+            assert_eq!((added_scoped, removed_scoped), (Ok(()), Ok(())));
+            assert!(sent_scoped.is_ok(), "{sent_scoped:?}");
+        },
+    );
+}
+
+/// Binds the socket to the interface with this index, as a program that
+/// chooses a network does.
+fn bind_to_interface(socket: &UdpSocket, index: u16) {
+    let index = libc::c_uint::from(index);
+    // SAFETY: `index` is live for the call, which reads its size.
+    let set = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_IP,
+            libc::IP_BOUND_IF,
+            (&raw const index).cast(),
+            size_of::<libc::c_uint>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+}
+
+// Security rule: on the first-choice network, the one whose default route is
+// not scoped, a program that binds to the interface itself reaches nothing
+// outside the local network: the halves are the routes it finds, and they
+// are not on its interface. Neither does one that was bound, and connected,
+// before. The wire is watched, and the same capture sees what such a program
+// sends before full mode.
+#[test]
+fn a_program_bound_to_the_interface_does_not_leave() {
+    as_root(
+        "a_program_bound_to_the_interface_does_not_leave",
+        "full tunnel bound interface",
+        || {
+            let dir = state_dir("full-boundif");
+            let _cleanup = Cleanup(vec![dir.clone()]);
+            std::fs::create_dir_all(&dir).expect("the folder");
+            let (device, routes) = tunnel(&dir, 35);
+            let physical = routes.capture_physical(ip("192.0.2.1")).expect("capture");
+            let wire = find(physical.interface()).expect("the physical interface");
+            let dests = [11, 12, 13, 14].map(|last| Ipv4Addr::new(203, 0, 113, last));
+            let file = dir.join("wire.txt");
+            let out = std::fs::File::create(&file).expect("a file");
+            let mut tcpdump = Command::new("/usr/sbin/tcpdump")
+                .args(["-i", physical.interface(), "-n", "-l"])
+                .args(["udp", "and", "dst", "net", "203.0.113.0/24"])
+                .stdout(out)
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("start tcpdump");
+            thread::sleep(Duration::from_secs(2));
+            let [free, bound, connected] =
+                [0; 3].map(|_| UdpSocket::bind("0.0.0.0:0").expect("a socket"));
+            bind_to_interface(&bound, wire.index);
+            bind_to_interface(&connected, wire.index);
+            connected.connect((dests[3], 9)).expect("connect");
+            let before = bound.send_to(b"before", (dests[0], 9));
+            thread::sleep(Duration::from_millis(500));
+
+            let added = routes.add_full_tunnel(&device.name);
+            let sent = [
+                free.send_to(b"free", (dests[1], 9)),
+                bound.send_to(b"bound", (dests[2], 9)),
+                connected.send(b"connected"),
+            ];
+            let mut tunnelled = Vec::new();
+            arrives(&device, Duration::from_millis(500), |packet| {
+                let at = dests.iter().position(|d| goes_to(packet, (*d).into()));
+                tunnelled.extend(at);
+                false
+            });
+            let removed = routes.remove_full_tunnel(&device.name);
+            thread::sleep(Duration::from_secs(1));
+            let _ = tcpdump.kill();
+            let _ = tcpdump.wait();
+            let text = std::fs::read_to_string(&file).expect("the capture");
+            let left = dests.map(|dest| text.contains(&format!("> {dest}.9")));
+            say(&format!("SENT {before:?} {sent:?}, TUNNEL {tunnelled:?}"));
+            say(&format!("WIRE before, free, bound, connected: {left:?}"));
+            assert_eq!(added, Ok(Ipv6Block::Blocked));
+            assert_eq!(removed, Ok(()));
+            assert_eq!(tunnelled, [1], "only the packet that chose nothing");
+            assert_eq!(left, [true, false, false, false], "before and after");
+            let failed = sent.map(|sent| sent.is_err());
+            assert_eq!(failed, [false, true, true], "free, bound, connected");
+        },
+    );
+}
+
+/// The part of `a_killed_service_leaves_no_half` that is killed. It does
+/// nothing unless that test started it.
+#[test]
+fn crash_child() {
+    let Some(dir) = std::env::var_os(CRASH) else {
+        return;
+    };
+    regain_root();
+    watchdog();
+    let dir = PathBuf::from(dir);
+    let (device, routes) = tunnel(&dir, 33);
+    routes.add_full_tunnel(&device.name).expect("the halves");
+    // Written whole, then moved into place, so it is never read half done.
+    std::fs::write(dir.join("ready.new"), &device.name).expect("write ready");
+    std::fs::rename(dir.join("ready.new"), dir.join("ready")).expect("ready");
+    loop {
+        thread::park();
+    }
+}
+
+// Security rule: a service killed in full mode leaves no half, and the next
+// start clears its rows, and nothing else.
+#[test]
+fn a_killed_service_leaves_no_half() {
+    as_root(
+        "a_killed_service_leaves_no_half",
+        "full tunnel crash",
+        || {
+            let dir = state_dir("full-crash");
+            let _cleanup = Cleanup(vec![dir.clone()]);
+            std::fs::create_dir_all(&dir).expect("the folder");
+            let mut child = Command::new(std::env::current_exe().expect("this program"))
+                .args([
+                    "--exact",
+                    "os::full_tunnel_tests::crash_child",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CRASH, &dir)
+                .spawn()
+                .expect("start the child");
+            let started = Instant::now();
+            while !dir.join("ready").exists() {
+                if started.elapsed() > DEADLINE / 2 || child.try_wait().ok().flatten().is_some() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("the child did not get ready");
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            let there = halves_there();
+            child.kill().expect("kill the child");
+            child.wait().expect("wait for the child");
+            let name = std::fs::read_to_string(dir.join("ready")).expect("the name");
+            let gone = Instant::now();
+            while find(&name).is_some() && gone.elapsed() < Duration::from_secs(10) {
+                thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(there.len(), 4, "{there:?}");
+            assert!(find(&name).is_none(), "the child's device is still there");
+            assert_eq!(halves_there(), [], "a half outlived its device");
+            assert_eq!(journal_rows(&dir).len(), 4);
+
+            // A half there by now is somebody else's.
+            let theirs = another(42);
+            Outsider.add_route_v6(&theirs.name, ip6("8000::"), 1);
+            let cleared = MacRoutes::unchecked(&dir).remove_all();
+            let left = halves_there();
+            Outsider.remove_route_v6(&theirs.name, ip6("8000::"), 1);
+            assert_eq!(cleared, Ok(()));
+            assert_eq!(journal_rows(&dir), [], "rows left");
+            let half = "8000::/1".to_string();
+            assert_eq!(left, [(half, index_of(&theirs.name), false)]);
         },
     );
 }
