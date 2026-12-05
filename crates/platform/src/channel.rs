@@ -68,6 +68,14 @@ pub trait Transport: Send + Sync {
     /// allowing identification-level impersonation only; elsewhere, a socket
     /// in a folder only root can write.
     fn connect(&self, name: &str) -> Result<Connection>;
+
+    /// Whether a listener holds `name` now, found without connecting, so
+    /// the answer does not depend on whether the caller may connect.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be told, which a caller must not take for `false`.
+    fn listening(&self, name: &str) -> Result<bool>;
 }
 
 /// The service's end of the channel. Dropping it closes it.

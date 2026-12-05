@@ -76,11 +76,31 @@ fn hosted() {
         std::fs::write(marker(control.name()), b"done").map_err(|e| e.to_string())
     });
     match outcome {
-        Err(Error::Failed(why)) => assert!(why.contains("service manager"), "{why}"),
+        Err(Error::Failed(why)) => {
+            assert!(why.contains("service manager"), "{why}");
+            cleaned_up_after_failures();
+        }
         // Under the service manager, which has already been told the result.
         Ok(_) => {}
         Err(other) => panic!("{other:?}"),
     }
+}
+
+/// Run by the service manager as a service's clean-up, after the last
+/// failure it restarts (see `install::configure`): the service's command
+/// line, which names the service among the tests to run, with `clean-up`
+/// after it. Leaves a file named after the service beside this program,
+/// which `install_tests.rs` looks for.
+fn cleaned_up_after_failures() {
+    let args: Vec<String> = std::env::args().collect();
+    if !args.iter().any(|arg| arg == "clean-up") {
+        return;
+    }
+    let service = args.iter().find(|arg| arg.starts_with("ubc-vpn-test-"));
+    let service = service.expect("the service's name among the arguments");
+    let program = std::env::current_exe().expect("the test program's path");
+    let marker = program.with_file_name(format!("{service}.after-failures"));
+    std::fs::write(marker, b"done").expect("the marker");
 }
 
 /// A handle to the service manager or a service. Dropping it closes it.

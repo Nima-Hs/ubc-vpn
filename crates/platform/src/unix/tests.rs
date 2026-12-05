@@ -379,6 +379,33 @@ fn a_stale_socket_file_is_recovered() {
     );
 }
 
+// Security rule: whether a listener holds a channel comes from its lock,
+// without connecting: held while it listens, given up once it closes, never
+// held where nothing listened, and unknown, not free, where a link stands in
+// for the lock file. That the lock goes with a killed process is the
+// systemd test's (packaging/linux/tests/systemd.sh).
+#[test]
+fn a_listener_is_seen_by_its_lock() {
+    let Some(sandbox) = Sandbox::any("listening") else {
+        return;
+    };
+    let (transport, name) = (sandbox.transport(), sandbox.name());
+    assert!(!transport.listening(&name).expect("never listened"));
+    let listener = transport.listen(&name).expect("listen");
+    assert!(transport.listening(&name).expect("listening"));
+    // Asking again does not let a second listener in.
+    assert!(matches!(transport.listen(&name), Err(Error::AlreadyExists)));
+    drop(listener);
+    // The lock file stays behind, as after a crash, and is free.
+    assert!(!transport.listening(&name).expect("closed"));
+    let lock = PathBuf::from(format!("{name}.lock"));
+    let target = sandbox.dir.join("target");
+    fs::write(&target, "").expect("a file");
+    fs::remove_file(&lock).expect("remove the lock file");
+    symlink(&target, &lock).expect("link");
+    assert!(transport.listening(&name).is_err(), "a link");
+}
+
 // Security rule: no other user can open the lock file, or they could hold
 // the lock and keep the service from listening.
 #[test]

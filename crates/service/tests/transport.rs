@@ -43,6 +43,10 @@ impl Transport for Scripted {
     fn connect(&self, _name: &str) -> Result<Connection> {
         Err(Error::Unsupported)
     }
+
+    fn listening(&self, _name: &str) -> Result<bool> {
+        Err(Error::Unsupported)
+    }
 }
 
 impl Listener for Scripted {

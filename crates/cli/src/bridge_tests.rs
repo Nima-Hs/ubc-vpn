@@ -692,6 +692,9 @@ impl Transport for Flood {
     fn connect(&self, _: &str) -> ubc_vpn_platform::Result<Connection> {
         Ok(Connection::new(Box::new(self.clone())))
     }
+    fn listening(&self, _: &str) -> ubc_vpn_platform::Result<bool> {
+        Err(Error::Unsupported)
+    }
 }
 
 /// Standard output that takes one line and then waits to be let go.

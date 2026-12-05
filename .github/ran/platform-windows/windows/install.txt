@@ -1,3 +1,4 @@
 install
 install unconfigured
 install while starting
+install clean-up
