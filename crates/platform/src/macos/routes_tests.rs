@@ -715,7 +715,7 @@ pub(super) fn journal_rows(dir: &Path) -> Vec<Row> {
 }
 
 /// The interfaces this process made.
-static MADE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+pub(super) static MADE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Gives `name` back when this process made that interface, and stops the
 /// test otherwise. What changes an interface goes through here, so that no
