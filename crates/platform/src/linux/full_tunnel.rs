@@ -148,20 +148,35 @@ pub(super) fn remove_halves(tunnel: &str) -> Result<()> {
     })
 }
 
+/// The kernel's own rules, each by its place and table: `local`, then
+/// `main`, then `default`.
+const KERNEL_RULES: [(u32, u32); 3] = [
+    (0, RT_TABLE_LOCAL),
+    (32_766, RT_TABLE_MAIN),
+    (32_767, RT_TABLE_DEFAULT),
+];
+
+/// Whether `rule` is one of the kernel's own, told by its place.
+fn is_the_kernels(rule: &Rule) -> bool {
+    KERNEL_RULES.contains(&(rule.priority, rule.table))
+}
+
 /// Whether somebody else already sends all traffic somewhere, or away from
 /// the tunnel numbered `tunnel`, judging from the routes and rules listed.
 ///
-/// In the main table that is a half that is not on the tunnel. A table of
-/// its own, which a rule sends packets to, comes before the main table, so
-/// there a default route counts as well: that is how WireGuard's `wg-quick`,
-/// Mullvad and a Tailscale exit node take all traffic. Which packets the
-/// rule is for (a mark, a source address) does not matter: those it is for
-/// would leave past the tunnel.
+/// In the main table that is a half that is not on the tunnel. A table that
+/// a rule other than the kernel's own sends packets to may come before the
+/// main table, so there a default route counts as well: that is how
+/// WireGuard's `wg-quick`, Mullvad and a Tailscale exit node take all
+/// traffic. The kernel's tables count too when such a rule asks them, such
+/// as `default` put before `main`. Which packets the rule is for (a mark, a
+/// source address) does not matter: those it is for would leave past the
+/// tunnel.
 pub(super) fn foreign_halves(table: &[Route], rules: &[Rule], tunnel: Option<u32>) -> bool {
-    let own_tables = [RT_TABLE_MAIN, RT_TABLE_LOCAL, RT_TABLE_DEFAULT];
     let asked = |route: &Route| {
         let (family, table) = (route.family, route.table);
-        !own_tables.contains(&table) && rules.contains(&Rule { family, table })
+        let other = |rule: &&Rule| rule.family == family && rule.table == table;
+        rules.iter().filter(other).any(|rule| !is_the_kernels(rule))
     };
     table.iter().any(|route| {
         let takes_all = match route.table {

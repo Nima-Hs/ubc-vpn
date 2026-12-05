@@ -69,6 +69,8 @@ const IFLA_INET6_ADDR_GEN_MODE: u16 = 8;
 const DEVCONF_DISABLE_IPV6: usize = 26;
 
 const FRA_TABLE: u16 = 15;
+/// A rule's place among the rules.
+const FRA_PRIORITY: u16 = 6;
 /// A rule that looks its packets up in a table.
 const FR_ACT_TO_TBL: u8 = 1;
 
@@ -643,20 +645,29 @@ pub(crate) fn routes(family: u8) -> io::Result<Vec<Route>> {
 pub(crate) struct Rule {
     pub(crate) family: u8,
     pub(crate) table: u32,
+    /// Its place among the rules: the lowest is asked first.
+    pub(crate) priority: u32,
 }
 
 impl Rule {
     /// The rule, or `None` for one that does something else.
     pub(crate) fn parse(body: &[u8]) -> io::Result<Option<Self>> {
         let fixed = body.get(..12).ok_or_else(|| invalid("a rule cut short"))?;
-        let mut table = u32::from(fixed[4]);
+        let (mut table, mut priority) = (u32::from(fixed[4]), 0);
         for (kind, data) in attributes(&body[12..])? {
-            if kind == FRA_TABLE {
-                table = u32_of(data)?;
+            match kind {
+                FRA_TABLE => table = u32_of(data)?,
+                FRA_PRIORITY => priority = u32_of(data)?,
+                _ => {}
             }
         }
         let family = fixed[0];
-        Ok((fixed[7] == FR_ACT_TO_TBL).then_some(Self { family, table }))
+        let rule = Self {
+            family,
+            table,
+            priority,
+        };
+        Ok((fixed[7] == FR_ACT_TO_TBL).then_some(rule))
     }
 }
 
@@ -903,13 +914,23 @@ mod tests {
             body.extend_from_slice(attrs);
             Rule::parse(&body)
         };
-        let to = |table| {
+        let to = |table, priority| {
             let family = AF_INET6;
-            Some(Rule { family, table })
+            Some(Rule {
+                family,
+                table,
+                priority,
+            })
         };
-        assert_eq!(rule(FR_ACT_TO_TBL, &[]).unwrap(), to(100));
+        assert_eq!(rule(FR_ACT_TO_TBL, &[]).unwrap(), to(100, 0));
         let long = attribute(FRA_TABLE, &51_820u32.to_ne_bytes());
-        assert_eq!(rule(FR_ACT_TO_TBL, &long).unwrap(), to(51_820));
+        assert_eq!(rule(FR_ACT_TO_TBL, &long).unwrap(), to(51_820, 0));
+        let placed = [
+            long.clone(),
+            attribute(FRA_PRIORITY, &5_270u32.to_ne_bytes()),
+        ]
+        .concat();
+        assert_eq!(rule(FR_ACT_TO_TBL, &placed).unwrap(), to(51_820, 5_270));
         assert_eq!(rule(7, &long).unwrap(), None, "unreachable");
         assert!(rule(FR_ACT_TO_TBL, &long[..6]).is_err(), "cut short");
         assert!(Rule::parse(&[AF_INET6; 11]).is_err(), "a short fixed part");

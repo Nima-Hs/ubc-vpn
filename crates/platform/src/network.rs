@@ -428,8 +428,9 @@ pub trait Routes: Send + Sync {
     /// Whether a route to any of the four halves already goes through an
     /// interface other than `tunnel`, or a next hop: somebody else, such as
     /// another VPN, already sends all traffic somewhere, and full mode would
-    /// fight it. On Linux a routing rule to a table of its own that holds a
-    /// default route or a half is the same, for whichever packets it is. Read-only, for the service to refuse before it changes
+    /// fight it. On Linux a routing rule before the main table's, to a table
+    /// that holds a default route or a half, is the same, for whichever
+    /// packets it is. Read-only, for the service to refuse before it changes
     /// anything. `Ok(false)` when there is none.
     fn foreign_full_tunnel(&self, tunnel: &str) -> Result<bool>;
 

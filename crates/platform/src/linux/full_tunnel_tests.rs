@@ -280,9 +280,17 @@ fn where_a_tied_programs_packets_go_is_measured() {
             let error = sent.err().and_then(|error| error.raw_os_error());
             (wire, tunnel, error)
         };
-        for dest in far {
-            let found = measure(Tied::No, dest);
-            assert_eq!(found, (true, false, None), "{dest} before full mode");
+        // Each way of sending is seen to leave before full mode, so one that
+        // sends nowhere cannot pass for blocked.
+        for how in [Tied::No, Tied::Device, Tied::Unicast, Tied::Address] {
+            for dest in far {
+                let found = measure(how, dest);
+                assert_eq!(
+                    found,
+                    (true, false, None),
+                    "{how:?} {dest} before full mode"
+                );
+            }
         }
         LinuxRoutes.add_full_tunnel(&tun.name).expect("full mode");
         for how in [Tied::No, Tied::Device, Tied::Unicast, Tied::Address] {
@@ -403,7 +411,11 @@ const LAN: u32 = 2;
 
 #[test]
 fn a_half_elsewhere_or_a_rules_default_route_is_foreign() {
-    let rules = [(AF_INET, 100), (AF_INET6, 200)].map(|(family, table)| Rule { family, table });
+    let rules = [(AF_INET, 100), (AF_INET6, 200)].map(|(family, table)| Rule {
+        family,
+        table,
+        priority: 5_000,
+    });
     let foreign = |route: &Route| foreign_halves(std::slice::from_ref(route), &rules, Some(TUNNEL));
     for (dst, len) in [("0.0.0.0", 1), ("128.0.0.0", 1), ("::", 1), ("8000::", 1)] {
         assert!(!foreign(&route(dst, len, TUNNEL)), "{dst}: our own");
@@ -446,12 +458,40 @@ fn a_half_elsewhere_or_a_rules_default_route_is_foreign() {
         assert!(!foreign(&in_table("0.0.0.0", 200)), "the other family's");
         assert!(!foreign(&in_table("::", 100)), "the other family's");
         assert!(!foreign(&in_table("::", 300)), "no rule");
-        for table in [RT_TABLE_LOCAL, RT_TABLE_DEFAULT] {
+        // The kernel's own tables, told by the place of the rule that asks
+        // them: at their own they come after the main table, but at any other
+        // they may come before it.
+        let kernels = [(0, RT_TABLE_LOCAL), (32_767, RT_TABLE_DEFAULT)];
+        for (priority, table) in kernels {
             let family = AF_INET6;
-            let rules = [Rule { family, table }];
-            let table = [in_table("::", table)];
-            assert!(!foreign_halves(&table, &rules, Some(TUNNEL)));
+            let routes = [in_table("::", table)];
+            let at = |priority| {
+                [Rule {
+                    family,
+                    table,
+                    priority,
+                }]
+            };
+            assert!(
+                !foreign_halves(&routes, &at(priority), Some(TUNNEL)),
+                "{table}"
+            );
+            assert!(
+                foreign_halves(&routes, &at(100), Some(TUNNEL)),
+                "{table} at 100"
+            );
         }
+        let main_elsewhere = [Rule {
+            family: AF_INET6,
+            table: RT_TABLE_MAIN,
+            priority: 100,
+        }];
+        let lan_default = [route("::", 0, LAN)];
+        let quiet = foreign_halves(&lan_default, &main_elsewhere, Some(TUNNEL));
+        assert!(
+            !quiet,
+            "the main table, asked earlier, still has the halves"
+        );
     }
 }
 
@@ -541,6 +581,7 @@ fn the_ipv6_check_fails_closed() {
     assert_eq!(verdict_v6(refused(), dest, TUNNEL, &blocked, &dead), No);
     assert_eq!(ask(error(libc::EIO), &blocked), Unknown);
     assert_eq!(ask(error(libc::ENETUNREACH), &[]), No);
+    assert_eq!(ask(refused(), &[]), No, "refused with no route of ours");
 
     // With no block, the half itself.
     assert_eq!(ask(by(TUNNEL), &blocked[..2]), Yes);
@@ -548,6 +589,12 @@ fn the_ipv6_check_fails_closed() {
     let tie = [half.clone(), route("::", 1, LAN)];
     assert_eq!(ask(by(TUNNEL), &tie), Unknown, "a tie");
     assert_eq!(ask(by(LAN), &tie), Unknown, "a tie");
+    let wide_tie = [route("::", 0, TUNNEL), route("::", 0, LAN)];
+    assert_eq!(
+        ask(by(TUNNEL), &wide_tie),
+        Unknown,
+        "a tie of default routes"
+    );
     let spread = Route {
         oif: None,
         multipath: true,

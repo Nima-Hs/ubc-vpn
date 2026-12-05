@@ -2,7 +2,8 @@
 //! the usual system places and the XDG rules. Routes, DNS and network events
 //! each come from a file of their own; routes and events ask the kernel
 //! through route netlink (`netlink`). Full mode's routes are in
-//! `full_tunnel`; its DNS is not written yet. The service is installed as a systemd unit (`install`).
+//! `full_tunnel`; its DNS is not written yet. The service is installed as a
+//! systemd unit (`install`).
 
 mod dns;
 #[cfg(test)]
