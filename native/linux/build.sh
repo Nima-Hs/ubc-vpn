@@ -31,6 +31,15 @@ patches=$(dirname "$script")/patches/openconnect
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 work=$(mktemp -d)
+# Optional: a folder of source archives an earlier run fetched, so a build
+# does not need their hosts to be up. Each one is checked against its pinned
+# SHA-256 whether it came from there or was downloaded, so nothing in the
+# folder can change what is built. Downloaded archives are added to it.
+cache=
+if [ -n "${NATIVE_SOURCE_CACHE:-}" ]; then
+    mkdir -p "$NATIVE_SOURCE_CACHE"
+    cache=$(cd "$NATIVE_SOURCE_CACHE" && pwd)
+fi
 
 fail() { echo "error: $*" >&2; exit 1; }
 
@@ -100,8 +109,13 @@ cp "$script" "$out/source/build.sh"
 # libxml2, static. It is linked into libopenconnect because its soname is
 # not the same on every supported system.
 cd "$work"
-curl --proto '=https' --proto-redir '=https' -fsSLO "$LIBXML2_URL"
+if [ -n "$cache" ] && [ -f "$cache/libxml2-$LIBXML2_VERSION.tar.xz" ]; then
+    cp "$cache/libxml2-$LIBXML2_VERSION.tar.xz" .
+else
+    curl --proto '=https' --proto-redir '=https' -fsSLO "$LIBXML2_URL"
+fi
 echo "$LIBXML2_SHA256  libxml2-$LIBXML2_VERSION.tar.xz" | sha256sum -c -
+[ -z "$cache" ] || cp "libxml2-$LIBXML2_VERSION.tar.xz" "$cache/"
 cp "libxml2-$LIBXML2_VERSION.tar.xz" "$out/source/"
 tar -xf "libxml2-$LIBXML2_VERSION.tar.xz"
 cd "libxml2-$LIBXML2_VERSION"

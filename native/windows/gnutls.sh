@@ -26,18 +26,29 @@ build=$work/gnutls
 rm -rf "$gnutls" "$build"
 mkdir -p "$gnutls/build-info" "$build/gnupg"
 
-curl -fsSL -o "$gnutls/$tarball" "$GNUTLS_URL"
+# An archive an earlier run kept in cache/sources is used instead of a
+# download, and checked the same way, so nothing kept there can change what is
+# built.
+kept=$here/cache/sources
+if [ -f "$kept/$tarball" ] && [ -f "$kept/$tarball.sig" ]; then
+    cp "$kept/$tarball" "$gnutls/$tarball"
+    cp "$kept/$tarball.sig" "$build/$tarball.sig"
+else
+    curl -fsSL -o "$gnutls/$tarball" "$GNUTLS_URL"
+    curl -fsSL -o "$build/$tarball.sig" "$GNUTLS_URL.sig"
+fi
 [ "$(sha256 "$gnutls/$tarball")" = "$(locked_sha sources.lock "$tarball")" ] ||
     die "$tarball does not have the SHA-256 in sources.lock"
 
 # Releases have a second signature by a key gnutls.org does not publish. gpg
 # cannot check it and exits with an error, so go by what it reports about ours.
-curl -fsSL -o "$build/$tarball.sig" "$GNUTLS_URL.sig"
 gpg --homedir "$build/gnupg" --no-permission-warning --batch --quiet --import "$here/keys/gnutls-release.asc"
 verdict=$(gpg --homedir "$build/gnupg" --no-permission-warning --batch --status-fd 1 \
     --verify "$build/$tarball.sig" "$gnutls/$tarball" 2>/dev/null || true)
 grep -q "^\[GNUPG:\] VALIDSIG $SIGNER " <<<"$verdict" ||
     die "$tarball is not signed by $SIGNER:"$'\n'"$verdict"
+mkdir -p "$kept"
+cp "$gnutls/$tarball" "$build/$tarball.sig" "$kept/"
 
 tar -xf "$gnutls/$tarball" -C "$build"
 cd "$build/gnutls-$GNUTLS_VERSION"

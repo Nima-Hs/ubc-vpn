@@ -43,11 +43,28 @@ jobs:
           persist-credentials: false
       - name: Check that the three builds apply the same patch
         run: bash native/check-patches.sh
+      # The pinned source archives, as main last fetched them, so a build does
+      # not need their hosts to be up. build.sh checks each one against its
+      # pinned SHA-256, restored or downloaded, so nothing restored can change
+      # what is built.
+      - name: Restore the pinned source archives
+        id: sources
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native-sources
+          key: native-sources-linux-${{ hashFiles('native/linux/build.sh') }}
       - name: Build libopenconnect
         env:
           SOURCE_COMMIT: ${{ github.sha }}
           BUILD_IMAGE: ubuntu@sha256:5ec03bb3441e8b0bf3b4f9cd4629a1ae763010dc3035bb8da3ae6cf026486401
+          NATIVE_SOURCE_CACHE: native-sources
         run: bash native/linux/build.sh out
+      - name: Keep the pinned source archives, on main only
+        if: github.ref == 'refs/heads/main' && steps.sources.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native-sources
+          key: ${{ steps.sources.outputs.cache-primary-key }}
       # A tarball, to keep the library's symbolic links.
       - name: Pack
         run: tar -C out -czf libopenconnect-linux-x64.tar.gz .

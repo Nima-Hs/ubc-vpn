@@ -51,8 +51,24 @@ jobs:
             build/prefix
             build/sources
           key: native-${{ steps.image.outputs.id }}-${{ hashFiles('native/macos/versions.env', 'native/macos/build.sh', 'native/macos/patches/**') }}
+      # When the build above was not restored: the pinned source archives,
+      # as main last fetched them, so a build does not need their hosts to be
+      # up. build.sh checks each one against its SHA-256 in versions.env,
+      # restored or downloaded, so nothing restored can change what is built.
+      - name: Restore the pinned source archives
+        id: sources
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/sources
+          key: native-sources-macos-${{ hashFiles('native/macos/versions.env') }}
       - name: Build
         run: bash native/macos/build.sh build
+      - name: Keep the pinned source archives, on main only
+        if: github.ref == 'refs/heads/main' && steps.sources.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/sources
+          key: ${{ steps.sources.outputs.cache-primary-key }}
       - name: Bundle and check
         env:
           SOURCE_COMMIT: ${{ github.sha }}

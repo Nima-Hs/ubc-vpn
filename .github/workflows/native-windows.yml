@@ -67,6 +67,21 @@ jobs:
           path: native/windows/cache/gnutls
           key: native-windows-gnutls-${{ hashFiles('native/windows/common.sh', 'native/windows/gnutls.sh', 'native/windows/patches/gnutls/*.patch', 'native/windows/base.lock', 'native/windows/packages.lock', 'native/windows/tools.lock', 'native/windows/sources.lock') }}
 
+      # The pinned MSYS2 base, packages and source archives, as main last
+      # fetched them, so a build does not need their hosts to be up. base.sh,
+      # setup.sh, build.sh and gnutls.sh check each one against its lock file,
+      # and the sources against their signatures, restored or downloaded, so
+      # nothing restored can change what is built.
+      - name: Restore the pinned downloads
+        id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            native/windows/cache/msys2-base-*.tar.xz
+            native/windows/cache/packages
+            native/windows/cache/sources
+          key: native-windows-downloads-${{ hashFiles('native/windows/base.lock', 'native/windows/tools.lock', 'native/windows/packages.lock', 'native/windows/control.lock', 'native/windows/sources.lock') }}
+
       # The build runs in an MSYS2 installed from a dated archive pinned in
       # base.lock, not in the one GitHub's image comes with.
       - name: Install the pinned MSYS2 base
@@ -81,6 +96,15 @@ jobs:
           native/windows/setup.sh
           native/windows/build.sh
           native/windows/tests/control.sh
+      - name: Keep the pinned downloads, on main only
+        if: github.ref == 'refs/heads/main' && steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            native/windows/cache/msys2-base-*.tar.xz
+            native/windows/cache/packages
+            native/windows/cache/sources
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
 
       - name: Scan the DLLs for paths and environment variables
         shell: C:\msys2-pinned\usr\bin\bash.exe -leo pipefail {0}

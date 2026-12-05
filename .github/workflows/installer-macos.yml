@@ -87,11 +87,28 @@ jobs:
         run: bash native/check-patches.sh
 
       # The same build as the Native library (macOS) workflow's, from the
-      # sources pinned in native/macos/versions.env, with nothing restored from
-      # a cache. Built here, so the source the package points to is from the
-      # same run as the libraries in it.
+      # sources pinned in native/macos/versions.env, with no build restored
+      # from a cache. Built here, so the source the package points to is from
+      # the same run as the libraries in it.
+      #
+      # The pinned source archives are restored, as main last fetched them,
+      # so a build does not need their hosts to be up. build.sh checks each
+      # one against its SHA-256 in versions.env, restored or downloaded, so
+      # nothing restored can change what is built.
+      - name: Restore the pinned source archives
+        id: sources
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/native-build/sources
+          key: native-sources-macos-${{ hashFiles('native/macos/versions.env') }}
       - name: Build libopenconnect
         run: bash native/macos/build.sh "$RUNNER_TEMP/native-build"
+      - name: Keep the pinned source archives, on main only
+        if: github.ref == 'refs/heads/main' && steps.sources.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/native-build/sources
+          key: ${{ steps.sources.outputs.cache-primary-key }}
       - name: Bundle and check libopenconnect
         env:
           SOURCE_COMMIT: ${{ github.sha }}
