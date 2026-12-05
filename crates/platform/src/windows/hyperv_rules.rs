@@ -63,6 +63,12 @@ const DISABLED: u32 = 0;
 pub(super) const PRIORITY: u32 = 1;
 /// The priority Windows gives an allow rule that sets none.
 const ALLOW_DEFAULT: u32 = 2;
+/// Windows' own rules that apply to constrained interfaces alone, which
+/// report any other as `ConstrainedInterfaceNotApplicable`: not counted.
+pub(super) const CONSTRAINED: [&str; 2] = [
+    "MPSSVC_CONSTRAINED_INTERFACE_RULE_OUTBOUND_ALLOW",
+    "MPSSVC_CONSTRAINED_INTERFACE_RULE_INBOUND_ALLOW",
+];
 /// The protocols, by the names the class takes.
 const PROTOCOLS: [&str; 2] = ["TCP", "UDP"];
 
@@ -328,7 +334,8 @@ pub(super) fn judge(seen: &Seen, wanted: &[Rule]) -> Verdict {
         .flatten()
         .flat_map(|one| one.1.clone())
         .collect();
-    let theirs = seen.rules.iter().filter(|one| !is_ours(&one.name));
+    let counted = |one: &&Rule| !is_ours(&one.name) && !CONSTRAINED.contains(&one.name.as_str());
+    let theirs = seen.rules.iter().filter(counted);
     if theirs.into_iter().any(|one| lets_dns_out(one, &blocked)) {
         return Verdict::Overruled;
     }

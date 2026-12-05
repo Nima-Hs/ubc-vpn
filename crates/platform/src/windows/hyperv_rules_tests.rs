@@ -291,6 +291,47 @@ fn other_rules_that_let_no_dns_out_first_are_harmless() {
     assert_eq!(judge(&seen, &wanted), Verdict::Overruled);
 }
 
+/// Windows' own rules, as a GitHub runner has them.
+fn windows_own(name: &str, action: u32, priority: u32, remote: &[&str]) -> Rule {
+    Rule {
+        name: name.to_string(),
+        enabled: 1,
+        direction: 2,
+        action,
+        priority,
+        creator: String::new(),
+        protocol: "Any".to_string(),
+        local_addresses: Vec::new(),
+        local_ports: Vec::new(),
+        remote_addresses: remote.iter().map(ToString::to_string).collect(),
+        remote_ports: Vec::new(),
+        profiles: 0,
+    }
+}
+
+// Rules for constrained interfaces alone are not counted, under their names
+// only: the same rule under another name overrules.
+#[test]
+fn windows_own_rules_as_a_runner_has_them_leave_ours_in_effect() {
+    let wanted = plan('a', &remote());
+    let local = ["LocalSubnet", "127.0.0.0-127.255.255.255", "::1"];
+    let loopback = ["127.0.0.0-127.255.255.255", "::1"];
+    let mut seen = seen();
+    seen.rules.extend([
+        windows_own(CONSTRAINED[0], 2, 1, &local),
+        windows_own(
+            "MPSSVC_CONSTRAINED_INTERFACE_RULE_OUTBOUND_BLOCK",
+            4,
+            2,
+            &[],
+        ),
+        windows_own("MPSSVC_LOOPBACK_RULE_OUT", 2, 0, &loopback),
+    ]);
+    assert_eq!(judge(&seen, &wanted), Verdict::InEffect);
+    seen.rules.push(windows_own("SOMEBODY_ELSE", 2, 1, &local));
+    assert_eq!(judge(&seen, &wanted), Verdict::Overruled);
+}
+
 #[test]
 fn the_names_never_change_and_tests_have_their_own() {
     assert_eq!(PRODUCT_PREFIX, "{6F3B1C2A-7E4D-4B19-9C55-0D1E2F3A4B0A}");

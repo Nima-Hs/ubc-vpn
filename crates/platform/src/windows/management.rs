@@ -119,6 +119,11 @@ unsafe fn entry<T: Copy>(entry: isize) -> T {
 /// The result of a call. A class or namespace this Windows does not have is
 /// [`Error::Unsupported`].
 fn checked(code: MI_Result, what: &str) -> Result<()> {
+    // The error keeps no code, so the tests' log shows it.
+    #[cfg(test)]
+    if code != MI_RESULT_OK {
+        eprintln!("MANAGEMENT CALL FAILED: {what}: {code}");
+    }
     match code {
         MI_RESULT_OK => Ok(()),
         MI_RESULT_INVALID_CLASS | MI_RESULT_INVALID_NAMESPACE => Err(Error::Unsupported),
