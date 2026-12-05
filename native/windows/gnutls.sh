@@ -8,11 +8,11 @@ set -euo pipefail
 . "$(dirname "$0")/common.sh"
 require_ucrt64
 
-# The GnuTLS maintainer whose signature the release must carry: Zoltan
-# Fridrich. The key is in keys/ and in the keyring gnutls.org publishes for its
-# releases (https://www.gnutls.org/gnutls-release-keyring.gpg). It expires on
-# 2027-01-01.
-SIGNER=5D46CB0F763405A7053556F47A75A648B3F9220C
+# Whose signature the release must carry: Alexander Sosedkin's. This is the
+# signing subkey of the key in keys/, whose primary fingerprint is
+# E987AB7F7E89667776D05B3BB0E9DD20B29F1432. README.md says how the key was
+# checked.
+SIGNER=A6AB53A01D237A94F9EEC4D0412748A40AFCC2FB
 
 tarball=$GNUTLS_TARBALL
 key=$(cat "$here"/common.sh "$here"/gnutls.sh "$here"/patches/gnutls/*.patch \
@@ -40,8 +40,8 @@ fi
 [ "$(sha256 "$gnutls/$tarball")" = "$(locked_sha sources.lock "$tarball")" ] ||
     die "$tarball does not have the SHA-256 in sources.lock"
 
-# Releases have a second signature by a key gnutls.org does not publish. gpg
-# cannot check it and exits with an error, so go by what it reports about ours.
+# Some releases carry a second signature, by another key. gpg cannot check that
+# one and exits with an error, so go by what it reports about ours.
 gpg --homedir "$build/gnupg" --no-permission-warning --batch --quiet --import "$here/keys/gnutls-release.asc"
 verdict=$(gpg --homedir "$build/gnupg" --no-permission-warning --batch --status-fd 1 \
     --verify "$build/$tarball.sig" "$gnutls/$tarball" 2>/dev/null || true)
@@ -57,7 +57,7 @@ for p in "$here"/patches/gnutls/*.patch; do
 done
 
 # The library only, with every optional dependency off, so that it needs
-# nothing but Nettle and GMP. What matters for safety:
+# nothing but Nettle, GMP and libtasn1. What matters for safety:
 #   --with-system-priority-file=   (empty) builds GnuTLS without a system
 #                                  configuration file. Upstream would still
 #                                  read one named by an environment variable;
@@ -73,7 +73,7 @@ done
     --enable-shared --disable-static \
     --disable-doc --disable-tools --disable-tests --disable-cxx --disable-nls \
     --disable-libdane --disable-rpath \
-    --with-included-libtasn1 --with-included-unistring \
+    --with-included-unistring \
     --without-p11-kit --without-tpm --without-tpm2 --without-idn \
     --without-zlib --without-brotli --without-zstd \
     --without-default-trust-store-file \

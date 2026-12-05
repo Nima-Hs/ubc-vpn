@@ -55,6 +55,7 @@ const LICENCE_FILES = {
     gnutls: ["COPYING.LESSERv2"],
     nettle: ["COPYING.LESSERv3", "COPYINGv2", "COPYINGv3"],
     gmp: ["COPYING.LESSERv3", "COPYINGv2", "COPYINGv3"],
+    libtasn1: ["COPYING.LESSERv2"],
 };
 const COMPONENTS = [...new Set(LISTED.map(({ component }) => component))];
 for (const component of COMPONENTS) {

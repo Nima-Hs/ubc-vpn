@@ -113,8 +113,9 @@ version=$(cd "$root" && node -p "require('./app/package.json').version")
 cat > "$stage/licenses/SOURCES.txt" <<EOF
 The exact source of the LGPL libraries installed with UBC VPN $version
 (libopenconnect-5.dll, libgnutls-30.dll, libnettle-9.dll, libhogweed-7.dll,
-libgmp-10.dll, libiconv-2.dll), with our patches and the build recipe, is
-published with each release of UBC VPN, beside its setup program, as
+libgmp-10.dll, libtasn1-6.dll, libiconv-2.dll), with our patches and the
+build recipe, is published with each release of UBC VPN, beside its setup
+program, as
 
   ubc-vpn-$version-windows-x64-sources.tar.gz
 

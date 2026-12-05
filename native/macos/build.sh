@@ -88,18 +88,23 @@ component gmp "$GMP_VERSION" "$GMP_URL" "$GMP_SHA256" check \
 component nettle "$NETTLE_VERSION" "$NETTLE_URL" "$NETTLE_SHA256" check \
     --disable-documentation --disable-openssl
 
+component libtasn1 "$LIBTASN1_VERSION" "$LIBTASN1_URL" "$LIBTASN1_SHA256" check \
+    --disable-doc
+
 # Library only, with every optional dependency switched off. With no trust
 # store file, GnuTLS takes the system's trusted certificates from the Keychain.
 # The priority file is given an absolute path so that the build directory is
-# not compiled in.
+# not compiled in. strchrnul exists only from macOS 15.4, though the SDK declares
+# it: "future OS version" makes GnuTLS use its own copy.
 component gnutls "$GNUTLS_VERSION" "$GNUTLS_URL" "$GNUTLS_SHA256" nocheck \
     --disable-doc --disable-tools --disable-tests --disable-cxx --disable-nls \
     --disable-libdane \
-    --with-included-libtasn1 --with-included-unistring \
+    --with-included-unistring \
     --without-p11-kit --without-tpm --without-tpm2 --without-idn \
     --without-zlib --without-brotli --without-zstd \
     --without-default-trust-store-file \
-    --with-system-priority-file=/etc/gnutls/config
+    --with-system-priority-file=/etc/gnutls/config \
+    gl_cv_onwards_func_strchrnul="future OS version"
 
 # libxml2 and zlib are the system's; the SDK has no pkg-config file for
 # libxml2, so say where it is. strchrnul exists only from macOS 15.4, so make

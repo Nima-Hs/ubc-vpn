@@ -18,7 +18,7 @@ const COMMIT: &str = "8b702bf2dbaf11302ed98629214b1df5d50a12aa";
 
 /// A manifest in the layout that OS's native build writes.
 fn manifest(target: Triple) -> Value {
-    let gnutls = json!({ "name": "gnutls", "version": "3.8.13" });
+    let gnutls = json!({ "name": "gnutls", "version": "3.8.14" });
     match target.0 {
         "windows" => json!({
             "target": "x86_64-w64-mingw32 (MSYS2 UCRT64)",

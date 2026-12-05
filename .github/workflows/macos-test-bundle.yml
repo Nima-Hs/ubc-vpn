@@ -121,7 +121,8 @@ jobs:
 
           libopenconnect.5.dylib is openconnect 9.21 under the GNU Lesser General
           Public License 2.1, with json-parser (BSD-2-Clause) built into it.
-          It loads GnuTLS (libgnutls.30.dylib, LGPL-2.1-or-later), Nettle
+          It loads GnuTLS (libgnutls.30.dylib) and libtasn1 (libtasn1.6.dylib),
+          both LGPL-2.1-or-later, and Nettle
           (libnettle.9.dylib and libhogweed.7.dylib) and GMP (libgmp.10.dylib),
           each under the LGPL-3.0-or-later or the GPL-2.0-or-later, and libxml2
           and zlib from macOS itself. Their licence texts are in native/ in this
@@ -157,7 +158,8 @@ jobs:
           }
           dylibs=()
           for lib in "$out"/*.dylib; do dylibs+=("${lib##*/}"); done
-          [ "${#dylibs[@]}" -eq 5 ]
+          # openconnect, GnuTLS, libtasn1, Nettle, hogweed and GMP.
+          [ "${#dylibs[@]}" -eq 6 ]
           for file in ubc-vpn-service ubc-vpn "${dylibs[@]}"; do
             path="$out/$file"
             echo "$file:"
