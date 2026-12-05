@@ -186,20 +186,20 @@ pub fn clean_up(platform: &Platform) -> Vec<String> {
 /// Whether `ubc-vpn-service clean-up` may run, from what connecting to the
 /// service's channel gave (`answer`).
 ///
-/// Security rule: never while the service may be running, whose routes and
-/// DNS it would take from under it. Only nothing listening, or a listener
-/// that is not the service, lets it run.
+/// Security rule: never while the service answers there, whose routes and
+/// DNS it would take from under it. Nothing listening, a listener that is
+/// not the service, or a channel it may not open lets it run. That last says
+/// nothing either way: on Linux the socket outlives a killed service, kept
+/// to its owner, and systemd runs the clean-up without the right to open
+/// another user's files. Any other failure is refused.
 ///
 /// # Errors
 ///
 /// A sentence saying why it may not.
 pub fn may_clean_up(answer: Result<(), Error>) -> Result<(), String> {
     match answer {
-        Err(Error::NotFound | Error::NotTheService) => Ok(()),
-        // Narrowed to its owner: the service is there.
-        Ok(()) | Err(Error::PermissionDenied) => {
-            Err("the service is running, and removes what it applied itself".to_string())
-        }
+        Err(Error::NotFound | Error::NotTheService | Error::PermissionDenied) => Ok(()),
+        Ok(()) => Err("the service is running, and removes what it applied itself".to_string()),
         Err(error) => Err(format!(
             "whether the service is running is unknown: {error}"
         )),
