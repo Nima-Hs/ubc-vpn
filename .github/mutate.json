@@ -1,0 +1,44 @@
+[
+ [
+  "s4 EINVAL is off",
+  "crates/platform/src/macos/route_socket.rs",
+  "Some(libc::EINVAL) => Ok(false)",
+  "Some(libc::EINVAL) => Ok(true)"
+ ],
+ [
+  "s1 not anycast",
+  "crates/platform/src/macos/route_socket.rs",
+  "request.flags = ANYCAST;",
+  "request.flags = 0;"
+ ],
+ [
+  "d9 entry not read back",
+  "crates/platform/src/macos/dns.rs",
+  "            Ok(Some(entry)) if entry == Entry::every_name(resolvers) => {}",
+  "            Ok(_) => {}\n            #[allow(unreachable_patterns)]"
+ ],
+ [
+  "s4b EINVAL is off, again",
+  "crates/platform/src/macos/route_socket.rs",
+  "Some(libc::EINVAL) => Ok(false)",
+  "Some(libc::EINVAL) => Ok(true)"
+ ],
+ [
+  "s5 other family read",
+  "crates/platform/src/macos/route_socket.rs",
+  "(c_int::from(address[1]) == libc::AF_INET6).then",
+  "true.then"
+ ],
+ [
+  "r14 remove every tunnel route",
+  "crates/platform/src/macos/routes.rs",
+  "row.interface == tunnel && row.next_hop.is_unspecified() && half",
+  "half || true"
+ ],
+ [
+  "r22 tunnel not checked, every test",
+  "crates/platform/src/macos/routes.rs",
+  "if !is_utun_name(name) || device.flags & libc::IFF_POINTOPOINT == 0 {",
+  "if false {"
+ ]
+]
