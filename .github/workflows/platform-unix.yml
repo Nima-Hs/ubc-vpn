@@ -21,6 +21,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - .github/workflows/platform-unix.yml
+      - .github/native/**
       - .github/ran/check.sh
       - .github/ran/platform-unix/**
       # The systemd unit and its test.
@@ -46,6 +47,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - .github/workflows/platform-unix.yml
+      - .github/native/**
       - .github/ran/check.sh
       - .github/ran/platform-unix/**
       # The systemd unit and its test.
@@ -191,6 +193,49 @@ jobs:
             echo "$program: $(wc -l < needed.txt) functions from outside, syscall not among them."
           done
 
+  # The native-library runs the systemd and launchd jobs take our
+  # libopenconnect from: built from this checkout's native/<os>, by this
+  # pull request's own run if it changes that folder, by a run on main
+  # otherwise (.github/native/find-run.mjs). It may have to wait for those
+  # runs to finish, so it waits here, on one Linux machine, for both at
+  # once: each has its own 70 minutes, so a slow queue on one system cannot
+  # use up the other's.
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      linux: ${{ steps.find.outputs.linux }}
+      macos: ${{ steps.find.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The base too: on a pull request, the merge commit's first parent.
+          fetch-depth: 2
+      - name: Find the native library runs
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          declare -A pids
+          for os in linux macos; do
+            node .github/native/find-run.mjs find "$os" >"$RUNNER_TEMP/$os.run" &
+            pids[$os]=$!
+          done
+          failed=0
+          for os in linux macos; do
+            if wait "${pids[$os]}"; then
+              echo "$os=$(cat "$RUNNER_TEMP/$os.run")" >>"$GITHUB_OUTPUT"
+            else
+              echo "No native library run for $os."
+              failed=1
+            fi
+          done
+          [ "$failed" = 0 ]
+
   # The systemd unit, installed by `ubc-vpn-service install` from a release
   # build placed where the Linux packages will put it, and tried for real by
   # packaging/linux/tests/systemd.sh: running, owned, reinstalled, connected
@@ -202,8 +247,9 @@ jobs:
     name: systemd unit (linux)
     runs-on: ubuntu-22.04
     timeout-minutes: 40
+    needs: native
     # `actions: read` is for downloading our libopenconnect from the native
-    # library workflow's newest good run on main.
+    # library run the native job chose.
     permissions:
       contents: read
       actions: read
@@ -213,30 +259,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
 
-      # As in engine.yml: only a run started by a push to main counts, and
-      # the commit the library was built from must be on main.
-      - name: Fetch the native library built on main
+      # find-run.mjs checks the run again and that the library was built
+      # from this checkout's native/linux.
+      - name: Fetch the native library
         working-directory: ${{ runner.temp }}
         env:
           GH_TOKEN: ${{ github.token }}
-          WORKFLOW: native-linux.yml
-          ARTIFACT: libopenconnect-linux-x64
-        run: |
-          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --branch main \
-            --event push --status success --limit 1 --json databaseId,headSha \
-            --jq '.[0] | "\(.databaseId) \(.headSha)"')
-          read -r id sha <<<"$run"
-          [[ $id =~ ^[0-9]+$ ]]
-          echo "Run $id of $WORKFLOW, at commit $sha"
-          gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir download
-          mkdir native
-          tar -xzf "download/$ARTIFACT.tar.gz" -C native
-          commit=$(jq -r '.build.repository_commit // empty' native/manifest.json)
-          [[ $commit =~ ^[0-9a-f]{40}$ ]]
-          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...main" --jq .status)
-          echo "The library was built from $commit; main is $status of it."
-          [ "$status" = ahead ] || [ "$status" = identical ]
+          NATIVE_RUN: ${{ needs.native.outputs.linux }}
+        run: node "$GITHUB_WORKSPACE/.github/native/find-run.mjs" fetch linux "$NATIVE_RUN" native
 
       # A stalled download would otherwise hold the job until its own limit.
       - name: Install the pinned Rust toolchain
@@ -341,8 +373,9 @@ jobs:
     name: launchd job (macos)
     runs-on: macos-15
     timeout-minutes: 30
+    needs: native
     # `actions: read` is for downloading our libopenconnect from the native
-    # library workflow's newest good run on main.
+    # library run the native job chose.
     permissions:
       contents: read
       actions: read
@@ -352,32 +385,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
 
-      # As in engine.yml: only a run started by a push to main counts, and
-      # the commit the library was built from must be on main.
-      - name: Fetch the native library built on main
+      # find-run.mjs checks the run again and that the library was built
+      # from this checkout's native/macos.
+      - name: Fetch the native library
         working-directory: ${{ runner.temp }}
         env:
           GH_TOKEN: ${{ github.token }}
-          WORKFLOW: native-macos.yml
-          ARTIFACT: libopenconnect-macos-arm64
-        run: |
-          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --branch main \
-            --event push --status success --limit 1 --json databaseId,headSha \
-            --jq '.[0] | "\(.databaseId) \(.headSha)"')
-          read -r id sha <<<"$run"
-          [[ $id =~ ^[0-9]+$ ]]
-          echo "Run $id of $WORKFLOW, at commit $sha"
-          gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir download
-          mkdir native
-          tar -xzf "download/$ARTIFACT.tar.gz" -C native
-          if [ -d "native/$ARTIFACT" ]; then mv "native/$ARTIFACT" unwrapped && rmdir native && mv unwrapped native; fi
-          # macOS records it as recipe.commit.
-          commit=$(jq -r '.recipe.commit // empty' native/manifest.json)
-          [[ $commit =~ ^[0-9a-f]{40}$ ]]
-          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...main" --jq .status)
-          echo "The library was built from $commit; main is $status of it."
-          [ "$status" = ahead ] || [ "$status" = identical ]
+          NATIVE_RUN: ${{ needs.native.outputs.macos }}
+        run: node "$GITHUB_WORKSPACE/.github/native/find-run.mjs" fetch macos "$NATIVE_RUN" native
 
       # A stalled download would otherwise hold the job until its own limit.
       - name: Install the pinned Rust toolchain

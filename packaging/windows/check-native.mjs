@@ -11,9 +11,10 @@
 //
 // The only folder in source/ is recipe/, the build scripts and patches,
 // which ship as the scripts that control the build. It must hold exactly
-// the files of <recipe-folder>, byte for byte: native/windows as it is at
-// the commit the manifest names (recipe.commit), which the workflow checks
-// out.
+// the files of <recipe-folder>, byte for byte: native/windows as git has it
+// in the checkout. The workflow has checked that the commit the manifest
+// names (recipe.commit) has the same native/windows
+// (.github/native/find-run.mjs).
 //
 // It stops with exit code 1 at a file whose checksum or contents differ, a
 // listed file that is missing, or a file or folder the manifest or the
