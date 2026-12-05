@@ -229,6 +229,8 @@ if [ "$shipped" -ne "$listed" ]; then
 fi
 
 cp "$here/build.sh" "$here/bundle.sh" "$here/check-imports.sh" "$here/versions.env" "$here/libraries.txt" "$out/sources/recipe/"
+# The tests of the checks above, so the recipe is all of native/macos.
+cp -R "$here/tests" "$out/sources/recipe/"
 
 macos=$(sw_vers -productVersion)
 xcode=$(xcodebuild -version | tr '\n' ' ' | sed 's/ $//')
