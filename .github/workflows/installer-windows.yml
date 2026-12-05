@@ -294,9 +294,13 @@ jobs:
         run: |
           node packaging/windows/tests/throwaway-update-key.mjs app/src/main/update/keys.ts
           (cd app && pnpm check:release)
+      # Only installed, never the update itself, so it is built without
+      # compression: what it installs is the same, and it builds in a fraction
+      # of the time. The higher version below, which the update runs, is
+      # compressed as a release is.
       - name: Build the installed version
         run: |
-          pnpm package:win
+          pnpm package:win --config.compression=store
           mkdir -p "$RUNNER_TEMP/old"
           mv dist/ubc-vpn-setup-*-x64.exe "$RUNNER_TEMP/old/"
       - name: Build a higher version
@@ -335,7 +339,10 @@ jobs:
   # in it, must stay, and stay through the install after it. These builds
   # have the test switch and only exist on their runner: nothing from here
   # is uploaded, and the setup program the job above builds and keeps never
-  # has it.
+  # has it. They are built without compression, which changes how long they
+  # take to build and unpack but not what they install or the steps they run;
+  # the setup program people get is the compressed one the installer job
+  # tests.
   failing-setup:
     name: failing setup (${{ matrix.step }}${{ matrix.update && ', update' || '' }})
     needs: stage
@@ -379,7 +386,7 @@ jobs:
       - name: Install the ordinary setup program first
         if: matrix.update
         run: |
-          pnpm package:win
+          pnpm package:win --config.compression=store
           pwsh -NoProfile -File "$CHECK" install dist/ubc-vpn-setup-*-x64.exe
           pwsh -NoProfile -File "$CHECK" service
           pwsh -NoProfile -File "$CHECK" status-as-user
@@ -390,7 +397,7 @@ jobs:
         run: |
           node node_modules/electron/install.js
           pnpm build
-          pnpm exec electron-builder --win --publish never -c.nsis.include=../packaging/windows/tests/fail-step.nsh -c.directories.output=dist/fail
+          pnpm exec electron-builder --win --publish never -c.compression=store -c.nsis.include=../packaging/windows/tests/fail-step.nsh -c.directories.output=dist/fail
       - name: It stops with its own exit code and leaves nothing behind
         if: ${{ !matrix.update }}
         run: pwsh -NoProfile -File "$CHECK" install-fails dist/fail/ubc-vpn-setup-*-x64.exe ${{ matrix.code }}
