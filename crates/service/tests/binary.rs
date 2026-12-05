@@ -407,10 +407,11 @@ fn the_service_starts_with_the_bundled_runtime_beside_it() {
 }
 
 // Security rule: a build with dev mode never installs or removes the
-// installed service, and says so before it touches anything.
+// installed service, nor cleans up after it, and says so before it touches
+// anything.
 #[cfg(feature = "dev-mode")]
 #[test]
-fn a_build_with_dev_mode_refuses_install_and_uninstall() {
+fn a_build_with_dev_mode_refuses_install_uninstall_and_clean_up() {
     let because = "a build with dev mode cannot install or remove the service";
     for args in [
         &["install", "--policy", "policy.json"][..],
@@ -421,4 +422,7 @@ fn a_build_with_dev_mode_refuses_install_and_uninstall() {
         let (refused, stderr) = run(args, None);
         assert!(refused && stderr.contains(because), "{args:?}: {stderr}");
     }
+    let because = "a build with dev mode cannot clean up after the service";
+    let (refused, stderr) = run(&["clean-up"], None);
+    assert!(refused && stderr.contains(because), "{stderr}");
 }

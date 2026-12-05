@@ -243,6 +243,20 @@ fn the_unit_starts_the_installed_service_by_its_quoted_path() {
     assert_eq!(exec_start("Type=exec\n"), None, "none");
 }
 
+// Security rule: once the service has stopped, however it stopped, the same
+// program removes what it left applied. After the last restart the unit
+// allows, nothing else would until the next start, and full mode's IPv6
+// block would stay.
+#[test]
+fn the_unit_cleans_up_with_the_same_program_once_the_service_stops() {
+    let after: Vec<&str> = UNIT
+        .lines()
+        .filter_map(|line| line.strip_prefix("ExecStopPost="))
+        .collect();
+    let clean_up = format!("{} clean-up", installed_command_line());
+    assert_eq!(after, [clean_up.as_str()]);
+}
+
 // Security rule: the unit gives the service what it needs and nothing else.
 #[test]
 fn the_unit_is_hardened_as_the_service_needs() {

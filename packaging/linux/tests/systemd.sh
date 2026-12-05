@@ -339,6 +339,45 @@ sudo systemctl start ubc-vpn.service
 within 60 "the service did not start again" sudo test -S "$SOCKET"
 ran "stop tears down"
 
+# --- 7b. A crash at every start leaves nothing applied ----------------------
+
+# Killed until systemd stops restarting it. Before each kill a route of the
+# product's is left, as a crash in full mode leaves its IPv6 block: each
+# start removes the one before, so only the clean-up once the service has
+# stopped for good can remove the last.
+LEFT=2001:db8:5::/48
+left_one() {
+    ip -6 route show table all proto "$PROTOCOL" | grep -qF "$LEFT"
+}
+given_up() {
+    [ "$(systemctl show -p Result --value ubc-vpn.service)" = start-limit-hit ]
+}
+restarted_or_given_up() {
+    local pid
+    pid=$(main_pid)
+    given_up || { [ "$(active)" = active ] && [ "$pid" != 0 ] && [ "$pid" != "$1" ]; }
+}
+# Earlier starts in this test would count towards the limit.
+sudo systemctl reset-failed ubc-vpn.service
+kills=0
+while ! given_up; do
+    [ "$kills" -lt 6 ] || fail "systemd kept restarting the service"
+    pid=$(main_pid)
+    sudo ip -6 route replace unreachable "$LEFT" proto "$PROTOCOL" metric 1
+    left_one || fail "the route was not left"
+    sudo kill -KILL "$pid"
+    kills=$((kills + 1))
+    within 30 "the service neither restarted nor stopped for good" restarted_or_given_up "$pid"
+done
+echo "systemd gave up after $kills kills"
+[ "$(active)" = failed ] || fail "the unit is $(active)"
+! left_one || fail "the route left before the last kill is still there"
+[ -z "$(tunnel_links)" ] || fail "a tunnel device is left: $(tunnel_links)"
+sudo systemctl reset-failed ubc-vpn.service
+sudo systemctl start ubc-vpn.service
+within 60 "the service did not start again" sudo test -S "$SOCKET"
+ran "crash loop cleans up"
+
 # --- 8. Uninstalling with --keep-data ---------------------------------------
 
 run_service uninstall --keep-data

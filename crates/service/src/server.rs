@@ -166,6 +166,23 @@ struct Shared {
     timeouts: Timeouts,
 }
 
+/// Removes the split DNS, the catch-all and the routes that any run of the
+/// service left applied, and nothing anyone else set. Returns a sentence for
+/// each step that failed; every step is tried.
+///
+/// The service runs it as it starts. `ubc-vpn-service clean-up` runs it once
+/// the service has stopped for good: after the last restart its service
+/// manager allows, nothing else would until the next start, and full mode's
+/// IPv6 block or catch-all could stay until then.
+///
+/// In the order of a teardown: no rule is left sending a name to a DNS
+/// server whose route has gone.
+pub fn clean_up(platform: &Platform) -> Vec<String> {
+    let cleaned = [platform.dns.clear_split_dns(), platform.routes.remove_all()];
+    let failed = cleaned.into_iter().filter_map(Result::err);
+    failed.map(|error| error.to_string()).collect()
+}
+
 impl Service {
     /// Starts the service: loads the policy, removes whatever an earlier run
     /// left applied, loads the owner, and only then opens the channel.
@@ -214,10 +231,7 @@ impl Service {
             Err(message) => logs.error(message),
         }
         let about = About::new(&policy);
-        // In the order of a teardown: no rule is left sending a name to a DNS
-        // server whose route has gone.
-        let cleaned = [platform.dns.clear_split_dns(), platform.routes.remove_all()];
-        for error in cleaned.into_iter().filter_map(Result::err) {
+        for error in clean_up(&platform) {
             logs.error(&format!("start-up cleanup failed: {error}"));
         }
         let owner = owner::load(&state)?;

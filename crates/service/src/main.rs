@@ -54,6 +54,17 @@ fn run() -> Result<(), String> {
             args::check_environment(Run::Installed)?;
             return setup::uninstall(keep_data);
         }
+        // Nor does it change what the installed service applied.
+        Command::CleanUp if cfg!(feature = "dev-mode") => {
+            return Err("a build with dev mode cannot clean up after the service".to_string());
+        }
+        // Run by the service manager, as root or SYSTEM, once the service
+        // has stopped, with the checks the service makes as it starts.
+        Command::CleanUp => {
+            args::check_environment(Run::Installed)?;
+            let _folder = program_folder()?;
+            return clean_up();
+        }
     };
     args::check_environment(mode)?;
     // A build with dev mode has the fake engine in it and never runs as the
@@ -154,6 +165,19 @@ fn the_end_in_dev_mode(
         ));
     }
     eprintln!("ubc-vpn-service: dev mode: no routes or DNS are left applied");
+    Ok(())
+}
+
+/// `clean-up`: removes what any run of the installed service left applied,
+/// as the service does when it starts (see `ubc_vpn_service::clean_up`).
+fn clean_up() -> Result<(), String> {
+    let platform = Platform::native(ubc_vpn_platform::Mode::Installed)
+        .map_err(|e| format!("The system's network cannot be managed: {e}."))?;
+    let failed = ubc_vpn_service::clean_up(&platform);
+    if !failed.is_empty() {
+        return Err(format!("the clean-up failed: {}", failed.join("; ")));
+    }
+    eprintln!("ubc-vpn-service: nothing the service applied is left");
     Ok(())
 }
 
