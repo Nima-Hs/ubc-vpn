@@ -409,10 +409,15 @@ impl BlockWorld for World {
     fn put_theirs(&self, beside: bool) -> std::result::Result<(), Missing> {
         match send(&self.stranger, vec![bare_table(TABLE)]) {
             Ok(()) => Ok(()),
-            // The owner's table is there, under the same name.
-            Err(error) if beside && error.raw_os_error() == Some(libc::EEXIST) => Err(Missing::Os(
-                "the kernel keeps others from an owned table's name",
-            )),
+            // The owner's table is there, under the same name: older kernels
+            // say it exists, newer ones that it is not theirs.
+            Err(error)
+                if beside && matches!(error.raw_os_error(), Some(libc::EEXIST | libc::EPERM)) =>
+            {
+                Err(Missing::Os(
+                    "the kernel keeps others from an owned table's name",
+                ))
+            }
             Err(error) => panic!("put theirs, beside ours {beside}: {error}"),
         }
     }
@@ -536,12 +541,22 @@ fn a_block_taken_off_its_hooks_does_not_match() {
         };
         mend("to begin with");
         let owner = |batch| dns.block().as_owner(batch).expect("as the owner");
-        owner(vec![make_dormant()]);
-        assert!(dns_leaves(&other), "the control: dormant");
-        assert_eq!(dns.dns_block_matches(&vpn.name), Verified::No, "dormant");
-        let refreshed = dns.refresh_dns_block(&vpn.name);
-        assert_eq!(refreshed, Err(Error::NotFound), "dormant");
-        mend("dormant");
+        // Newer kernels refuse to change an owned table's flags at all, even
+        // for its owner, so there it cannot be made dormant.
+        match dns.block().as_owner(vec![make_dormant()]) {
+            Err(error) if error.raw_os_error() == Some(libc::EOPNOTSUPP) => {
+                say("KERNEL refuses to make an owned table dormant");
+                assert_eq!(dns.dns_block_matches(&vpn.name), Verified::Yes, "kept");
+            }
+            made => {
+                made.expect("as the owner");
+                assert!(dns_leaves(&other), "the control: dormant");
+                assert_eq!(dns.dns_block_matches(&vpn.name), Verified::No, "dormant");
+                let refreshed = dns.refresh_dns_block(&vpn.name);
+                assert_eq!(refreshed, Err(Error::NotFound), "dormant");
+                mend("dormant");
+            }
+        }
         for chain in ["out", "forward", "last"] {
             for hooked in [false, true] {
                 owner(remake_chain(chain, hooked));

@@ -376,6 +376,8 @@ const IFF_NO_PI: u16 = 0x1000;
 pub(super) struct Tun {
     pub(super) fd: OwnedFd,
     pub(super) name: String,
+    /// Whether what is read from it starts with an Ethernet header.
+    pub(super) ethernet: bool,
 }
 
 impl Tun {
@@ -412,6 +414,7 @@ impl Tun {
         Self {
             fd,
             name: name.to_string(),
+            ethernet: kind == IFF_TAP,
         }
     }
 
