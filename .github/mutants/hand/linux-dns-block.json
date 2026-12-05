@@ -115,6 +115,14 @@
       "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block::tests::every_chain_refuses_both_ports_and_protocols"
     },
     {
+      "expect" : "refusals",
+      "file" : "crates/platform/src/linux/dns_block.rs",
+      "find" : "    chains.push(chain(\"last\", HOOK_POSTROUTING, 300, dropped, true));",
+      "id" : "linux-dns-block-last-accepts",
+      "replace" : "    chains.push(chain(\"last\", HOOK_POSTROUTING, 300, || verdict(ACCEPT), true));",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block::tests::every_chain_refuses_both_ports_and_protocols"
+    },
+    {
       "expect" : "block again",
       "file" : "crates/platform/src/linux/dns_block.rs",
       "find" : "            return send(socket, install(tunnel, resolver, true)).map_err(|e| os(&e));",
