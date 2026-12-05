@@ -25,15 +25,9 @@ on:
       - "!**/*.md"
   push:
     branches: [main]
-    paths:
-      - app/**
-      - packaging/windows/**
-      - crates/**
-      - native/windows/**
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .github/workflows/installer-windows.yml
-      - "!**/*.md"
+    # Every push to main runs this in full, whatever changed: a pull
+    # request runs only what its changes reach, and a filter that was
+    # wrong shows here the same day.
   workflow_dispatch:
 
 # `actions: read` is for finding the native library's run on main and
@@ -54,12 +48,19 @@ defaults:
     shell: bash
 
 jobs:
+  # What a pull request's changes reach (changes.yml). The jobs below start
+  # only where they reach; a push to main runs everything.
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   # Our part of what the setup program installs: the service and the client,
   # built with the real engine, the libraries from main's native build, their
   # licences and the policy (packaging/windows/stage.sh). Wintun and the
   # Visual C++ runtime are not in it: they may only be passed on inside the
   # setup program, so the jobs below add them themselves.
   stage:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:

@@ -35,27 +35,9 @@ on:
       - "!**/*.md"
   push:
     branches: [main]
-    paths:
-      - crates/platform/**
-      - crates/test-lines/**
-      - crates/core/**
-      # The programs this workflow builds and looks into on macOS.
-      - crates/service/**
-      - crates/cli/**
-      - crates/engine/**
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .github/workflows/platform-unix.yml
-      - .github/ran/check.sh
-      - .github/ran/platform-unix/**
-      # The systemd unit and its test.
-      - packaging/linux/**
-      - native/linux/test-packages.sh
-      - .github/ran/systemd/**
-      # The launchd job and its test.
-      - packaging/macos/**
-      - .github/ran/launchd/**
-      - "!**/*.md"
+    # Every push to main runs this in full, whatever changed: a pull
+    # request runs only what its changes reach, and a filter that was
+    # wrong shows here the same day.
   workflow_dispatch:
 
 permissions:
@@ -72,14 +54,21 @@ defaults:
     shell: bash
 
 jobs:
+  # What a pull request's changes reach (changes.yml). The jobs below start
+  # only where they reach; a push to main runs everything.
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   channel:
+    needs: changes
+    if: needs.changes.outputs.unix_runners != '[]'
     name: channel (${{ matrix.os }}, ${{ matrix.profile }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.unix_runners) }}
         profile: [debug, release]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -199,6 +188,8 @@ jobs:
   # 1, sudo needs no password and the pinned ocserv exists; they are thrown
   # away after the job. The job uses no secrets.
   systemd:
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
     name: systemd unit (linux)
     runs-on: ubuntu-22.04
     timeout-minutes: 40
@@ -338,6 +329,8 @@ jobs:
   # connects. On GitHub's macOS runners, where sudo needs no password; they
   # are thrown away after the job. The job uses no secrets.
   launchd:
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     name: launchd job (macos)
     runs-on: macos-15
     timeout-minutes: 30

@@ -13,12 +13,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # What a pull request's changes reach. Each job below starts only where
+  # they reach it; a push to main runs everything.
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   test:
     name: test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust_runners != '[]'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.rust_runners) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -244,8 +251,11 @@ jobs:
   # on each OS they run on, macOS with its bash 3.2 among them, and the
   # rules of that workflow. Then the check of the tests the workflows
   # require to have run (.github/ran), which runs on all three as well.
+  # Only when something under .github/ changed.
   mutants-tools:
     name: CI scripts (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -262,16 +272,21 @@ jobs:
         shell: bash
       - run: bash .github/help/test.sh
         shell: bash
+      - run: bash .github/changes/test.sh
+        shell: bash
 
   # The command-line client's help text is the same on all three systems,
   # apart from lines it marks as one system's own
   # (.claude/rules/consistency.md, .github/help/compare.sh). Each test job
   # writes its own before anything else, so this runs even when one of them
-  # fails later.
+  # fails later. Only when the tests ran on all three.
   help-text:
     name: Help text is the same on every system
-    if: always()
-    needs: [test]
+    if: >-
+      always() && needs.changes.result == 'success' && needs.changes.outputs.rust == 'true' &&
+      needs.changes.outputs.linux == 'true' && needs.changes.outputs.windows == 'true' &&
+      needs.changes.outputs.macos == 'true'
+    needs: [changes, test]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -288,19 +303,44 @@ jobs:
             "$RUNNER_TEMP/help/macOS.txt" "$RUNNER_TEMP/help/Linux.txt"
 
   # The single required check. It keeps one stable name while the jobs behind
-  # it change, and fails if any of them failed or was skipped.
+  # it change. Each job the changes need must succeed; one they do not need
+  # must have been skipped, not failed or cancelled.
   check:
     if: always()
-    needs: [test, mutants-tools, help-text]
+    needs: [changes, test, mutants-tools, help-text]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    env:
+      CHANGES: ${{ needs.changes.result }}
+      TEST: ${{ needs.test.result }}
+      TEST_NEEDED: ${{ needs.changes.outputs.rust_runners != '[]' }}
+      SCRIPTS: ${{ needs.mutants-tools.result }}
+      SCRIPTS_NEEDED: ${{ needs.changes.outputs.scripts == 'true' }}
+      HELP: ${{ needs.help-text.result }}
+      HELP_NEEDED: >-
+        ${{ needs.changes.outputs.rust == 'true' && needs.changes.outputs.linux == 'true' &&
+        needs.changes.outputs.windows == 'true' && needs.changes.outputs.macos == 'true' }}
     steps:
-      - run: test "${{ needs.test.result }}" = "success"
-      - run: test "${{ needs.mutants-tools.result }}" = "success"
-      - run: test "${{ needs.help-text.result }}" = "success"
+      - shell: bash
+        run: |
+          expect() { # <name> <result> <needed>
+            local want=skipped
+            if [ "$3" = true ]; then want=success; fi
+            echo "$1: $2 (wanted $want)"
+            [ "$2" = "$want" ]
+          }
+          test "$CHANGES" = success
+          status=0
+          expect test "$TEST" "$TEST_NEEDED" || status=1
+          expect "CI scripts" "$SCRIPTS" "$SCRIPTS_NEEDED" || status=1
+          expect "help text" "$HELP" "$HELP_NEEDED" || status=1
+          exit "$status"
 
+  # Required as well: a job its condition skips counts as passed.
   deny:
     name: Licences and advisories
+    needs: changes
+    if: needs.changes.outputs.deps == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

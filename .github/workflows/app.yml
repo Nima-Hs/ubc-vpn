@@ -9,10 +9,9 @@ on:
       - .github/workflows/app.yml
   push:
     branches: [main]
-    paths:
-      - app/**
-      - packaging/update/**
-      - .github/workflows/app.yml
+    # Every push to main runs this in full, whatever changed: a pull
+    # request runs only what its changes reach, and a filter that was
+    # wrong shows here the same day.
 
 permissions:
   contents: read

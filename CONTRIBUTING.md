@@ -218,6 +218,13 @@ Branch from `main`, commit using Conventional Commits, and open a pull request w
 
 CI runs `cargo fmt`, `cargo clippy` and `cargo test`. For the app it runs the lint, type check, unit tests and end-to-end tests. See `.github/workflows/ci.yml` and `.github/workflows/app.yml` for the exact commands.
 
+A pull request starts only the checks its changes reach. `.github/changes/affected.sh` decides, and each workflow's first job, `changes`, asks it:
+
+- Documentation alone (`*.md`, `docs/`, `LICENSE*`) starts no build or test, only the title check and the required `check`, which passes.
+- Code for one system (`crates/platform/src/<os>/`, `packaging/<os>/`, `native/<os>/`) starts only that system's jobs; `crates/platform/src/unix/` starts Linux and macOS. Anything else in the crates, `Cargo.*`, `rust-toolchain.toml` and the app start all three.
+- The app alone does not start the Rust tests, unless it changes the generated types. The CI scripts' tests run only when something under `.github/` changes, and anything there runs everything. The licence and advisory check runs when a manifest, the lockfile or `deny.toml` changes.
+- A path it does not know starts everything. Every push to `main` runs every workflow in full, whatever changed, so a filter that skipped something it should not have shows on `main` the same day.
+
 The command-line client's help text must be the same on Windows, macOS and Linux ([consistency](.claude/rules/consistency.md)). CI writes `ubc-vpn --help` on each and compares them with `.github/help/compare.sh`. A line meant for one system only starts, after its indent, with that system's name and a colon (`Windows:`, `macOS:` or `Linux:`): the comparison leaves it out, and fails if it appears in another system's help.
 
 The TypeScript types in `app/src/shared/protocol/` are generated from `crates/core` by `cargo test`. Never edit them by hand; change the Rust type, run the tests, and commit the result.

@@ -10,12 +10,9 @@ on:
       - .github/workflows/native-macos.yml
   push:
     branches: [main]
-    paths:
-      - native/macos/**
-      - native/probe/**
-      - native/check-patches.sh
-      - rust-toolchain.toml
-      - .github/workflows/native-macos.yml
+    # Every push to main runs this in full, whatever changed: a pull
+    # request runs only what its changes reach, and a filter that was
+    # wrong shows here the same day.
   workflow_dispatch:
 
 permissions:

@@ -20,14 +20,9 @@ on:
       - "!**/*.md"
   push:
     branches: [main]
-    paths:
-      - crates/**
-      - Cargo.lock
-      - Cargo.toml
-      - rust-toolchain.toml
-      - native/linux/test-packages.sh
-      - .github/workflows/system.yml
-      - "!**/*.md"
+    # Every push to main runs this in full, whatever changed: a pull
+    # request runs only what its changes reach, and a filter that was
+    # wrong shows here the same day.
   workflow_dispatch:
 
 permissions:
@@ -44,14 +39,21 @@ defaults:
     shell: bash
 
 jobs:
+  # What a pull request's changes reach (changes.yml). The jobs below start
+  # only where they reach; a push to main runs everything.
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   together:
+    needs: changes
+    if: needs.changes.outputs.rust_runners != '[]'
     name: together (${{ matrix.os }}, ${{ matrix.profile }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.rust_runners) }}
         profile: [debug, release]
     env:
       PROFILE: ${{ matrix.profile == 'release' && '--release' || '' }}
