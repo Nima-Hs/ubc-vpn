@@ -24,6 +24,9 @@ rm -rf "$t"
 mkdir -p "$t"
 cd "$t"
 export PATH=$prefix/bin:$PATH
+# The openssl program has no search path of its own; on Linux it would load the
+# system libssl 3.0 without this.
+if [ "$os" = linux ]; then export LD_LIBRARY_PATH=$prefix/lib; fi
 export MSYS2_ARG_CONV_EXCL="*"
 openssl=$prefix/bin/openssl
 "$openssl" version -a | sed -n '1p;/^built on/p;/^options/p'
