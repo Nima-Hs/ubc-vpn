@@ -258,6 +258,8 @@ jobs:
           persist-credentials: false
       - run: bash .github/mutants/test.sh
         shell: bash
+      - run: bash .github/mutants/hand-test.sh
+        shell: bash
       - run: bash .github/ran/test.sh
         shell: bash
       - run: bash .github/help/test.sh

@@ -174,20 +174,29 @@ run() {
 slow=(--minimum-test-timeout=600)
 if [ "$os" = windows ]; then slow=(--minimum-test-timeout=900); fi
 
+# The first run of each crate, its own tests, runs cargo-mutants' baseline:
+# the tests pass unmutated, and they set its time limit. Each run then
+# proves its own tests pass without a mutation, so the later runs skip the
+# baseline, which for the workspace tests in a release build costs minutes
+# for what are often one or two mutants left. Without a baseline
+# cargo-mutants sets no time limit of its own, so they get the floor.
+later=(--baseline=skip --timeout=600)
+if [ "$os" = windows ]; then later=(--baseline=skip --timeout=900); fi
+
 while IFS= read -r package; do
   awk -F '\t' -v p="$package" '$1 == p { print $2 }' "$out/lists/shard.tsv" > "$out/lists/$package.remaining"
   features=$(own_features "$package")
   own=()
   if [ -n "$features" ]; then own=(--features "$features"); fi
   run own ${own[@]+"${own[@]}"} -- -p "$package" ${own[@]+"${own[@]}"}
-  run workspace --test-workspace=true "${slow[@]}" -- --workspace
-  run own-release ${own[@]+"${own[@]}"} --profile=release -- -p "$package" ${own[@]+"${own[@]}"} --release
-  run workspace-release --test-workspace=true --profile=release "${slow[@]}" -- --workspace --release
+  run workspace --test-workspace=true "${slow[@]}" "${later[@]}" -- --workspace
+  run own-release ${own[@]+"${own[@]}"} --profile=release "${later[@]}" -- -p "$package" ${own[@]+"${own[@]}"} --release
+  run workspace-release --test-workspace=true --profile=release "${slow[@]}" "${later[@]}" -- --workspace --release
   # The channel's rules that only root can test (platform-unix.yml), on
   # Linux and macOS.
   if [ "$os" != windows ] && [ "$package" = ubc-vpn-platform ]; then
     prefix=(sudo env "PATH=$PATH" "HOME=$HOME" UBC_VPN_REQUIRE_ROOT=1)
-    run root --features dev-mode -- -p "$package" --features dev-mode
+    run root --features dev-mode "${later[@]}" -- -p "$package" --features dev-mode
     prefix=()
     sudo chown -R "$(id -u):$(id -g)" . "$out" "$HOME/.cargo" "$HOME/.rustup"
   fi
