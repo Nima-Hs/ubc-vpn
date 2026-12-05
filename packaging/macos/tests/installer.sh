@@ -503,6 +503,23 @@ files_are_right
 [ "$(client status)" = Disconnected ] || fail "the owner lost it"
 ran "run cut short"
 
+# The same, and then the update fails: the folder that was moved aside is what
+# it goes back to, so the old service comes back.
+cut=$(mktemp -d "$work/cut-XXXXXX")
+rmdir "$cut"
+pkgutil --expand-full "$pkg" "$cut"
+: > "$cut/$LABEL.pkg/Scripts/service/libopenconnect.5.dylib"
+sudo mv "$FOLDER" "$FOLDER.old"
+if sudo /usr/bin/env -i "$cut/$LABEL.pkg/Scripts/postinstall" "$pkg" /Applications /; then
+    fail "a service that cannot start was installed"
+fi
+service_is_right
+files_are_right
+[ ! -e "$FOLDER.old" ] && [ ! -e "$FOLDER.next" ] || fail "the failed update left a folder behind"
+[ "$(sha "$STATE")" = "$state" ] || fail "the run cut short changed state.json"
+rm -rf "$cut"
+ran "run cut short, then a failed update"
+
 # --- 10h. The policy in use is kept only from folders only root can change -----
 
 # A failed update puts back the policy it kept. A folder above the data folder
