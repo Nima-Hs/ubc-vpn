@@ -405,6 +405,42 @@ fn start_up_cleans_up_before_it_listens() {
     assert_eq!(rig.fake.calls()[4..], cleanup);
 }
 
+// `ubc-vpn-service clean-up`, which the service manager runs once the
+// service has stopped for good, removes the same: routes, split DNS and the
+// catch-all. A step that fails does not stop the others, and is reported.
+#[test]
+fn the_clean_up_removes_what_a_crash_left_and_reports_a_failure() {
+    let rig = Rig::stopped(policy('A', ""));
+    let gateway = [192, 0, 2, 1].into();
+    let physical = rig.fake.capture_physical(gateway).unwrap();
+    let dns = SplitDns {
+        resolvers: vec![[10, 255, 0, 53].into()],
+        domains: vec!["dept.example.test".to_string()],
+    };
+    let leave_some = || {
+        rig.fake.add_gateway_route(gateway, &physical).unwrap();
+        let subnets = ["10.255.0.0/24".parse().unwrap()];
+        rig.fake.add_tunnel_routes("old0", &subnets).unwrap();
+        rig.fake.set_split_dns("old0", &dns).unwrap();
+        rig.fake.set_catch_all_dns(&dns.resolvers).unwrap();
+    };
+
+    leave_some();
+    assert_eq!(
+        ubc_vpn_service::clean_up(&rig.platform()),
+        Vec::<String>::new()
+    );
+    assert_eq!(rig.fake.applied(), Applied::default());
+
+    leave_some();
+    rig.fake
+        .set_failure(Op::RemoveAllRoutes, Some(Error::PermissionDenied));
+    let failed = ubc_vpn_service::clean_up(&rig.platform());
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let applied = rig.fake.applied();
+    assert_eq!((applied.split_dns, applied.catch_all_dns), (None, None));
+}
+
 /// Connects as `name` until the service answers a hello, for a place that
 /// is given back a moment after its connection closes.
 fn gets_a_place(rig: &Rig, name: &str) -> bool {

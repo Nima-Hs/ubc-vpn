@@ -59,6 +59,12 @@ flowchart LR
 
 Taking a connection down, the service clears DNS before it removes the tunnel's routes, at start-up as well. So no rule sends a name to the gateway's DNS servers once the tunnel no longer routes them; in the other order, a lookup would leave by the normal route and show the name and the server's address to the local network. A clear that fails does not stop the routes going: the service reports that it could not clean up, and connects nothing until it has. Two gaps remain, neither measured. Each system's resolver takes in a clear in its own time, so a lookup made just after the clear can still follow the old rule. And after a clear that failed, the rule stays with no route behind it until a later clean-up succeeds.
 
+What a run applied can outlive it: after a crash, the next start removes it. A service manager restarts a failed service only so many times, so a crash at every start would leave it until someone starts the service again. In full mode that would be an IPv6 block and a catch-all that lead nowhere. So the same removal also runs as `ubc-vpn-service clean-up` once the service has stopped:
+
+- **Linux:** the unit's `ExecStopPost=`, after every stop. The installed unit's test kills the service until systemd stops restarting it, and checks that the route left before the last kill is gone.
+- **Windows:** not yet. It will be the last failure action, which the service manager runs after the third failure in a day; until then, what a crash at every start leaves stays until the next start or a restart of the computer.
+- **macOS:** none is needed. launchd restarts a failed job every 5 seconds, with no limit, and each start removes what is left.
+
 ## Security model
 
 - **The service trusts only its own policy file.** The gateway's name and the certificate pins live in a file only an admin can write, and no message from the GUI or CLI can change them. A client may say which of the gateway's addresses issued its session, but the service sends nothing to that address until it presents a key matching a pin in the policy.

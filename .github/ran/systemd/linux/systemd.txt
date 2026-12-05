@@ -5,6 +5,7 @@ stranger refused
 reinstall keeps state
 device under the unit
 stop tears down
+crash loop cleans up
 uninstall keeps data when asked
 planted state emptied
 uninstall leaves nothing

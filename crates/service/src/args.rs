@@ -31,16 +31,26 @@ pub enum Command {
     /// and remove it and the data folder. With `--keep-data`, for an update,
     /// the data folder stays. Windows only; the setup program runs it.
     Uninstall { keep_data: bool },
+    /// `clean-up`: remove the routes and DNS that a run of the service left
+    /// applied (see [`crate::clean_up`]). The service manager runs it once
+    /// the service has stopped: systemd after every stop (`ExecStopPost=`),
+    /// Windows after the last failure it restarts. Never while the service
+    /// runs, whose routes it would take.
+    CleanUp,
 }
 
-/// Reads the arguments after the program name: `install` or `uninstall`
-/// and their options, or the arguments of a run (see [`parse`]). Anything
-/// unknown or repeated is an error.
+/// Reads the arguments after the program name: `install`, `uninstall` or
+/// `clean-up` and their options, or the arguments of a run (see [`parse`]).
+/// Anything unknown or repeated is an error.
 pub fn command(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let args: Vec<OsString> = args.into_iter().collect();
     match args.first().and_then(|first| first.to_str()) {
         Some("install") => install(&args[1..]),
         Some("uninstall") => uninstall(&args[1..]),
+        Some("clean-up") => match args.get(1) {
+            None => Ok(Command::CleanUp),
+            Some(arg) => Err(unknown(arg)),
+        },
         _ => parse(args).map(Command::Run),
     }
 }
@@ -171,7 +181,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_install_and_uninstall() {
+    fn reads_install_uninstall_and_clean_up() {
         let policy = PathBuf::from("policy.json");
         assert_eq!(
             command_of(&["install", "--policy", "policy.json"]),
@@ -195,12 +205,15 @@ mod tests {
             command_of(&["uninstall", "--keep-data"]),
             Ok(Command::Uninstall { keep_data: true })
         );
+        assert_eq!(command_of(&["clean-up"]), Ok(Command::CleanUp));
         assert_eq!(command_of(&[]), Ok(Command::Run(Run::Installed)));
     }
 
     #[test]
-    fn refuses_what_install_and_uninstall_do_not_know() {
-        let refused: [&[&str]; 8] = [
+    fn refuses_what_the_commands_do_not_know() {
+        let refused: [&[&str]; 10] = [
+            &["clean-up", "--keep-data"],
+            &["clean-up", "clean-up"],
             &["install"],
             &["install", "--policy"],
             &["install", "--policy", "a", "--policy", "b"],

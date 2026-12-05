@@ -25,6 +25,12 @@ Type=exec
 # Quoted, because the folder's name has a space. Where the Linux packages put
 # the service; `install` refuses to register a service anywhere else.
 ExecStart="/opt/UBC VPN/resources/bin/ubc-vpn-service"
+# Run once the service has stopped, however it stopped: removes the routes
+# and DNS any run of it left applied. After a crash that uses up the
+# restarts StartLimitBurst allows, nothing else would until the next start,
+# and full mode's IPv6 block would stay. The same program, quoted the same
+# way.
+ExecStopPost="/opt/UBC VPN/resources/bin/ubc-vpn-service" clean-up
 # Restarted after it fails, not after an ordinary stop.
 Restart=on-failure
 # Five seconds between restarts, as on Windows.
