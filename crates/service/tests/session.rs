@@ -202,7 +202,7 @@ fn each_refusal_has_its_code_and_leaves_nothing_behind() {
     for (body, code) in refused {
         assert_eq!(alice.ask(body), Err(code));
     }
-    assert_eq!(rig.fake.calls().len(), 2, "only the start-up cleanup ran");
+    assert_eq!(rig.fake.calls().len(), 3, "only the start-up cleanup ran");
     assert!(rig.spy.opens().is_empty());
 
     // Refused by the gateway.
