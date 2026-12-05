@@ -376,4 +376,4 @@ fn pfctl(args: &[&str], input: Option<&str>) -> Result<String> {
 
 #[cfg(test)]
 #[path = "pf_tests.rs"]
-mod tests;
+pub(super) mod tests;
