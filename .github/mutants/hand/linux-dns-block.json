@@ -75,7 +75,7 @@
       "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::passes_the_shared_dns_block_check --nocapture"
     },
     {
-      "expect" : "block over theirs",
+      "expect" : "take theirs away",
       "file" : "crates/platform/src/linux/dns_block.rs",
       "find" : "        // Closing it removes the table whatever came of that.\n        drop(socket);",
       "id" : "linux-dns-block-unblock-keeps-socket",
