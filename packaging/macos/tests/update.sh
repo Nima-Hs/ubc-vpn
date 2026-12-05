@@ -3,8 +3,8 @@
 # what it refuses, and that it installs only its own checked copy, once the app
 # has quit, and always removes that copy. Runs on any system with bash, macOS's
 # bash 3.2 among them, as the user who runs it: the script's main runs in its
-# own process with stand-ins for id, logger, installer, wc and the ownership
-# check, and a data folder of its own, so it changes nothing outside its own
+# own process with stand-ins for id, logger, installer, wc, ps, sudo, mktemp
+# and the ownership check, and a data folder of its own, so it changes nothing outside its own
 # temporary folder. tests/installer.sh runs the installed script for real, as
 # root, on a macOS runner.
 #
@@ -38,6 +38,31 @@ wc() {
     echo "$n"
 }
 if ! command -v shasum > /dev/null; then shasum() { sha256sum "$3"; }; fi
+# ps -o uid= -p <pid>: the app's user, STUB_APP_UID (501), as ps pads it, or
+# no such process with STUB_NO_PROCESS.
+ps() {
+    [ "$1 $2 $3" = "-o uid= -p" ] || return 99
+    [ -z "${STUB_NO_PROCESS:-}" ] || return 1
+    echo "  ${STUB_APP_UID:-501}"
+}
+# sudo -n -u #<uid> <command>...: runs it as the app's user, who cannot read
+# what is in $T/root, through a link or not. Any other user is refused.
+sudo() {
+    [ "$1 $2 $3" = "-n -u #${STUB_APP_UID:-501}" ] || return 99
+    shift 3
+    local last
+    for last; do :; done
+    case $(readlink -f -- "$last") in
+        "$T/root/"*) echo "$last: Permission denied" >&2; return 1 ;;
+    esac
+    "$@"
+}
+# After the source's type is checked and before it is read, STUB_SWAP_TO is
+# linked in its place, as a program of the user's could.
+mktemp() {
+    if [ -n "${STUB_SWAP_TO:-}" ]; then ln -sf "$STUB_SWAP_TO" "$STUB_SWAP_AT"; fi
+    command mktemp "$@"
+}
 installer() {
     [ "$#" = 4 ] && [ "$1" = -pkg ] && [ "$3" = -target ] && [ "$4" = / ] || return 99
     echo "$2" > "$T/installed"
@@ -125,6 +150,17 @@ STUB_APP=$app run 5 "a package swapped after its hash was given" "$pkg" "$size" 
 cp "$T/original.pkg" "$pkg"
 
 [ -L "$T/user/link.pkg" ] || fail_check "this system made no link to test with"
+# A file only root can read, with the very bytes the hash names, linked in
+# after the check: read as the user, it cannot be opened.
+mkdir "$T/root"
+cp "$pkg" "$T/root/secret.pkg"
+cp "$pkg" "$T/user/swapped.pkg"
+STUB_SWAP_TO=$T/root/secret.pkg STUB_SWAP_AT=$T/user/swapped.pkg \
+    run 5 "a link to a root-only file swapped in after the check" \
+    "$T/user/swapped.pkg" "$size" "$sha" 99999
+[ -L "$T/user/swapped.pkg" ] || fail_check "the root-only file was not swapped in"
+STUB_NO_PROCESS=1 run 1 "the app's process gone" "$pkg" "$size" "$sha" 99999
+STUB_APP_UID=0 run 1 "an app run by root" "$pkg" "$size" "$sha" 99999
 run 5 "a link to the package" "$T/user/link.pkg" "$size" "$sha" 99999
 mkdir "$T/user/dir.pkg"
 run 5 "a folder" "$T/user/dir.pkg" "$size" "$sha" 99999

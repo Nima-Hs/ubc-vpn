@@ -14,7 +14,9 @@
 # Nothing the user can write is trusted after the prompt. The package is copied
 # into a fresh folder only root can use, and the copy's size and SHA-256 are
 # checked there, so a file changed during the prompt, or a link to another
-# file, is refused, and nothing is installed. Only that copy is installed.
+# file, is refused, and nothing is installed. Only that copy is installed. The
+# package is read as the user who runs the app, never as root, so a link
+# swapped in reaches only files that user could read anyway.
 #
 # It lives in the service's folder, which only root can change, and postinstall
 # puts it there with the service. It reads nothing from the environment: -p on
@@ -24,12 +26,13 @@
 #
 # Exits with:
 #   0  installed
-#   1  not run as root, or anything unexpected
+#   1  not run as root, the app's process not found or run by root, or
+#      anything unexpected
 #   2  arguments of the wrong shape
 #   3  a folder it relies on can be changed by others than root
 #   4  the app did not quit within 30 seconds
-#   5  the package was refused: not a regular file, or not the size or
-#      SHA-256 given
+#   5  the package was refused: not a regular file, not readable by the
+#      app's user, or not the size or SHA-256 given
 #   6  the system's installer failed; the package's own script has put back
 #      the service that was there
 set -euo pipefail
@@ -89,6 +92,12 @@ main() {
     only_root_changes_up "$DATA" ||
         refuse 3 "only root must be able to change $DATA and every folder above it"
 
+    # Whose the package is: the app's user, taken while the app still runs. It
+    # is read as that user, so root opens nothing the user chose.
+    local uid
+    uid=$(ps -o uid= -p "$pid" | tr -d ' ') || refuse 1 "the app's process $pid was not found"
+    [[ $uid =~ ^[1-9][0-9]{0,9}$ ]] || refuse 1 "the app's process $pid is not run by a user"
+
     # The app's bundle must not be replaced under a running app.
     local waited=0
     while kill -0 "$pid" 2> /dev/null; do
@@ -97,16 +106,18 @@ main() {
         waited=$((waited + 1))
     done
 
+    # A link, a folder, a device or a pipe is refused before it is opened. One
+    # swapped in after this is opened as the user, and caught by the SHA-256
+    # below, or, for a pipe, waits with nothing installed.
+    [ -f "$source" ] && [ ! -L "$source" ] || refuse 5 "$source is not a regular file"
     trap clean_up EXIT
     work=$(mktemp -d "$DATA/update.XXXXXX") || refuse 1 "no folder could be made in $DATA"
     local copy=$work/update.pkg
-    # A link, a folder, a device or a pipe is refused before it is opened. One
-    # swapped in after this is caught by the SHA-256 below, or, for a pipe, waits
-    # with nothing installed.
-    [ -f "$source" ] && [ ! -L "$source" ] || refuse 5 "$source is not a regular file"
-    # One byte more than the size, so a bigger file is seen and an endless one
+    # Opened by head as the app's user; only the copy is written as root. One
+    # byte more than the size, so a bigger file is seen and an endless one
     # cannot fill the disk.
-    head -c $((size + 1)) < "$source" > "$copy" || refuse 5 "$source could not be read"
+    sudo -n -u "#$uid" head -c $((size + 1)) -- "$source" > "$copy" ||
+        refuse 5 "$source could not be read as the app's user"
 
     # From here on only the copy is read, which only root can change. Neither
     # what it holds nor its size is logged: a link may have pointed at a file

@@ -338,11 +338,21 @@ env -i PATH=/usr/bin:/bin /bin/bash -p "$HELPER" "$next_pkg" "$size" "$hash" 999
 [ "$status" = 1 ] || fail "not root: exit $status, not 1"
 refused 2 "no arguments"
 refused 2 "a size that is not a number" "$next_pkg" 12ab "$hash" 99999
-refused 5 "a wrong hash" "$next_pkg" "$size" "$(shasum -a 256 "$pkg" | cut -d' ' -f1)" 99999
+# An app of this account's that quits at once: the script reads the package
+# as the app's user.
+quitting() { detached sleep 2; }
+refused 1 "the app's process gone" "$next_pkg" "$size" "$hash" 99999
+refused 1 "an app run by root" "$next_pkg" "$size" "$hash" "$(detached sudo sleep 2)"
+refused 5 "a wrong hash" "$next_pkg" "$size" "$(shasum -a 256 "$pkg" | cut -d' ' -f1)" "$(quitting)"
 ln -s "$next_pkg" "$user/link.pkg"
-refused 5 "a link" "$user/link.pkg" "$size" "$hash" 99999
+refused 5 "a link" "$user/link.pkg" "$size" "$hash" "$(quitting)"
 { cat "$next_pkg"; head -c 1048576 /dev/zero; } > "$user/big.pkg"
-refused 5 "a bigger file" "$user/big.pkg" "$size" "$hash" 99999
+refused 5 "a bigger file" "$user/big.pkg" "$size" "$hash" "$(quitting)"
+# The very package, but only root may read it: root would install it, the
+# app's user cannot open it.
+sudo install -o root -g wheel -m 600 "$next_pkg" "$user/root-only.pkg"
+refused 5 "a file only root can read" "$user/root-only.pkg" "$size" "$hash" "$(quitting)"
+sudo rm -f "$user/root-only.pkg"
 sudo chmod 775 "$FOLDER"
 refused 3 "a service folder others can change" "$next_pkg" "$size" "$hash" 99999
 sudo chmod 755 "$FOLDER"
