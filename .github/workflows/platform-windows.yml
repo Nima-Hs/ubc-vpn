@@ -23,17 +23,9 @@ on:
       - "!**/*.md"
   push:
     branches: [main]
-    paths:
-      - crates/platform/**
-      - crates/test-lines/**
-      - crates/core/**
-      - native/windows/wintun.pin
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .github/workflows/platform-windows.yml
-      - .github/ran/check.sh
-      - .github/ran/platform-windows/**
-      - "!**/*.md"
+    # Every push to main runs this in full, whatever changed: a pull
+    # request runs only what its changes reach, and a filter that was
+    # wrong shows here the same day.
   workflow_dispatch:
 
 permissions:
@@ -44,7 +36,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # What a pull request's changes reach (changes.yml). The jobs below start
+  # only where they reach; a push to main runs everything.
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   channel:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     name: channel (${{ matrix.profile }})
     runs-on: windows-latest
     timeout-minutes: 20

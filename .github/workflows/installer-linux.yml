@@ -29,17 +29,9 @@ on:
       - "!**/*.md"
   push:
     branches: [main]
-    paths:
-      - app/**
-      - packaging/linux/**
-      - packaging/windows/policy.json
-      - crates/**
-      - native/linux/**
-      - native/check-patches.sh
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .github/workflows/installer-linux.yml
-      - "!**/*.md"
+    # Every push to main runs this in full, whatever changed: a pull
+    # request runs only what its changes reach, and a filter that was
+    # wrong shows here the same day.
   workflow_dispatch:
 
 permissions:
@@ -54,11 +46,18 @@ defaults:
     shell: bash
 
 jobs:
+  # What a pull request's changes reach (changes.yml). The jobs below start
+  # only where they reach; a push to main runs everything.
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   # The same build as the Native library (Linux) workflow's: native/linux/
   # build.sh in the same pinned image. The two digests below must stay the
   # ones in native-linux.yml. Built here, so the source the packages point
   # to is from the same run as the library in them.
   native:
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
     name: Build libopenconnect
     runs-on: ubuntu-24.04
     timeout-minutes: 30
