@@ -7,6 +7,25 @@ The app links `libopenconnect`, which we build ourselves from a pinned source ta
 | `probe/` | A small Rust program that checks a built library actually works |
 | `windows/`, `macos/`, `linux/` | The build recipe, patches and pinned versions for that OS. Added by the per-OS build work |
 
+## The source archives CI keeps
+
+CI keeps the pinned source archives in the Actions cache so a build does not need their hosts to be up. Only runs on `main` save them. Each build checks every archive, restored or downloaded, against its pinned SHA-256, and on Windows against its signature too. So a broken entry cannot change what is built, but it stops every build until it is gone. The keys are:
+
+| Key starts with | Used by | Holds |
+| --- | --- | --- |
+| `native-sources-macos-` | Native library (macOS), Installer (macOS), macOS test bundle | the archives in `versions.env` |
+| `native-sources-linux-` | Native library (Linux), Installer (Linux), Linux test bundle | the libxml2 archive |
+| `native-windows-downloads-` | Native library (Windows) | the MSYS2 base, packages and source archives |
+
+If a build stops because an archive does not match, delete the entry and run the workflow again. It then downloads the archives and, on `main`, saves them afresh:
+
+```sh
+gh cache list --key native-sources-macos-   # or the prefix of the build that stopped
+gh cache delete <full key from that list>
+```
+
+The "Restore the pinned source archives" step (on Windows, "Restore the pinned downloads") logs the key it restored.
+
 ## The probe
 
 `probe/` loads a `libopenconnect` build and exercises the calls the app depends on: the certificate, login-form and logging callbacks, a login, a connection, and creating a tunnel device with no script. Each OS build must pass it before its output is used.
