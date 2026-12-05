@@ -1,0 +1,30 @@
+Start the bundled makensis.exe directly on Windows, with NSISDIR set, instead
+of the bundle's makensis.cmd. This is electron-builder PR #10676
+(https://github.com/electron-userland/electron-builder/pull/10676, head
+831f6a6), applied to the compiled out/toolsets/windows.js of 26.18.0.
+
+Why: cross-spawn 7.1.0 and later double the inner quotes of arguments passed
+to a batch file, so makensis.cmd breaks NSIS's quoted -X arguments and the
+installer build fails (electron-builder issue #10689). cross-spawn 7.1.2 is
+needed for GHSA-ghv9-86vm-4v8m, GHSA-w3gc-668g-rf8f and GHSA-m6qr-m48x-3xhh.
+
+Remove this patch, and its patchedDependencies entry in pnpm-workspace.yaml,
+once electron-builder ships #10676: Nima-Hs/ubc-vpn issue #407.
+
+diff --git a/out/toolsets/windows.js b/out/toolsets/windows.js
+index 8ac30ddbb6637079fc2490c3feba37ee6e1fc6aa..ddcdf2068cc60600858c23f0ac968631932640d9 100644
+--- a/out/toolsets/windows.js
++++ b/out/toolsets/windows.js
+@@ -216,6 +216,12 @@ async function getMakeNsisPath(nsis, customBinary) {
+     if (nsis === "0.0.0" || nsis == null) {
+         return legacyBundle(bundlePath);
+     }
++    if (process.platform === "win32") {
++        // Bypass cmd.exe so it cannot reinterpret quoted NSIS -X command arguments.
++        const nsisDir = path.resolve(bundlePath, "windows");
++        const compilerDir = nsis === "1.2.1" ? path.join(nsisDir, "Bin") : nsisDir;
++        return { path: path.join(compilerDir, "makensis.exe"), env: { NSISDIR: nsisDir } };
++    }
+     return entrypointBundle(bundlePath);
+ }
+ async function getNsisPluginsPath(nsis, customNsisResources) {

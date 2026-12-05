@@ -19,3 +19,10 @@ allowBuilds:
 # https://github.com/electron-userland/electron-builder/issues/10683
 overrides:
   tar: 8.0.5
+
+# cross-spawn 7.1.2, needed for its security advisories, breaks the quoted
+# arguments electron-builder passes to NSIS through makensis.cmd. The patch is
+# electron-builder PR #10676: it starts makensis.exe directly. The patch file
+# says more. Remove it once electron-builder ships that change (issue #407).
+patchedDependencies:
+  app-builder-lib@26.18.0: patches/app-builder-lib@26.18.0.patch
