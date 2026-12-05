@@ -368,9 +368,11 @@ pub(super) fn global_dns() -> String {
     first_line("resolvectl", &["dns"])
 }
 
-/// Makes resolved read `/etc/resolv.conf`, which it does only when it next
-/// picks a server: as a lookup of a made-up name starts. The answer is not
-/// waited for, since a server the file names may never give one.
+/// Starts a lookup of a made-up name, which makes resolved read
+/// `/etc/resolv.conf` if it picks a server of its own for the whole system;
+/// with a link's servers there and none of its own it may pick none. The
+/// answer is not waited for, since a server the file names may never give
+/// one.
 pub(super) fn make_resolved_read() {
     let lookup = Command::new("resolvectl")
         .args(["query", "--cache=no", "--legend=no", "read.example.test"])
