@@ -277,6 +277,8 @@ jobs:
         shell: bash
       - run: node .github/native/test.mjs
         shell: bash
+      - run: node .github/cache/test.mjs
+        shell: bash
       - run: bash .github/changes/test.sh
         shell: bash
 
