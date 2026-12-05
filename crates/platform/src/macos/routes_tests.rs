@@ -709,6 +709,18 @@ fn journal_rows(dir: &Path) -> Vec<Row> {
         .expect("the journal")
 }
 
+/// The interfaces this process made.
+static MADE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Gives `name` back when this process made that interface, and stops the
+/// test otherwise. What changes an interface goes through here, so that no
+/// test, whatever the code it tests does, changes one the machine uses.
+pub(super) fn made(name: &str) -> &str {
+    let known = lock(&MADE).iter().any(|made| made == name);
+    assert!(known, "{name} was not made by this test");
+    name
+}
+
 /// A `utun` device, which lasts as long as this value: the kernel removes
 /// it, and every route through it, when its control socket closes.
 pub(super) struct Utun {
@@ -771,6 +783,7 @@ pub(super) fn utun() -> Utun {
     let name = std::ffi::CStr::from_bytes_until_nul(&name).expect("a name");
     let name = name.to_str().expect("a name").to_string();
     say(&format!("UTUN: {name}"));
+    lock(&MADE).push(name.clone());
     Utun { control, name }
 }
 
@@ -823,7 +836,7 @@ impl Foreign for Outsider {
     }
 
     fn add_address(&self, interface: &str, address: Ipv4Addr) {
-        let added = route_socket::add_address(interface, address, 24, Some(address));
+        let added = route_socket::add_address(made(interface), address, 24, Some(address));
         added.expect("add an address");
     }
 
@@ -859,22 +872,30 @@ impl Foreign for Outsider {
 
     fn add_address_v6(&self, interface: &str, address: Ipv6Addr) {
         let address = address.to_string();
-        let args = [interface, "inet6", &address, "prefixlen", "64", "alias"];
+        let args = [
+            made(interface),
+            "inet6",
+            &address,
+            "prefixlen",
+            "64",
+            "alias",
+        ];
         system("/sbin/ifconfig", &args);
     }
 
     fn remove_address_v6(&self, interface: &str, address: Ipv6Addr) {
         let address = address.to_string();
-        system("/sbin/ifconfig", &[interface, "inet6", &address, "-alias"]);
+        let args = [made(interface), "inet6", &address, "-alias"];
+        system("/sbin/ifconfig", &args);
     }
 
     fn set_link(&self, interface: &str, up: bool) {
-        route_socket::set_up(interface, up).expect("set the link");
+        route_socket::set_up(made(interface), up).expect("set the link");
     }
 
     fn bind_ipv6(&self, interface: &str, on: bool) {
         let setting = if on { "-ifdisabled" } else { "ifdisabled" };
-        system("/sbin/ifconfig", &[interface, "inet6", setting]);
+        system("/sbin/ifconfig", &[made(interface), "inet6", setting]);
     }
 }
 
@@ -1438,31 +1459,35 @@ fn a_route_on_a_down_interface_never_counts() {
 }
 
 // Security rule: only a tunnel device is configured or routed through as
-// one, never the physical network.
+// one, never a network card. The card is made up: if the rule were gone, the
+// machine's own would lose its address.
 #[test]
-fn refuses_to_treat_the_physical_interface_as_the_tunnel() {
+fn refuses_to_treat_a_network_card_as_the_tunnel() {
     alone_as_root(
-        "refuses_to_treat_the_physical_interface_as_the_tunnel",
+        "refuses_to_treat_a_network_card_as_the_tunnel",
         "routes physical",
         || {
             let dir = state_dir("physical");
             let _cleanup = Cleanup(vec![dir.clone()]);
             let routes = MacRoutes::unchecked(&dir);
-            let physical = routes.capture_physical(ip("192.0.2.1")).expect("capture");
-            let wire = physical.interface();
-            // Only a point-to-point interface has another end.
-            let addresses = find(wire).expect("the physical interface").v4;
-            assert!(
-                !addresses.is_empty(),
-                "the physical interface has no address"
+            let _feth = Feth::new();
+            let card = made(Feth::NAME);
+            // As a card's is: only a point-to-point interface has another
+            // end.
+            system(
+                "/sbin/ifconfig",
+                &[card, "inet", "198.18.2.2", "netmask", "255.255.255.0"],
             );
+            let addresses = find(card).expect("the card").v4;
+            let own: Vec<Ipv4Addr> = addresses.iter().map(|a| a.addr).collect();
+            assert_eq!(own, [ip("198.18.2.2")]);
             assert!(addresses.iter().all(|a| a.peer.is_none()), "{addresses:?}");
-            let configured = routes.configure_tunnel(wire, ip("198.51.100.7"), 1300);
+            let configured = routes.configure_tunnel(card, ip("198.51.100.7"), 1300);
             assert!(
                 matches!(configured, Err(Error::Failed(_))),
                 "{configured:?}"
             );
-            let routed = routes.add_tunnel_routes(wire, &[net("198.51.100.0/24")]);
+            let routed = routes.add_tunnel_routes(card, &[net("198.51.100.0/24")]);
             assert!(matches!(routed, Err(Error::Failed(_))), "{routed:?}");
             assert_eq!(journal_rows(&dir), []);
         },
@@ -1758,6 +1783,7 @@ impl Feth {
         let feth = Self;
         for name in [Self::NAME, Self::PEER] {
             system("/sbin/ifconfig", &[name, "create"]);
+            lock(&MADE).push(name.to_string());
         }
         system("/sbin/ifconfig", &[Self::NAME, "peer", Self::PEER]);
         system("/sbin/ifconfig", &[Self::PEER, "up"]);
