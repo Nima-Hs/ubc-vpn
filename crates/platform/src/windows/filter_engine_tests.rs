@@ -495,7 +495,8 @@ fn a_killed_process_leaves_nothing_behind() {
     );
     let output = child.0.stdout.take().unwrap();
     let mut lines = std::io::BufReader::new(output).lines();
-    let blocked = lines.any(|line| line.is_ok_and(|line| line.trim() == "BLOCKED"));
+    // The harness writes "test <name> ... " before the test's own output.
+    let blocked = lines.any(|line| line.is_ok_and(|line| line.trim_end().ends_with("BLOCKED")));
     assert!(blocked, "the child did not block");
     assert!(anything_ours(), "the child's block");
     check(HIDDEN, &[53], false, "the child's block");
