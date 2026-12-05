@@ -1,9 +1,10 @@
 name: Engine
 
 # The real engine loads libopenconnect, which the ordinary CI does not have.
-# This workflow takes our own build of it from the newest good run of the
-# native-library workflow on main, and proves on each OS that the engine
-# crate loads it at run time from the folder it is given, and can call it.
+# This workflow takes our own build of it from a good run of the
+# native-library workflow built from the same recipe, and proves on each OS
+# that the engine crate loads it at run time from the folder it is given,
+# and can call it.
 
 on:
   pull_request:
@@ -19,6 +20,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - .github/workflows/engine.yml
+      - .github/native/**
       - .github/ran/check.sh
       - .github/ran/engine/**
       - .github/ran/engine-device/**
@@ -39,6 +41,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - .github/workflows/engine.yml
+      - .github/native/**
       - .github/ran/check.sh
       - .github/ran/engine/**
       - .github/ran/engine-device/**
@@ -68,8 +71,35 @@ env:
   PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
+  # The run of each native-library workflow to take the library from: built
+  # from this checkout's native/<os>, by this pull request's own run if it
+  # changes that folder, by a run on main otherwise (.github/native/
+  # find-run.mjs). It may have to wait for those runs to finish, so it
+  # waits here, on one Linux machine.
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    outputs:
+      windows: ${{ steps.find.outputs.windows }}
+      macos: ${{ steps.find.outputs.macos }}
+      linux: ${{ steps.find.outputs.linux }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the native library runs
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for os in windows macos linux; do
+            run=$(node .github/native/find-run.mjs find "$os")
+            echo "$os=$run" >>"$GITHUB_OUTPUT"
+          done
+
   load:
     name: load (${{ matrix.name }})
+    needs: native
     runs-on: ${{ matrix.os }}
     # A run takes about two minutes. This stops one that hangs, such as on
     # a stand-in gateway that never answers.
@@ -79,50 +109,23 @@ jobs:
       matrix:
         include:
           # The runners the native-library workflows test on.
-          - { name: windows, os: windows-latest, artifact: libopenconnect-windows-x64 }
-          - { name: macos, os: macos-15, artifact: libopenconnect-macos-arm64 }
-          - { name: linux, os: ubuntu-22.04, artifact: libopenconnect-linux-x64 }
+          - { name: windows, os: windows-latest }
+          - { name: macos, os: macos-15 }
+          - { name: linux, os: ubuntu-22.04 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Only a run started by a push to main counts. A pull request from a
-      # fork whose branch is called main also has "main" as its branch, and a
-      # run started by hand can be on any branch.
-      - name: Fetch the native library built on main
+      # The run the native job chose. find-run.mjs checks it again and that
+      # the library was built from this checkout's native/<os>.
+      - name: Fetch the native library
         working-directory: ${{ runner.temp }}
         env:
           GH_TOKEN: ${{ github.token }}
-          WORKFLOW: native-${{ matrix.name }}.yml
-          ARTIFACT: ${{ matrix.artifact }}
-        run: |
-          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --branch main \
-            --event push --status success --limit 1 --json databaseId,headSha \
-            --jq '.[0] | "\(.databaseId) \(.headSha)"')
-          read -r id sha <<<"$run"
-          [[ $id =~ ^[0-9]+$ ]]
-          echo "Run $id of $WORKFLOW, at commit $sha"
-          gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir download
-          # Windows uploads the folder itself. The others upload a tarball, to
-          # keep symbolic links; the macOS one has a top-level folder.
-          if [ -f "download/$ARTIFACT.tar.gz" ]; then
-            mkdir native
-            tar -xzf "download/$ARTIFACT.tar.gz" -C native
-            if [ -d "native/$ARTIFACT" ]; then mv "native/$ARTIFACT" unwrapped && rmdir native && mv unwrapped native; fi
-          else
-            mv download native
-          fi
-
-          # The commit of this repository the library was built from must be
-          # on main (see native/windows/README.md). Windows and macOS record
-          # it as recipe.commit, Linux as build.repository_commit.
-          commit=$(jq -r '.recipe.commit // .build.repository_commit // empty' native/manifest.json)
-          [[ $commit =~ ^[0-9a-f]{40}$ ]]
-          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...main" --jq .status)
-          echo "The library was built from $commit; main is $status of it."
-          # "behind" and "diverged" mean the commit is not part of main.
-          [ "$status" = ahead ] || [ "$status" = identical ]
+          NATIVE_OS: ${{ matrix.name }}
+          NATIVE_RUN: ${{ needs.native.outputs[matrix.name] }}
+        run: node "$GITHUB_WORKSPACE/.github/native/find-run.mjs" fetch "$NATIVE_OS" "$NATIVE_RUN" native
 
       # A stalled download would otherwise hold the job until its own limit.
       - name: Install the pinned Rust toolchain

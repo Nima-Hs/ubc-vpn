@@ -49,9 +49,20 @@ jobs:
       # The GnuTLS build takes most of the time, so pull requests may reuse one
       # made from these same files. Every test below still runs on the output,
       # but an output with a reused GnuTLS is never marked shippable. Builds of
-      # main always build it.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # main always build it, and so do pull requests that change
+      # native/windows: the workflows that take our libraries take that pull
+      # request's own output, which must be shippable (.github/native/
+      # find-run.mjs).
+      - name: Check whether this pull request changes native/windows
+        id: changes
         if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          changed=$(node .github/native/find-run.mjs changed windows)
+          echo "native=$changed" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'pull_request' && steps.changes.outputs.native == 'false'
         with:
           path: native/windows/cache/gnutls
           key: native-windows-gnutls-${{ hashFiles('native/windows/common.sh', 'native/windows/gnutls.sh', 'native/windows/patches/gnutls/*.patch', 'native/windows/base.lock', 'native/windows/packages.lock', 'native/windows/tools.lock', 'native/windows/sources.lock') }}

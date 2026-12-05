@@ -6,11 +6,13 @@
 #   packaging/windows/stage.sh <native-folder> <native-run> <recipe-folder> <sources-archive>
 #
 # <native-folder> is an unpacked libopenconnect-windows-x64 artifact from a
-# Native library run on main; the workflow fetching it checks its commit is
-# on main (see CONTRIBUTING.md). <native-run> is that run's ID, recorded in
-# SOURCES.txt and the sources archive so a release says which run it
-# shipped. <recipe-folder> is native/windows as it is at the commit the
-# artifact's manifest names, which the artifact's recipe must match.
+# Native library run; the workflow fetching it checks, with
+# .github/native/find-run.mjs, that the run is one on main, or the pull
+# request's own if it changes native/windows, and that the commit it was
+# built from has the checkout's native/windows. <native-run> is that run's
+# ID, recorded in SOURCES.txt and the sources archive so a release says
+# which run it shipped. <recipe-folder> is native/windows as git has it in
+# the checkout, which the artifact's recipe must match.
 # <sources-archive> is where the exact source of the bundled LGPL libraries
 # is written, as a .tar.gz, for publishing beside the setup program.
 #

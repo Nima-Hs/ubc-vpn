@@ -243,7 +243,8 @@ jobs:
   # The scripts behind the mutation tests (.github/workflows/mutants.yml),
   # on each OS they run on, macOS with its bash 3.2 among them, and the
   # rules of that workflow. Then the check of the tests the workflows
-  # require to have run (.github/ran), which runs on all three as well.
+  # require to have run (.github/ran), which runs on all three as well, and
+  # the choice of the native-library run to take (.github/native).
   mutants-tools:
     name: CI scripts (${{ matrix.os }})
     strategy:
@@ -261,6 +262,8 @@ jobs:
       - run: bash .github/ran/test.sh
         shell: bash
       - run: bash .github/help/test.sh
+        shell: bash
+      - run: node .github/native/test.mjs
         shell: bash
 
   # The command-line client's help text is the same on all three systems,

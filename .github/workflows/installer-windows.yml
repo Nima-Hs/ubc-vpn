@@ -20,6 +20,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - .github/workflows/installer-windows.yml
+      - .github/native/**
       # Last, so it wins: a change to Markdown files alone starts nothing.
       # None is built, tested or shipped. Any other file still counts.
       - "!**/*.md"
@@ -33,11 +34,12 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - .github/workflows/installer-windows.yml
+      - .github/native/**
       - "!**/*.md"
   workflow_dispatch:
 
-# `actions: read` is for finding the native library's run on main and
-# downloading its artifact, and for passing the stage between jobs.
+# `actions: read` is for finding the native library's run and downloading
+# its artifact, and for passing the stage between jobs.
 permissions:
   contents: read
   actions: read
@@ -54,12 +56,38 @@ defaults:
     shell: bash
 
 jobs:
+  # The Native library (Windows) run to take the libraries from: built from
+  # this checkout's native/windows, by this pull request's own run if it
+  # changes that folder, by a run on main otherwise (.github/native/
+  # find-run.mjs). It may have to wait for that run to finish, so it waits
+  # here, on a Linux machine.
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the native library run
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(node .github/native/find-run.mjs find windows)
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+
   # Our part of what the setup program installs: the service and the client,
-  # built with the real engine, the libraries from main's native build, their
+  # built with the real engine, the libraries from that native run, their
   # licences and the policy (packaging/windows/stage.sh). Wintun and the
   # Visual C++ runtime are not in it: they may only be passed on inside the
   # setup program, so the jobs below add them themselves.
   stage:
+    needs: native
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -74,31 +102,20 @@ jobs:
         working-directory: .
         run: packaging/windows/tests/check-native.sh
 
-      # Only a run started by a push to main counts, and the commit the
-      # library was built from must be on main (native/windows/README.md).
-      - name: Fetch the native library built on main
+      # The run the native job chose. find-run.mjs checks it again and that
+      # the library was built from this checkout's native/windows.
+      - name: Fetch the native library
         working-directory: ${{ runner.temp }}
         env:
           GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN: ${{ needs.native.outputs.run }}
         run: |
-          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow native-windows.yml --branch main \
-            --event push --status success --limit 1 --json databaseId,headSha \
-            --jq '.[0] | "\(.databaseId) \(.headSha)"')
-          read -r id sha <<<"$run"
-          [[ $id =~ ^[0-9]+$ ]]
-          echo "Run $id of native-windows.yml, at commit $sha"
-          echo "NATIVE_RUN=$id" >>"$GITHUB_ENV"
-          gh run download "$id" --repo "$GITHUB_REPOSITORY" --name libopenconnect-windows-x64 --dir native
-          commit=$(jq -r '.recipe.commit // empty' native/manifest.json)
-          [[ $commit =~ ^[0-9a-f]{40}$ ]]
-          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...main" --jq .status)
-          echo "The library was built from $commit; main is $status of it."
-          [ "$status" = ahead ] || [ "$status" = identical ]
-          # The recipe the artifact ships must be native/windows as it is at
-          # that commit; stage.sh compares them (check-native.mjs).
-          git -C "$GITHUB_WORKSPACE" fetch --quiet --no-tags --depth=1 origin "$commit"
+          node "$GITHUB_WORKSPACE/.github/native/find-run.mjs" fetch windows "$NATIVE_RUN" native
+          echo "NATIVE_RUN=$NATIVE_RUN" >>"$GITHUB_ENV"
+          # The recipe the artifact ships must be native/windows as git has
+          # it in this checkout; stage.sh compares them (check-native.mjs).
           mkdir recipe
-          git -C "$GITHUB_WORKSPACE" archive "$commit" native/windows | tar -x -C recipe
+          git -C "$GITHUB_WORKSPACE" archive HEAD native/windows | tar -x -C recipe
           echo "NATIVE_RECIPE=$RUNNER_TEMP/recipe/native/windows" >>"$GITHUB_ENV"
 
       # A stalled download would otherwise hold the job until its own limit.
