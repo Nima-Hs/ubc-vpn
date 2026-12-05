@@ -96,6 +96,8 @@ describe("the macOS launcher's arguments", () => {
             [COPY, LISTED, { pid: 0 }],
             [COPY, LISTED, { pid: 1 }],
             [COPY, LISTED, { pid: 4.2 }],
+            [COPY, LISTED, { pid: 1_000_000 }],
+            [COPY, { ...LISTED, size: 512 * 1024 * 1024 + 1 }, {}],
             [COPY, LISTED, { app: "/Applications/UBC VPN" }],
             [COPY, LISTED, { app: "/Applications/UBC VPN.app/Contents/Resources/UBC VPN" }],
             [COPY, LISTED, { app: "/Applications/UBC\nVPN.app/Contents/MacOS/UBC VPN" }],
@@ -307,7 +309,7 @@ describe.runIf(process.platform !== "win32")("the macOS launcher script, run for
             quitMs: 1000,
         });
         // Process IDs no system gives out, so nothing is waited for.
-        const given = macosLaunch(copy, LISTED, { ...LAUNCHER, app, pid: 999_999_999 }, script);
+        const given = macosLaunch(copy, LISTED, { ...LAUNCHER, app, pid: 999_999 }, script);
         if (given === null) {
             throw new Error("refused");
         }
@@ -337,7 +339,7 @@ describe.runIf(process.platform !== "win32")("the macOS launcher script, run for
         expect(result.status).toBe(0);
         expect(result.stdout).toBe("started\n");
         expect(readFileSync(`${osascript}.args`, "utf8")).toBe(
-            `${["-e", ELEVATE, MACOS_HELPER, copy, "1234", LISTED.sha256, "999999999", "0.2.0"].join("\n")}\n`,
+            `${["-e", ELEVATE, MACOS_HELPER, copy, "1234", LISTED.sha256, "999999", "0.2.0"].join("\n")}\n`,
         );
         expect(readFileSync(`${open}.args`, "utf8")).toBe(`-a\n${join(root, "UBC VPN.app")}\n`);
         expect(existsSync(run)).toBe(false);

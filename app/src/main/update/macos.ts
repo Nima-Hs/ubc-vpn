@@ -22,6 +22,7 @@ import {
     STARTED_LINE,
     untilStarted,
 } from "./install";
+import { MAX_INSTALLER_BYTES } from "./list";
 
 /** The root helper, put in the service's folder by the package. */
 export const MACOS_HELPER = "/Library/PrivilegedHelperTools/io.github.nima-hs.ubc-vpn/update.sh";
@@ -193,10 +194,13 @@ export function macosArguments(
         posix.basename(run).startsWith("run-") &&
         Number.isSafeInteger(listed.size) &&
         listed.size > 0 &&
+        listed.size <= MAX_INSTALLER_BYTES &&
         SHA256.test(listed.sha256) &&
         VERSION.test(listed.version) &&
         Number.isSafeInteger(launcher.pid) &&
         launcher.pid > 1 &&
+        // update.sh takes at most six digits, as macOS gives out.
+        launcher.pid <= 999_999 &&
         plainPath(helper) &&
         plainPath(launcher.app) &&
         posix.basename(posix.dirname(launcher.app)) === "MacOS" &&
