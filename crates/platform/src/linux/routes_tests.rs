@@ -28,9 +28,12 @@ use super::netlink::{
     self, AF_INET, AF_INET6, AF_UNSPEC, Address, IFF_RUNNING, IFF_UP, Link, RT_SCOPE_LINK,
     RT_TABLE_MAIN, RTN_UNICAST, Route,
 };
-use super::routes::{LinuxRoutes, Present, is_ours, local_network_holding, present, verdict};
+use super::routes::{
+    LinuxRoutes, Present, dns_servers_beside, is_ours, local_network_holding, present, verdict,
+    without_tunnels,
+};
 use crate::suite::{self, Foreign};
-use crate::{Error, LINUX_ROUTE_PROTOCOL, Routes, Verified};
+use crate::{Dns, Error, LINUX_ROUTE_PROTOCOL, Routes, Verified};
 
 /// Names the one test a process started by [`as_root`] runs.
 const CHILD: &str = "UBC_VPN_ROUTES_TEST";
@@ -425,6 +428,26 @@ fn wire() -> String {
     physical.expect("capture").interface().to_string()
 }
 
+// Security rule: a tunnel's own DNS server is never counted as the network's
+// on a guess. Where resolved cannot say which servers only the tunnels have,
+// the machine's servers are unknown.
+#[test]
+fn the_tunnels_servers_are_left_out_or_the_list_is_unknown() {
+    use std::net::IpAddr;
+    let (network, tunnel) = (IpAddr::from([192, 0, 2, 1]), IpAddr::from([192, 0, 2, 53]));
+    let listed = || Ok(vec![(network, 0), (tunnel, 0)]);
+    let left = without_tunnels(listed(), true, || Ok(vec![tunnel]));
+    assert_eq!(left, Some(Ok(vec![(network, 0)])));
+    let error = || Error::Failed("resolved did not answer".to_string());
+    let failed = || Err(error());
+    assert_eq!(without_tunnels(listed(), true, failed), None, "a guess");
+    // With no tunnel, resolved is not asked, and the list is as it is.
+    let as_it_is = without_tunnels(listed(), false, failed);
+    assert_eq!(as_it_is, Some(listed()));
+    let unread = without_tunnels(Err(error()), true, failed);
+    assert_eq!(unread, Some(Err(error())), "an unread list stays unread");
+}
+
 // The shared rules, on a tunnel device like the one the engine opens.
 #[test]
 fn passes_the_shared_route_suite_on_a_tun_device() {
@@ -462,6 +485,62 @@ fn passes_the_shared_live_route_change_check() {
         let dns = super::dns::Resolved::new(super::dns_tests::PREFIX);
         let resolvers_for = |name: &str| lookups.resolvers_for(name);
         suite::check_live_route_change(&routes, &dns, &tun.name, &resolvers_for);
+    });
+}
+
+// Full mode's catch-all puts the tunnel's server in resolved's own list. It is
+// left out as the tunnel's, by the link that has it and not by its address:
+// the same address given to another link too is that network's.
+#[test]
+fn the_tunnels_own_dns_servers_are_not_the_networks() {
+    let test = "the_tunnels_own_dns_servers_are_not_the_networks";
+    as_root("dns servers of the tunnel", test, || {
+        let _was = super::dns_tests::stub_mode();
+        let (tun, other) = (Tun::open("uvt-owndns0"), Tun::open("uvf-lan0"));
+        let configure = |name: &str, last| {
+            let address = Ipv4Addr::new(198, 18, 0, last);
+            LinuxRoutes.configure_tunnel(name, address, 1300).unwrap();
+        };
+        configure(&tun.name, 12);
+        configure(&other.name, 13);
+        let servers = || dns_servers_beside(super::dns_tests::PREFIX);
+        let listed = |last| {
+            let all = dns_servers_beside("uvt-none").unwrap_or_default();
+            all.contains(&Ipv4Addr::new(192, 0, 2, last))
+        };
+        let given = |args: &[&str]| {
+            let done = Command::new("resolvectl").args(args).status();
+            assert!(done.expect("resolvectl").success(), "{args:?}");
+        };
+        let before = servers();
+        assert!(before.is_some(), "the runner's servers are not known");
+
+        let dns = super::dns::Resolved::new(super::dns_tests::PREFIX);
+        let resolver = [Ipv4Addr::new(192, 0, 2, 53)];
+        dns.set_catch_all_dns(&resolver).expect("the catch-all");
+        assert!(
+            wait_for(|| listed(53)),
+            "resolved does not list the tunnel's"
+        );
+        assert_eq!(servers(), before, "the tunnel's counts");
+
+        given(&["dns", &other.name, "192.0.2.53", "192.0.2.54"]);
+        assert!(
+            wait_for(|| listed(54)),
+            "resolved does not list the network's"
+        );
+        let network = servers().expect("known");
+        assert!(
+            network.contains(&resolver[0]),
+            "the network's own: {network:?}"
+        );
+        assert!(
+            network.contains(&Ipv4Addr::new(192, 0, 2, 54)),
+            "{network:?}"
+        );
+        given(&["revert", &other.name]);
+        assert!(wait_for(|| servers() == before), "{:?}", servers());
+        dns.clear_split_dns().expect("clear");
     });
 }
 
@@ -516,12 +595,23 @@ fn the_dns_servers_behind_the_systems_resolver_are_known() {
             with("nameserver 198.18.0.55\nnameserver 10.2056\n"),
             with("\n"),
         ];
+        // resolved takes a plain list's servers as the system's own. They
+        // are not left to the next test once the link is put back.
+        let global = super::dns_tests::global_dns();
+        std::fs::write(conf, "nameserver 198.18.0.55\n").expect("the system's list");
+        super::dns_tests::make_resolved_read();
+        let taken = super::dns_tests::global_dns();
+        assert!(taken.contains("198.18.0.55"), "resolved took {taken:?}");
         // And no list at all: an unreadable one, for which a folder stands.
         std::fs::remove_file(conf).expect("remove the list");
         std::fs::create_dir(conf).expect("a folder");
         let unread = routes.dns_servers();
         std::fs::remove_dir(conf).expect("remove the folder");
         drop(was);
+        say(&format!(
+            "GLOBAL DNS {global:?}, with a plain list {taken:?}"
+        ));
+        assert_eq!(super::dns_tests::global_dns(), global, "resolved kept them");
         assert_eq!(own, Some(true));
         assert_eq!(unread, None);
         assert!(stub.is_some_and(|all| all.contains(&Ipv4Addr::new(198, 18, 0, 53))));
