@@ -405,6 +405,23 @@ fn start_up_cleans_up_before_it_listens() {
     assert_eq!(rig.fake.calls()[4..], cleanup);
 }
 
+// Security rule: `clean-up` never runs while the service may be running,
+// whose routes and DNS it would take: only nothing listening on its channel,
+// or a listener that is not the service, lets it run. Against a running
+// service, the channel's answer refuses it.
+#[test]
+fn the_clean_up_refuses_while_the_service_may_be_running() {
+    use ubc_vpn_service::may_clean_up;
+    assert_eq!(may_clean_up(Err(Error::NotFound)), Ok(()));
+    assert_eq!(may_clean_up(Err(Error::NotTheService)), Ok(()));
+    for answer in [Ok(()), Err(Error::PermissionDenied), Err(Error::TimedOut)] {
+        assert!(may_clean_up(answer.clone()).is_err(), "{answer:?}");
+    }
+    let rig = open_to_all(NEVER);
+    let answer = rig.raw("root").map(drop);
+    assert!(may_clean_up(answer).is_err(), "a running service");
+}
+
 // `ubc-vpn-service clean-up`, which the service manager runs once the
 // service has stopped for good, removes the same: routes, split DNS and the
 // catch-all. A step that fails does not stop the others, and is reported.

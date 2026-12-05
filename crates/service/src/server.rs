@@ -183,6 +183,29 @@ pub fn clean_up(platform: &Platform) -> Vec<String> {
     failed.map(|error| error.to_string()).collect()
 }
 
+/// Whether `ubc-vpn-service clean-up` may run, from what connecting to the
+/// service's channel gave (`answer`).
+///
+/// Security rule: never while the service may be running, whose routes and
+/// DNS it would take from under it. Only nothing listening, or a listener
+/// that is not the service, lets it run.
+///
+/// # Errors
+///
+/// A sentence saying why it may not.
+pub fn may_clean_up(answer: Result<(), Error>) -> Result<(), String> {
+    match answer {
+        Err(Error::NotFound | Error::NotTheService) => Ok(()),
+        // Narrowed to its owner: the service is there.
+        Ok(()) | Err(Error::PermissionDenied) => {
+            Err("the service is running, and removes what it applied itself".to_string())
+        }
+        Err(error) => Err(format!(
+            "whether the service is running is unknown: {error}"
+        )),
+    }
+}
+
 impl Service {
     /// Starts the service: loads the policy, removes whatever an earlier run
     /// left applied, loads the owner, and only then opens the channel.
