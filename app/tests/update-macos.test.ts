@@ -113,15 +113,27 @@ describe("the macOS launcher's arguments", () => {
     });
 
     it("raises the prompt with a fixed script that quotes every value", () => {
-        expect(ELEVATE.startsWith("on run argv\n")).toBe(true);
-        expect(ELEVATE).toContain("repeat with index from 1 to 5");
-        expect(ELEVATE).toContain("quoted form of (item index of argv)");
-        expect(ELEVATE).toContain("with prompt question");
-        expect(ELEVATE).toContain("with administrator privileges with prompt");
-        expect(ELEVATE).toContain(
-            "/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash -p",
+        // Pinned whole: any change to what runs as root, such as a value
+        // joined to the command without `quoted form of`, must fail here and
+        // be reviewed. Written out, not built like the source, so the two
+        // cannot change together.
+        expect(ELEVATE).toBe(
+            `on run argv
+	if (count of argv) is not 6 then return "error 0"
+	set command to "/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash -p"
+	repeat with index from 1 to 5
+		set command to command & " " & quoted form of (item index of argv)
+	end repeat
+	set command to command & " </dev/null >/dev/null 2>&1 & echo $!"
+	set question to "UBC VPN wants to install version " & (item 6 of argv) & "."
+	try
+		set helper to do shell script command with administrator privileges with prompt question
+	on error errorText number errorNumber
+		return "error " & errorNumber
+	end try
+	return "started " & helper
+end run`,
         );
-        expect(ELEVATE).toContain('return "error " & errorNumber');
         // The message the launcher shows sits in quotes of both kinds.
         expect(NOT_STARTED).not.toMatch(/["'\\]/);
         expect(productionMacosScript()).toContain(NOT_STARTED);
