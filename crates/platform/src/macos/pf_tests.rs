@@ -117,18 +117,150 @@ fn only_software_tunnels_are_let_through() {
     assert_eq!(free, names(&["utun3", "lo0", "utun4"]));
 }
 
-// Security rule: the block is in effect only when pf is on and its own
-// ruleset reaches the anchor.
+/// The anchor the walk looks for in these tests, and Apple's beside it.
+const OURS: &str = "com.apple/000.io.github.nima-hs.ubc-vpn.test";
+const AIRDROP: &str = "com.apple/200.AirDrop";
+
+/// Whether pf reaches [`OURS`] in rulesets made of `shown`: (path, what,
+/// text). A ruleset not listed shows nothing; `None` as text fails.
+fn reached(shown: &[(&str, Shown, Option<&str>)]) -> Result<bool> {
+    let mut show =
+        |path: &str, what: Shown| match shown.iter().find(|(p, w, _)| *p == path && *w == what) {
+            Some((_, _, Some(text))) => Ok(text.to_string()),
+            Some((_, _, None)) => Err(Error::PermissionDenied),
+            None => Ok(String::new()),
+        };
+    reaches(OURS, &mut show)
+}
+
+/// macOS's ruleset with `rules` in its own place, ours, and AirDrop's.
+fn apple(
+    main: &'static str,
+    earlier: Option<&'static str>,
+) -> Vec<(&'static str, Shown, Option<&'static str>)> {
+    let mut anchors =
+        String::from("  com.apple/200.AirDrop\n  com.apple/000.io.github.nima-hs.ubc-vpn.test\n");
+    if earlier.is_some() {
+        anchors += "  com.apple/0.earlier\n";
+    }
+    let anchors: &'static str = Box::leak(anchors.into_boxed_str());
+    let mut shown = vec![
+        ("", Shown::Rules, Some(main)),
+        (
+            "",
+            Shown::Nat,
+            Some("nat-anchor \"com.apple/*\" all\nrdr-anchor \"com.apple/*\" all"),
+        ),
+        ("com.apple", Shown::Anchors, Some(anchors)),
+        (AIRDROP, Shown::Rules, Some("pass out quick on lo0 all")),
+    ];
+    if let Some(rules) = earlier {
+        shown.push(("com.apple/0.earlier", Shown::Rules, Some(rules)));
+    }
+    shown
+}
+
+// The anchor the tests load before theirs sorts before it, as Apple's own
+// sort after the product's.
+#[test]
+fn the_anchors_sort_where_the_tests_need_them() {
+    assert!(EARLIER < TEST_ANCHOR);
+    assert_eq!(OURS, TEST_ANCHOR);
+    for apple in [
+        "com.apple/100.InternetSharing",
+        AIRDROP,
+        "com.apple/250.ApplicationFirewall",
+    ] {
+        assert!(PRODUCT_ANCHOR < apple, "{apple}");
+    }
+}
+
+// Security rule (#396, condition 4): the block is in effect only when pf
+// reaches the anchor with no rule evaluated before it that could pass DNS
+// first: in the main ruleset, in an anchor it calls first, or in an anchor
+// under `com.apple/` whose name comes first, nor any translation rule with
+// `pass`. What cannot be read is not yes.
 #[test]
 fn the_block_counts_only_when_pf_reaches_it() {
-    assert!(reaches(MAIN));
-    assert!(!reaches(""), "nothing loaded");
+    assert_eq!(
+        reached(&apple(MAIN, None)),
+        Ok(true),
+        "AirDrop's comes after"
+    );
+    assert_eq!(reached(&[]), Ok(false), "nothing loaded");
     let ahead = format!("pass out quick all\n{MAIN}");
-    assert!(!reaches(&ahead), "a quick pass before it");
-    let not_quick = format!("pass out all\n{MAIN}");
-    assert!(reaches(&not_quick));
-    let blocked_first = format!("block drop out quick proto icmp all\n{MAIN}");
-    assert!(reaches(&blocked_first));
+    let ahead: &'static str = Box::leak(ahead.into_boxed_str());
+    assert_eq!(
+        reached(&apple(ahead, None)),
+        Ok(false),
+        "a quick pass before it"
+    );
+    for harmless in [
+        "pass out all",
+        "block drop out quick proto icmp all",
+        "pass in quick proto udp from any to any port = 53",
+        "pass out quick proto icmp all",
+        "pass out quick proto udp from any port = 53 to any port = 5353",
+    ] {
+        let main: &'static str = Box::leak(format!("{harmless}\n{MAIN}").into_boxed_str());
+        assert_eq!(reached(&apple(main, None)), Ok(true), "{harmless}");
+    }
+    for passing in [
+        "pass out quick proto udp from any to any port = 53",
+        "pass quick proto tcp from any to any port = 853",
+        "pass out quick proto udp from any to any port = domain",
+        "pass out quick proto udp from any to any port 1:100",
+        "pass out quick on en0 all",
+    ] {
+        let earlier: &'static str = Box::leak(passing.to_string().into_boxed_str());
+        assert_eq!(
+            reached(&apple(MAIN, Some(earlier))),
+            Ok(false),
+            "earlier: {passing}"
+        );
+        let main: &'static str = Box::leak(format!("{passing}\n{MAIN}").into_boxed_str());
+        assert_eq!(reached(&apple(main, None)), Ok(false), "main: {passing}");
+    }
+
+    // An anchor called before macOS's, and one in it.
+    let called = format!("anchor \"other\" all\n{MAIN}");
+    let called: &'static str = Box::leak(called.into_boxed_str());
+    let mut shown = apple(called, None);
+    shown.push(("other", Shown::Rules, Some("anchor \"inner\" all")));
+    shown.push(("other/inner", Shown::Rules, Some("pass out quick all")));
+    assert_eq!(reached(&shown), Ok(false), "a pass two anchors down");
+    let quick = format!("anchor \"other\" quick all\n{MAIN}");
+    let quick: &'static str = Box::leak(quick.into_boxed_str());
+    let mut shown = apple(quick, None);
+    shown.push(("other", Shown::Rules, Some("pass out all")));
+    assert_eq!(reached(&shown), Ok(false), "a pass in a quick anchor");
+    let mut shown = apple(called, None);
+    shown.push(("other", Shown::Rules, None));
+    assert!(reached(&shown).is_err(), "an anchor that cannot be read");
+
+    // Translation that passes, wherever it is.
+    let mut shown = apple(MAIN, None);
+    shown[1] = (
+        "",
+        Shown::Nat,
+        Some("nat pass on en0 inet from any to any -> 192.0.2.1"),
+    );
+    assert_eq!(reached(&shown), Ok(false), "nat pass");
+    let mut shown = apple(MAIN, None);
+    shown.push((
+        AIRDROP,
+        Shown::Nat,
+        Some("rdr pass on en0 inet proto udp from any to any port = 53 -> 192.0.2.1"),
+    ));
+    assert_eq!(reached(&shown), Ok(false), "rdr pass in an anchor");
+    let mut shown = apple(MAIN, None);
+    shown.push((
+        AIRDROP,
+        Shown::Nat,
+        Some("nat on en0 inet from any to any -> 192.0.2.1"),
+    ));
+    assert_eq!(reached(&shown), Ok(true), "nat without pass");
+
     assert!(is_on(
         "Status: Enabled for 0 days 00:00:01          Debug: Urgent"
     ));
@@ -192,6 +324,18 @@ fn tests_use_an_anchor_of_their_own() {
     }
 }
 
+/// An anchor under `com.apple/` that pf evaluates before the tests' own.
+const EARLIER: &str = "com.apple/0.io.github.nima-hs.ubc-vpn.earlier";
+
+/// An anchor whose rules are flushed when this goes, however the test ends.
+struct Flushed(&'static str);
+
+impl Drop for Flushed {
+    fn drop(&mut self) {
+        let _ = pfctl(&["-a", self.0, "-F", "all"], None);
+    }
+}
+
 // Security rule (#396, condition 4): what turns a block off without changing
 // its rules is seen. pf switched off makes it not in effect, and so does a
 // rule before the anchor that ends the evaluation, until each is undone.
@@ -234,6 +378,34 @@ fn a_block_that_pf_no_longer_applies_is_not_in_effect() {
             pfctl(&["-f", "/etc/pf.conf"], None).expect("load pf.conf");
             let reached = MacDns.dns_block_matches(&tunnel);
 
+            // A quick pass in an anchor pf evaluates before ours, and a
+            // translation rule that passes, which skips filtering.
+            let earlier = Flushed(EARLIER);
+            let pass = "pass out quick proto { tcp udp } to any port 53\n";
+            pfctl(&["-a", earlier.0, "-f", "-"], Some(pass)).expect("load an earlier anchor");
+            let earlier_pass = MacDns.dns_block_matches(&tunnel);
+            pfctl(&["-a", earlier.0, "-F", "all"], None).expect("flush it");
+            let nat = "nat pass on lo0 inet from any to 192.0.2.1 -> 127.0.0.1\n";
+            pfctl(&["-a", earlier.0, "-f", "-"], Some(nat)).expect("load a nat pass");
+            let nat_pass = MacDns.dns_block_matches(&tunnel);
+            drop(earlier);
+            let cleared = MacDns.dns_block_matches(&tunnel);
+
+            // Rules that let DNS out by a card too, as no block writes.
+            let card = route_socket::interfaces()
+                .expect("the interfaces")
+                .into_iter()
+                .find(|i| {
+                    i.flags & libc::IFF_BROADCAST != 0 && i.flags & libc::IFF_POINTOPOINT == 0
+                })
+                .expect("a card")
+                .name;
+            let through_card = rules(&[tunnel.clone(), card.clone()]);
+            pfctl(&["-a", ANCHOR, "-f", "-"], Some(&through_card)).expect("load a card's pass");
+            let card_through = MacDns.dns_block_matches(&tunnel);
+            let reblocked = MacDns.block_dns(&tunnel);
+            let as_before = MacDns.dns_block_matches(&tunnel);
+
             // Switched off and on again by someone else, pf is on, but the
             // reference held is dropped: unblocking still succeeds. pf may
             // be off already if the block above did not turn it on, which
@@ -244,7 +416,9 @@ fn a_block_that_pf_no_longer_applies_is_not_in_effect() {
             let after = MacDns.dns_block_matches(&tunnel);
             say(&format!(
                 "BLOCK before {before:?}, off {off:?}, on {on_again:?}, ahead {passed_first:?}, \
-                 reached {reached:?}, after {after:?}"
+                 reached {reached:?}, earlier {earlier_pass:?}, nat {nat_pass:?}, \
+                 cleared {cleared:?}, {card} {card_through:?}, as before {as_before:?}, \
+                 after {after:?}"
             ));
             assert_eq!(before, Verified::Yes, "blocked");
             assert_eq!(off, Verified::No, "pf switched off");
@@ -252,6 +426,12 @@ fn a_block_that_pf_no_longer_applies_is_not_in_effect() {
             assert_eq!(on_again, Verified::Yes, "pf on again");
             assert_eq!(passed_first, Verified::No, "the anchor not reached");
             assert_eq!(reached, Verified::Yes, "reached again");
+            assert_eq!(earlier_pass, Verified::No, "a pass in an earlier anchor");
+            assert_eq!(nat_pass, Verified::No, "a nat pass");
+            assert_eq!(cleared, Verified::Yes, "the earlier anchor emptied");
+            assert_eq!(card_through, Verified::No, "a card let through");
+            assert_eq!(reblocked, Ok(()), "block as before");
+            assert_eq!(as_before, Verified::Yes, "blocked as before");
             assert_eq!(removed, Ok(()), "unblock with a dropped reference");
             assert_eq!(after, Verified::No, "unblocked");
         },
