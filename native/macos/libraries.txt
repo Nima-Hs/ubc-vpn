@@ -1,0 +1,12 @@
+# Every library the output must contain, the component in bundle.sh whose
+# source and licence texts ship for it, and why. bundle.sh stops if the
+# libraries it gathers differ from this list in either direction, or if one
+# belongs to another component. So do packaging/macos/stage.sh, the package
+# check (app/scripts/package-files/mac.mjs) and the installer's test
+# (packaging/macos/tests/installer.sh): this file is the one list of them.
+
+libopenconnect.5.dylib  openconnect  The VPN engine. Built here.
+libgnutls.30.dylib      gnutls       TLS and DTLS for the engine.
+libnettle.9.dylib       nettle       Ciphers and hashes for GnuTLS.
+libhogweed.7.dylib      nettle       Public-key cryptography for GnuTLS, part of Nettle.
+libgmp.10.dylib         gmp          Big-number arithmetic for libhogweed.

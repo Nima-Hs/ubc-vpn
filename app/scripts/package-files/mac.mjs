@@ -30,14 +30,40 @@ export const EXPECTED_FUSES = {
     WasmTrapHandlers: FuseState.ENABLE,
 };
 
-/** The libraries the client and the service each load, as files. */
-const LIBRARIES = [
-    "libgmp.10.dylib",
-    "libgnutls.30.dylib",
-    "libhogweed.7.dylib",
-    "libnettle.9.dylib",
-    "libopenconnect.5.dylib",
-];
+/**
+ * The libraries the client and the service each load, as files, with the
+ * component each is built from: native/macos/libraries.txt, the one list of
+ * them, which bundle.sh and packaging/macos/stage.sh hold the build to.
+ */
+const LISTED = readFileSync(new URL("../../../native/macos/libraries.txt", import.meta.url), "utf8")
+    .split("\n")
+    .map((line) => /^(lib[A-Za-z0-9_.-]*\.dylib)\s+([a-z0-9-]+)\s/.exec(line))
+    .filter((match) => match !== null)
+    .map(([, library, component]) => ({ library, component }));
+if (LISTED.length === 0) {
+    throw new Error("native/macos/libraries.txt lists no library");
+}
+const LIBRARIES = LISTED.map(({ library }) => library).sort();
+
+/**
+ * The licence texts each component's library must ship with, as bundle.sh
+ * extracts them. A component with no entry here stops the check: a library
+ * is never packaged without its licence named.
+ */
+const LICENCE_FILES = {
+    openconnect: ["COPYING.LGPL", "json-LICENSE"],
+    gnutls: ["COPYING.LESSERv2"],
+    nettle: ["COPYING.LESSERv3", "COPYINGv2", "COPYINGv3"],
+    gmp: ["COPYING.LESSERv3", "COPYINGv2", "COPYINGv3"],
+};
+const COMPONENTS = [...new Set(LISTED.map(({ component }) => component))];
+for (const component of COMPONENTS) {
+    if (!Object.hasOwn(LICENCE_FILES, component)) {
+        throw new Error(
+            `no licence texts are named for ${component}, in native/macos/libraries.txt`,
+        );
+    }
+}
 
 /** The command-line client, as a path in the app. */
 const CLIENT = "Contents/Resources/bin/ubc-vpn";
@@ -56,15 +82,11 @@ export const REQUIRED_FILES = [
     CLIENT,
     ...LIBRARIES.map((library) => `Contents/Resources/bin/${library}`),
     "Contents/Resources/licenses/SOURCES.txt",
-    "Contents/Resources/licenses/native/openconnect/COPYING.LGPL",
-    "Contents/Resources/licenses/native/openconnect/json-LICENSE",
-    "Contents/Resources/licenses/native/gnutls/COPYING.LESSERv2",
-    "Contents/Resources/licenses/native/nettle/COPYING.LESSERv3",
-    "Contents/Resources/licenses/native/nettle/COPYINGv2",
-    "Contents/Resources/licenses/native/nettle/COPYINGv3",
-    "Contents/Resources/licenses/native/gmp/COPYING.LESSERv3",
-    "Contents/Resources/licenses/native/gmp/COPYINGv2",
-    "Contents/Resources/licenses/native/gmp/COPYINGv3",
+    ...COMPONENTS.flatMap((component) =>
+        LICENCE_FILES[component].map(
+            (file) => `Contents/Resources/licenses/native/${component}/${file}`,
+        ),
+    ),
 ];
 
 /** Electron's own default app, left by a copy of Electron's folder. */
