@@ -392,6 +392,64 @@ fn a_service_still_starting_is_stopped_and_removed() {
     ubc_vpn_test_lines::whole_line!("RAN: install while starting");
 }
 
+// After the last failure the service manager restarts, it runs the service's
+// command line with `clean-up` after it, once, and starts it no more:
+// nothing else would remove what it left until it next starts.
+#[test]
+fn the_last_failure_runs_the_clean_up() {
+    if !may_change_the_system() {
+        return;
+    }
+    // The hosted service fails as it starts when its name says "-fails-"
+    // (see `service_tests.rs`), and leaves a marker when it is run as the
+    // clean-up.
+    let name = format!("ubc-vpn-test-fails-{}", std::process::id());
+    let _cleanup = Cleanup(name.clone(), PathBuf::from("does-not-exist"));
+    let program = std::env::current_exe().unwrap();
+    let marker = program.with_file_name(format!("{name}.after-failures"));
+    let _ = std::fs::remove_file(&marker);
+    let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+    let hosted = module.replace("install::tests", "service::tests::hosted");
+    let registration = Registration {
+        name: &name,
+        display_name: "UBC VPN test service",
+        description: "A test of UBC VPN's installer. Not made by or affiliated with UBC.",
+        // The name too, as a filter that matches no test, so the clean-up
+        // can tell whose it is.
+        command_line: format!(
+            "{} {hosted} --exact --nocapture --test-threads=1 {name}",
+            quoted(&program).unwrap()
+        ),
+    };
+    register(&registration).unwrap();
+    {
+        let manager = manager(SC_MANAGER_CONNECT).unwrap();
+        let service = open_service(&manager, &name).unwrap().expect("registered");
+        // SAFETY: the handle is open with full access, and no arguments are
+        // passed.
+        let ok = unsafe { StartServiceW(service.0, 0, null()) };
+        assert_ne!(ok, 0, "starting the service: {}", last_error());
+    }
+    // Three failures, five seconds apart.
+    let started = Instant::now();
+    while !marker.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "no clean-up after the failures"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    println!("CLEAN-UP after {:?}", started.elapsed());
+    assert!(
+        started.elapsed() > Duration::from_secs(9),
+        "the clean-up ran before the last restart"
+    );
+    std::thread::sleep(Duration::from_secs(7));
+    assert_eq!(status(&name), SERVICE_STOPPED, "started again");
+    let _ = std::fs::remove_file(&marker);
+    ubc_vpn_test_lines::whole_line!("RAN: install clean-up");
+}
+
 // A service this run created, and could not then set up, is deleted, so a
 // failed install never leaves a half set-up service behind.
 #[test]

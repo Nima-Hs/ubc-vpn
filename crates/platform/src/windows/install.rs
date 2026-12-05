@@ -8,7 +8,10 @@
 //! - **Registration.** The service runs as LocalSystem in a process of its
 //!   own and starts with Windows. Its path is quoted, so a space in it can
 //!   never be read as the end of the program's name. If it stops with an
-//!   error it is restarted twice, five seconds apart. Windows waits up to
+//!   error it is restarted twice, five seconds apart; after the third
+//!   failure in a day the service manager runs its command line with
+//!   `clean-up` after it, as SYSTEM, to remove what it left applied, and
+//!   starts it no more. Windows waits up to
 //!   [`PRESHUTDOWN_TIMEOUT_MS`] at shutdown for it to remove its routes and
 //!   DNS. Its access list is left as Windows makes it: ordinary users can
 //!   ask its status but can neither start nor stop it.
@@ -38,8 +41,8 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::Services::{
     ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
     CreateServiceW, DeleteService, OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_ACTION,
-    SC_ACTION_NONE, SC_ACTION_RESTART, SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE,
-    SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
+    SC_ACTION_RESTART, SC_ACTION_RUN_COMMAND, SC_HANDLE, SC_MANAGER_CONNECT,
+    SC_MANAGER_CREATE_SERVICE, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
     SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG,
     SERVICE_CONFIG_PRESHUTDOWN_INFO, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW,
     SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONS_FLAG, SERVICE_FAILURE_ACTIONSW,
@@ -53,6 +56,10 @@ use crate::{Error, Result};
 /// How long Windows waits at shutdown for the service to clean up, in
 /// milliseconds. Set explicitly: the default differs between versions.
 pub const PRESHUTDOWN_TIMEOUT_MS: u32 = 30_000;
+
+/// What the service's command line ends with to remove what the service left
+/// applied: `ubc-vpn-service clean-up`.
+const CLEAN_UP: &str = "clean-up";
 
 /// How long to wait for the service to start or stop.
 const STATE_WAIT: Duration = Duration::from_secs(90);
@@ -222,7 +229,7 @@ pub fn register(registration: &Registration) -> Result<()> {
         None => (create(&manager, &name, &display, &command)?, true),
     };
     let (service, created) = service;
-    if let Err(error) = configure(&service, registration.description) {
+    if let Err(error) = configure(&service, registration) {
         // A service this run created is not left half set up: it is
         // deleted, so the next install starts from nothing. One that was
         // there before keeps its registration, as before this run.
@@ -273,18 +280,21 @@ fn create(manager: &Sc, name: &[u16], display: &[u16], command: &[u16]) -> Resul
     }
 }
 
-/// The description, the restarts after a failure and the shutdown time.
-fn configure(service: &Sc, description: &str) -> Result<()> {
+/// The description, what follows a failure and the shutdown time.
+fn configure(service: &Sc, registration: &Registration) -> Result<()> {
     #[cfg(test)]
     if tests::FAIL_CONFIGURE.with(std::cell::Cell::get) {
         return Err(Error::Failed(
             "configuring failed, as the test asked".to_string(),
         ));
     }
-    let mut text = wide(description);
+    let mut text = wide(registration.description);
     let described = SERVICE_DESCRIPTIONW {
         lpDescription: text.as_mut_ptr(),
     };
+    // Run as the service's own account once it is restarted no more:
+    // nothing else would remove what it left until it next starts.
+    let mut clean_up = wide(&format!("{} {CLEAN_UP}", registration.command_line));
     let mut actions = [
         SC_ACTION {
             Type: SC_ACTION_RESTART,
@@ -295,7 +305,7 @@ fn configure(service: &Sc, description: &str) -> Result<()> {
             Delay: 5_000,
         },
         SC_ACTION {
-            Type: SC_ACTION_NONE,
+            Type: SC_ACTION_RUN_COMMAND,
             Delay: 0,
         },
     ];
@@ -303,7 +313,7 @@ fn configure(service: &Sc, description: &str) -> Result<()> {
         // The count of failures goes back to zero after a day.
         dwResetPeriod: 24 * 60 * 60,
         lpRebootMsg: null_mut(),
-        lpCommand: null_mut(),
+        lpCommand: clean_up.as_mut_ptr(),
         cActions: actions.len() as u32,
         lpsaActions: actions.as_mut_ptr(),
     };
