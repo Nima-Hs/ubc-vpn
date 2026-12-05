@@ -51,7 +51,7 @@ The compiler also treats any use of a function newer than macOS 14 as an error.
 | `include/openconnect.h` | The header |
 | `licenses/` | Licence texts for each component |
 | `sources/` | The source archives the libraries were built from, and this recipe |
-| `manifest.json` | The commit of this repository the output was built from (`recipe.commit`, as in the Windows manifest), each component's version, licence, minimum macOS and source checksum, and the tools used |
+| `manifest.json` | The commit of this repository the output was built from (`recipe.commit`, as in the Windows manifest), each component's version, licence, minimum macOS, source checksum and the SHA-256 of each of its libraries (`files`, as in the Windows manifest), which `packaging/macos/check-native.mjs` checks before the package is staged, and the tools used |
 
 Each library finds the others next to itself (`@loader_path`), and `libopenconnect` is named `@rpath/libopenconnect.5.dylib`. A program that links it needs one search path pointing at the folder, for example `-Wl,-rpath,@executable_path/../Frameworks`.
 

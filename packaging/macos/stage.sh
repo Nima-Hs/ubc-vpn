@@ -5,13 +5,18 @@
 #
 # Usage:
 #
-#   packaging/macos/stage.sh <native-folder> <native-build> <sources-archive>
+#   packaging/macos/stage.sh <native-folder> <native-build> <recipe-folder> <sources-archive>
 #
 # <native-folder> is an output folder of native/macos/bundle.sh. <native-build>
 # is the address of the run that built it, recorded in SOURCES.txt and the
-# sources archive so a release says which build it shipped. <sources-archive>
-# is where the exact source of the bundled LGPL libraries is written, as a
-# .tar.gz, for publishing beside the package.
+# sources archive so a release says which build it shipped. <recipe-folder> is
+# native/macos as git has it in the checkout, which the folder's recipe must
+# match. <sources-archive> is where the exact source of the bundled LGPL
+# libraries is written, as a .tar.gz, for publishing beside the package.
+#
+# Before anything else, check-native.mjs checks every library and source
+# archive in <native-folder> against the SHA-256 its manifest records, and its
+# recipe against <recipe-folder>.
 #
 # It writes app/stage/:
 #   bin/          what the app holds, which runs as the user: the command-line
@@ -29,18 +34,23 @@
 # bundle.sh's link for the linker is left out. The ad-hoc signatures the linker
 # and bundle.sh gave stay as they are (decision G21); nothing here signs.
 #
-# Exits with 2 when it is not given three arguments.
+# Exits with 2 when it is not given four arguments.
 set -euo pipefail
 
-if [ $# -ne 3 ]; then
-  echo "error: expected three arguments." \
-    "Usage: $0 <native-folder> <native-build> <sources-archive>" >&2
+if [ $# -ne 4 ]; then
+  echo "error: expected four arguments." \
+    "Usage: $0 <native-folder> <native-build> <recipe-folder> <sources-archive>" >&2
   exit 2
 fi
 native=$(cd "$1" && pwd)
 build=$2
-sources=$3
+recipe=$3
+sources=$4
 root=$(cd "$(dirname "$0")/../.." && pwd)
+
+# The libraries and sources are those the manifest records, and the recipe is
+# this repository's at the commit it names.
+node "$root/packaging/macos/check-native.mjs" "$native" "$recipe"
 stage="$root/app/stage"
 scripts="$stage/pkg-scripts"
 
