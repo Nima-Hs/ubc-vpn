@@ -585,29 +585,11 @@ impl Dns for WinDns {
     }
 
     fn dns_block_possible(&self) -> Result<DnsBlock> {
-        let mut asked = Vec::new();
-        for (id, _) in others()? {
-            let key = open(&format!(r"{LOCAL}\{id}"), KEY_READ)?;
-            let list = key.map(|key| value(&key, "GenericDNSServers"));
-            if let Some((_, data)) = list.transpose()?.flatten() {
-                let lists = strings(&data).into_iter();
-                asked.extend(lists.flat_map(|list| dns_https::servers_in(&list)));
-            }
-        }
-        if asked.is_empty() {
-            return Ok(DnsBlock::Possible);
-        }
+        let lists = others_servers()?;
         let known = known_servers()?;
         let interfaces = self.block.system().interfaces()?;
-        let tunnels = interfaces.iter().filter(|one| one.is_layer3_tunnel());
-        let free: Vec<u64> = tunnels.map(|one| one.luid).collect();
         let table = routes::networks()?;
-        Ok(
-            match dns_https::asks_outside(&asked, &known, &table, &free) {
-                true => DnsBlock::OtherPort,
-                false => DnsBlock::Possible,
-            },
-        )
+        Ok(dns_https::answer(&lists, &known, &interfaces, &table))
     }
 
     fn block_dns(&self, tunnel: &str) -> Result<()> {
@@ -638,6 +620,19 @@ impl Dns for WinDns {
 }
 
 /// The resolvers Windows knows to answer over HTTPS.
+/// The server lists of somebody else's local name-resolution rules.
+pub(super) fn others_servers() -> Result<Vec<String>> {
+    let mut lists = Vec::new();
+    for (id, _) in others()? {
+        let key = open(&format!(r"{LOCAL}\{id}"), KEY_READ)?;
+        let list = key.map(|key| value(&key, "GenericDNSServers"));
+        if let Some((_, data)) = list.transpose()?.flatten() {
+            lists.extend(strings(&data));
+        }
+    }
+    Ok(lists)
+}
+
 pub(super) fn known_servers() -> Result<Vec<IpAddr>> {
     let key = open(dns_https::KNOWN, KEY_READ)?;
     let names = key.map(|key| subkeys(&key)).transpose()?;

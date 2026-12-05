@@ -605,3 +605,78 @@ fn passes_the_shared_live_route_change_check() {
     });
     ran("live route change");
 }
+
+/// A route to `server` alone, by the interface and router of the route
+/// Windows would take to it now, taken away when dropped.
+struct HostRoute(windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPFORWARD_ROW2);
+
+impl HostRoute {
+    fn add(server: Ipv4Addr) -> Self {
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            CreateIpForwardEntry2, InitializeIpForwardEntry, MIB_IPFORWARD_ROW2,
+        };
+        let best = super::routes::best_route(server).expect("a route to the server");
+        // SAFETY: plain data for which all zeroes is valid; then initialised.
+        let mut row: MIB_IPFORWARD_ROW2 = unsafe { std::mem::zeroed() };
+        // SAFETY: the pointer is to a valid row.
+        unsafe { InitializeIpForwardEntry(&mut row) };
+        row.InterfaceLuid = best.InterfaceLuid;
+        row.NextHop = best.NextHop;
+        row.DestinationPrefix.Prefix = super::routes::v4(server);
+        row.DestinationPrefix.PrefixLength = 32;
+        // SAFETY: the row is valid and initialised.
+        super::routes::checked(unsafe { CreateIpForwardEntry2(&row) }).expect("add the route");
+        Self(row)
+    }
+}
+
+impl Drop for HostRoute {
+    fn drop(&mut self) {
+        use windows_sys::Win32::NetworkManagement::IpHelper::DeleteIpForwardEntry2;
+        // SAFETY: the row is the one added.
+        let _ = unsafe { DeleteIpForwardEntry2(&self.0) };
+    }
+}
+
+// Security rule: Windows asks a server it knows over HTTPS, which the block
+// does not see, so full mode is refused when another program's rule names
+// one that a route around the halves reaches by the card.
+#[test]
+fn a_known_https_server_reached_by_the_card_refuses_the_block() {
+    if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted") {
+        return println!("not on a GitHub-hosted runner");
+    }
+    let _turn = turn();
+    let Some(_wintun) = wintun() else { return };
+    let _rules = DnsCleanup::new();
+    let server = Ipv4Addr::new(1, 1, 1, 1);
+    let known = super::dns::known_servers().unwrap();
+    assert!(known.contains(&server.into()), "{known:?}");
+    let theirs = Rule {
+        names: vec![".https.example".to_string()],
+        servers: server.to_string(),
+    };
+    write_rule_at(LOCAL, FOREIGN, &theirs, None, Lifetime::Lasting).unwrap();
+    let lists = super::dns::others_servers().unwrap();
+    assert!(
+        lists.iter().any(|list| list.contains("1.1.1.1")),
+        "{lists:?}"
+    );
+    // Only the default route reaches it, which the halves beat.
+    assert_eq!(
+        WinDns::new().dns_block_possible(),
+        Ok(crate::DnsBlock::Possible)
+    );
+    let route = HostRoute::add(server);
+    assert_eq!(
+        WinDns::new().dns_block_possible(),
+        Ok(crate::DnsBlock::OtherPort)
+    );
+    drop(route);
+    delete_rule_at(LOCAL, FOREIGN).unwrap();
+    assert_eq!(
+        WinDns::new().dns_block_possible(),
+        Ok(crate::DnsBlock::Possible)
+    );
+    ran("dns block https");
+}

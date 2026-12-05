@@ -5,3 +5,4 @@ dns block interfaces
 dns block known servers
 dns block inbound
 dns block killed
+dns block https

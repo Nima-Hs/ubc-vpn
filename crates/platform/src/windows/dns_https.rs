@@ -7,6 +7,9 @@
 
 use std::net::IpAddr;
 
+use super::dns_block::Interface;
+use crate::DnsBlock;
+
 /// Where Windows keeps the servers it knows to answer over HTTPS, one key
 /// each, named by its address. Microsoft documents the list, not this key.
 pub(super) const KNOWN: &str =
@@ -60,6 +63,25 @@ pub(super) fn asks_outside(
     };
     let mut asked = servers.iter().filter(|addr| known.contains(addr));
     asked.any(|addr| goes_around(*addr))
+}
+
+/// What [`crate::Dns::dns_block_possible`] answers on Windows: `lists` are
+/// the server lists of somebody else's name-resolution rules, `known` the
+/// servers Windows asks over HTTPS, and only layer-3 tunnels of `interfaces`
+/// are let through.
+pub(super) fn answer(
+    lists: &[String],
+    known: &[IpAddr],
+    interfaces: &[Interface],
+    routes: &[Route],
+) -> DnsBlock {
+    let asked: Vec<IpAddr> = lists.iter().flat_map(|list| servers_in(list)).collect();
+    let tunnels = interfaces.iter().filter(|one| one.is_layer3_tunnel());
+    let free: Vec<u64> = tunnels.map(|one| one.luid).collect();
+    match asks_outside(&asked, known, routes, &free) {
+        true => DnsBlock::OtherPort,
+        false => DnsBlock::Possible,
+    }
 }
 
 /// The addresses in a rule's list of servers.
@@ -130,6 +152,69 @@ mod tests {
         let lan = [route("192.0.2.0", 24, CARD)];
         let (server, known) = ([ip("192.0.2.53")], [ip("192.0.2.54")]);
         assert!(!asks_outside(&server, &known, &lan, &[TUNNEL]));
+    }
+
+    fn interface(luid: u64, kind: u32, medium: i32) -> Interface {
+        Interface {
+            luid,
+            kind,
+            medium,
+            physical_medium: 0,
+            tunnel_type: 0,
+            is_physical: false,
+        }
+    }
+
+    /// A card, a Wintun-like tunnel and a TAP device.
+    fn interfaces() -> [Interface; 3] {
+        [
+            interface(CARD, 6, 0),
+            interface(TUNNEL, 53, 19),
+            interface(TAP, 53, 0),
+        ]
+    }
+
+    const TAP: u64 = 54;
+
+    fn lists(servers: &str) -> Vec<String> {
+        vec!["nonsense".to_string(), servers.to_string()]
+    }
+
+    // Security rule: full mode is refused when somebody else's rule names a
+    // server Windows asks over HTTPS and a route around the halves by
+    // anything but a layer-3 tunnel reaches it.
+    #[test]
+    fn the_answer_is_other_port_when_a_known_server_is_reached_around_the_tunnel() {
+        let known = [ip("192.0.2.53"), ip("2001:db8::53")];
+        for (servers, route) in [
+            ("192.0.2.53", route("192.0.2.53", 32, CARD)),
+            ("198.51.100.1;192.0.2.53", route("192.0.2.0", 24, CARD)),
+            ("2001:db8::53", route("2001:db8::", 64, CARD)),
+            // A TAP device is not let through.
+            ("192.0.2.53", route("192.0.2.0", 24, TAP)),
+        ] {
+            let found = answer(&lists(servers), &known, &interfaces(), &[route]);
+            assert_eq!(found, DnsBlock::OtherPort, "{servers} {route:?}");
+        }
+    }
+
+    #[test]
+    fn the_answer_is_possible_otherwise() {
+        let known = [ip("192.0.2.53")];
+        let lan = route("192.0.2.0", 24, CARD);
+        for (servers, route) in [
+            // No rule names a server.
+            ("", lan),
+            // Not one Windows asks over HTTPS.
+            ("192.0.2.54", lan),
+            // Reached by a layer-3 tunnel.
+            ("192.0.2.53", route("192.0.2.0", 24, TUNNEL)),
+            // Only around the default route, which the halves beat.
+            ("192.0.2.53", route("0.0.0.0", 0, CARD)),
+        ] {
+            let found = answer(&lists(servers), &known, &interfaces(), &[route]);
+            assert_eq!(found, DnsBlock::Possible, "{servers} {route:?}");
+        }
     }
 
     #[test]
