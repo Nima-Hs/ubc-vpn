@@ -4,8 +4,10 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
     testDir: "tests/e2e",
     outputDir: "test-results",
-    // One Electron app at a time.
-    workers: 1,
+    // Two Electron apps at a time in CI, each spec in one worker with its own
+    // profile folder (tests/e2e/fixture.ts), so the runners' cores are used.
+    // One at a time on a developer's computer, which is busy with other work.
+    workers: process.env.CI ? 2 : 1,
     fullyParallel: false,
     forbidOnly: !!process.env.CI,
     retries: process.env.CI ? 1 : 0,
