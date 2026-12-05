@@ -503,6 +503,9 @@ fn passes_the_shared_dns_block_check() {
             lookalike: Ok("tailscale0"),
             unknown: Ok("uvt-blk7"),
             missing: "uvt-none",
+            // The block's forward chain refuses them; the container sends
+            // them.
+            forwarded: Ok(()),
         };
         let physical = PhysicalNetwork {
             interface: WIRE.to_string(),
