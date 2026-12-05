@@ -313,7 +313,10 @@ impl ResolvConf {
         // server at a loopback address makes the machine's servers unknown.
         // So resolved reads a list with no servers first.
         if matches!(self, Self::Link(_)) {
+            // Whatever is there goes first, so the write never goes through
+            // a link into a file of resolved's own.
             let _ = std::fs::remove_dir(RESOLV_CONF);
+            let _ = std::fs::remove_file(RESOLV_CONF);
             std::fs::write(RESOLV_CONF, "").expect("a list with no servers");
             let forgotten = || {
                 make_resolved_read();

@@ -57,21 +57,36 @@ pub(super) struct LinuxRoutes;
 pub(super) fn dns_servers_beside(prefix: &str) -> Option<Vec<Ipv4Addr>> {
     let links = links().ok()?;
     let index = |name: &str| Some(links.iter().find(|link| link.name == name)?.index);
-    let mut resolved = resolv_conf::servers(RESOLVED, &index);
     let ours = links.iter().filter(|link| link.name.starts_with(prefix));
     let ours: Vec<u32> = ours.map(|link| link.index).collect();
-    if let Ok(listed) = &mut resolved
-        && !ours.is_empty()
-        && !listed.is_empty()
-    {
-        let tunnels = servers_only_on(&ours).ok()?;
-        listed.retain(|(addr, _)| !tunnels.contains(addr));
-    }
+    let listed = resolv_conf::servers(RESOLVED, &index);
+    let resolved = without_tunnels(listed, !ours.is_empty(), || servers_only_on(&ours))?;
     known_servers(
         resolv_conf::servers(SYSTEM, &index),
         resolved,
         own_addresses(),
     )
+}
+
+/// resolved's list of servers, `listed`, without those only the product's
+/// tunnels have, which `tunnels` asks resolved for when there is a tunnel
+/// (`any_tunnel`) and a list.
+///
+/// Security rule: `None` when resolved could not say which those are, so a
+/// tunnel's server is never counted as the network's on a guess.
+pub(super) fn without_tunnels(
+    mut listed: Result<Vec<Zoned>>,
+    any_tunnel: bool,
+    tunnels: impl FnOnce() -> Result<Vec<IpAddr>>,
+) -> Option<Result<Vec<Zoned>>> {
+    if let Ok(found) = &mut listed
+        && any_tunnel
+        && !found.is_empty()
+    {
+        let tunnels = tunnels().ok()?;
+        found.retain(|(addr, _)| !tunnels.contains(addr));
+    }
+    Some(listed)
 }
 
 /// An OS error as this crate's.

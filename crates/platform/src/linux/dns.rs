@@ -101,6 +101,54 @@ fn as_servers(resolvers: &[Ipv4Addr]) -> Vec<IpAddr> {
     servers
 }
 
+/// Refuses the catch-all beside somebody else's, from whether anything else
+/// takes every name (`taken`): resolved would ask both, so every name would
+/// also leave by the other. Where resolved could not say, it is refused too.
+///
+/// # Errors
+///
+/// [`Error::AlreadyExists`] when something else takes every name, and the
+/// error `taken` holds when resolved could not say.
+fn alone(taken: Result<bool>) -> Result<()> {
+    // Security rule: never beside another catch-all, and never on a guess.
+    match taken? {
+        false => Ok(()),
+        true => Err(Error::AlreadyExists),
+    }
+}
+
+/// Whether the catch-all for `resolvers` is in effect, from what resolved
+/// said: whether it is `usable`, what it holds for each link of ours
+/// (`states`), and whether anything else takes every name (`taken`).
+///
+/// Security rule: what resolved could not say makes the answer `Unknown`,
+/// never `Yes`.
+fn catch_all_verdict(
+    usable: Result<bool>,
+    states: Result<Vec<resolved::LinkState>>,
+    taken: Result<bool>,
+    resolvers: &[Ipv4Addr],
+) -> Verified {
+    match usable {
+        Ok(true) => {}
+        Ok(false) => return Verified::No,
+        Err(_) => return Verified::Unknown,
+    }
+    let Ok(mut set) = states else {
+        return Verified::Unknown;
+    };
+    set.retain(resolved::LinkState::has_dns);
+    match set.as_slice() {
+        [only] if only.takes_all() && only.asks_exactly(resolvers) => {}
+        _ => return Verified::No,
+    }
+    match taken {
+        Ok(false) => Verified::Yes,
+        Ok(true) => Verified::No,
+        Err(_) => Verified::Unknown,
+    }
+}
+
 /// The setting checked before anything is asked: resolvers and domains
 /// there are, not too many, and each one valid.
 fn check(dns: &SplitDns) -> Result<()> {
@@ -214,11 +262,7 @@ impl Dns for Resolved {
         if state.has_dns() && servers != as_servers(resolvers) {
             return Err(Error::InvalidInput);
         }
-        // Security rule: never beside another catch-all. resolved would ask
-        // both, so every name would also leave by the other.
-        if self.taken_by_others()? {
-            return Err(Error::AlreadyExists);
-        }
+        alone(self.taken_by_others())?;
         resolved::set_link(link.index, resolvers, &state.names(), true)
     }
 
@@ -252,24 +296,15 @@ impl Dns for Resolved {
         if ours.is_empty() {
             return Verified::No;
         }
-        match resolved::usable() {
-            Ok(true) => {}
-            Ok(false) => return Verified::No,
-            Err(_) => return Verified::Unknown,
-        }
-        let Ok(mut set) = self.states() else {
-            return Verified::Unknown;
-        };
-        set.retain(|(_, state)| state.has_dns());
-        match set.as_slice() {
-            [(_, only)] if only.takes_all() && only.asks_exactly(resolvers) => {}
-            _ => return Verified::No,
-        }
-        match self.taken_by_others() {
-            Ok(false) => Verified::Yes,
-            Ok(true) => Verified::No,
-            Err(_) => Verified::Unknown,
-        }
+        let states = self
+            .states()
+            .map(|all| all.into_iter().map(|(_, state)| state).collect());
+        catch_all_verdict(
+            resolved::usable(),
+            states,
+            self.taken_by_others(),
+            resolvers,
+        )
     }
 
     fn foreign_catch_all(&self) -> Result<bool> {
@@ -364,5 +399,55 @@ impl Dns for LinuxDns {
 
     fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
         PRODUCT.claim_announced(physical)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failed() -> Error {
+        Error::Failed("resolved did not answer".to_string())
+    }
+
+    // Security rule: the catch-all is never set beside another, nor where
+    // resolved could not say whether there is one.
+    #[test]
+    fn the_catch_all_goes_only_where_nothing_else_takes_every_name() {
+        assert_eq!(alone(Ok(false)), Ok(()));
+        assert_eq!(alone(Ok(true)), Err(Error::AlreadyExists));
+        assert_eq!(alone(Err(failed())), Err(failed()));
+    }
+
+    // Security rule: whatever resolved could not say makes the catch-all's
+    // check `Unknown`, never `Yes`.
+    #[test]
+    fn the_catch_all_is_in_effect_only_as_far_as_resolved_says() {
+        let resolver = [Ipv4Addr::new(192, 0, 2, 53)];
+        let set = resolved::LinkState {
+            dns_scope: true,
+            servers: vec![IpAddr::V4(resolver[0])],
+            domains: vec![(".".to_string(), true)],
+            default_route: true,
+            llmnr: "no".to_string(),
+            multicast_dns: "no".to_string(),
+        };
+        let verdict = |usable, states, taken| catch_all_verdict(usable, states, taken, &resolver);
+        let ok = || Ok(vec![set.clone()]);
+        assert_eq!(verdict(Ok(true), ok(), Ok(false)), Verified::Yes);
+        assert_eq!(verdict(Ok(true), ok(), Ok(true)), Verified::No, "another");
+        assert_eq!(verdict(Ok(false), ok(), Ok(false)), Verified::No);
+        let unknown = [
+            verdict(Err(failed()), ok(), Ok(false)),
+            verdict(Ok(true), Err(failed()), Ok(false)),
+            verdict(Ok(true), ok(), Err(failed())),
+        ];
+        assert_eq!(unknown, [Verified::Unknown; 3]);
+        let without = resolved::LinkState {
+            domains: Vec::new(),
+            ..set.clone()
+        };
+        let other = Ok(vec![without]);
+        assert_eq!(verdict(Ok(true), other, Ok(false)), Verified::No);
     }
 }

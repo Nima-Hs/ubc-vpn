@@ -597,7 +597,9 @@ pub(super) fn domain_args(index: u32, names: &[String], all: bool) -> Option<Vec
 /// the domains for routing only, then the resolvers. Without `all` the
 /// default route goes off first of all, so the link never takes other names
 /// even for a moment. With it, full mode's catch-all is one of the domains,
-/// and the default route comes on last, and is not off meanwhile.
+/// and the default route comes on last, and is not off meanwhile. On a link
+/// with no servers yet, the catch-all briefly has none: names then go where
+/// they went before, so none leaves anywhere new.
 ///
 /// Security rule: every value is checked again here, just before it goes to
 /// busctl. [`Error::InvalidInput`] when one is not valid, before anything

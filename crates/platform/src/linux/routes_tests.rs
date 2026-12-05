@@ -30,6 +30,7 @@ use super::netlink::{
 };
 use super::routes::{
     LinuxRoutes, Present, dns_servers_beside, is_ours, local_network_holding, present, verdict,
+    without_tunnels,
 };
 use crate::suite::{self, Foreign};
 use crate::{Dns, Error, LINUX_ROUTE_PROTOCOL, Routes, Verified};
@@ -425,6 +426,26 @@ fn wait_for(done: impl Fn() -> bool) -> bool {
 fn wire() -> String {
     let physical = LinuxRoutes.capture_physical(Ipv4Addr::new(192, 0, 2, 1));
     physical.expect("capture").interface().to_string()
+}
+
+// Security rule: a tunnel's own DNS server is never counted as the network's
+// on a guess. Where resolved cannot say which servers only the tunnels have,
+// the machine's servers are unknown.
+#[test]
+fn the_tunnels_servers_are_left_out_or_the_list_is_unknown() {
+    use std::net::IpAddr;
+    let (network, tunnel) = (IpAddr::from([192, 0, 2, 1]), IpAddr::from([192, 0, 2, 53]));
+    let listed = || Ok(vec![(network, 0), (tunnel, 0)]);
+    let left = without_tunnels(listed(), true, || Ok(vec![tunnel]));
+    assert_eq!(left, Some(Ok(vec![(network, 0)])));
+    let error = || Error::Failed("resolved did not answer".to_string());
+    let failed = || Err(error());
+    assert_eq!(without_tunnels(listed(), true, failed), None, "a guess");
+    // With no tunnel, resolved is not asked, and the list is as it is.
+    let as_it_is = without_tunnels(listed(), false, failed);
+    assert_eq!(as_it_is, Some(listed()));
+    let unread = without_tunnels(Err(error()), true, failed);
+    assert_eq!(unread, Some(Err(error())), "an unread list stays unread");
 }
 
 // The shared rules, on a tunnel device like the one the engine opens.
