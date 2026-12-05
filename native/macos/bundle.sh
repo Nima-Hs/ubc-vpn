@@ -225,6 +225,14 @@ fi
 
 cp "$here/build.sh" "$here/bundle.sh" "$here/versions.env" "$here/libraries.txt" "$out/sources/recipe/"
 
+# The header and the licence texts, each with its SHA-256, which
+# packaging/macos/check-native.mjs checks as it does the libraries'.
+others=""
+while IFS= read -r file; do
+    others="$others${others:+,
+}    {\"name\": \"$file\", \"sha256\": \"$(shasum -a 256 "$out/$file" | cut -d' ' -f1)\"}"
+done < <(cd "$out" && find include licenses -type f | LC_ALL=C sort)
+
 macos=$(sw_vers -productVersion)
 xcode=$(xcodebuild -version | tr '\n' ' ' | sed 's/ $//')
 sdk=$(xcrun --show-sdk-version)
@@ -242,6 +250,9 @@ cat > "$out/manifest.json" <<EOF
   },
   "components": [
 $components
+  ],
+  "other_files": [
+$others
   ],
   "openconnect_tag_commit": "$OPENCONNECT_COMMIT",
   "built_with": {

@@ -51,11 +51,21 @@ The compiler also treats any use of a function newer than macOS 14 as an error.
 | `include/openconnect.h` | The header |
 | `licenses/` | Licence texts for each component |
 | `sources/` | The source archives the libraries were built from, and this recipe |
-| `manifest.json` | The commit of this repository the output was built from (`recipe.commit`, as in the Windows manifest), each component's version, licence, minimum macOS, source checksum and the SHA-256 of each of its libraries (`files`, as in the Windows manifest), which `packaging/macos/check-native.mjs` checks before the package is staged, and the tools used |
+| `manifest.json` | The commit of this repository the output was built from (`recipe.commit`, as in the Windows manifest), each component's version, licence, minimum macOS, source checksum and the SHA-256 of each of its libraries (`files`, as in the Windows manifest) and of each file in `include/` and `licenses/` (`other_files`), which `packaging/macos/check-native.mjs` checks before the package is staged, and the tools used |
 
 Each library finds the others next to itself (`@loader_path`), and `libopenconnect` is named `@rpath/libopenconnect.5.dylib`. A program that links it needs one search path pointing at the folder, for example `-Wl,-rpath,@executable_path/../Frameworks`.
 
 The libraries are signed ad hoc. The app's release build must sign them again with the real identity.
+
+## Where the package takes them from
+
+The macOS package does not build these libraries itself. `.github/workflows/installer-macos.yml` takes the output folder from a run of the Native library (macOS) workflow, through `.github/native/find-run.mjs`, as the Windows installer does. That is the newest successful run on main built from the same `native/macos` as the checkout, or the pull request's own run when it changes `native/macos`.
+
+That run may not have compiled the libraries either. Its `actions/cache` step can restore a `build/prefix` that an earlier run on the same ref or on main compiled. That is safe for three reasons:
+
+- **Only main's entries reach main.** GitHub lets a run restore only entries saved on its own ref or on the default branch. A pull request's run can save an entry, but only that pull request can restore it. So a run on main, the only kind a package takes unless the pull request changes `native/macos`, restores only what an earlier run on main saved.
+- **The key covers every input of the build.** It is made from the runner image and its version, `versions.env` (every pinned version and checksum, Xcode's included), `build.sh` and the patches. A change to any of them misses the cache, and the run compiles again.
+- **Restored libraries are checked like compiled ones.** `bundle.sh` checks them as it checks any it compiled, and only then writes their SHA-256 to the manifest. `packaging/macos/check-native.mjs` checks every file of the artifact against those SHA-256s before the package is staged.
 
 ## For the service that loads these
 
