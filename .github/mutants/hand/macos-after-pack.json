@@ -1,0 +1,37 @@
+{
+  "artifacts" : [
+    {
+      "name" : "installer-stage-macos",
+      "workflow" : "installer-macos.yml"
+    }
+  ],
+  "mutants" : [
+    {
+      "expect" : "error: code does not match its signature: Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework;",
+      "file" : "app/scripts/after-pack.cjs",
+      "find" : "        await copyFile(alone, framework);\n",
+      "id" : "after-pack-framework-not-signed",
+      "replace" : "",
+      "test" : "UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash packaging/macos/tests/mutants.sh app"
+    },
+    {
+      "expect" : "check-package: Electron Framework does not match its signature",
+      "file" : "app/scripts/after-pack.cjs",
+      "find" : "        await copyFile(alone, framework);\n",
+      "id" : "after-pack-framework-not-signed-at-build",
+      "replace" : "",
+      "test" : "UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash packaging/macos/tests/mutants.sh app check"
+    }
+  ],
+  "os" : [
+    "macos"
+  ],
+  "paths" : [
+    "app/electron-builder.yml",
+    "app/electron-builder.mac.yml",
+    "app/scripts/package-files/mac.mjs",
+    "packaging/macos/"
+  ],
+  "setup" : "UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash packaging/macos/tests/mutants.sh setup app",
+  "timeout" : 1800
+}
