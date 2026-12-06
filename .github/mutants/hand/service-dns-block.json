@@ -3,6 +3,22 @@
   "timeout" : 1800,
   "mutants" : [
     {
+      "expect" : "forwarded_dns_open: false",
+      "file" : "crates/service/src/full.rs",
+      "find" : "        self.applied.forwarded_open = !blocks_forwarded;\n",
+      "id" : "service-forwarded-gap-never-said",
+      "replace" : "",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_gap_for_forwarded_dns_is_in_the_state_while_full_mode_is_on"
+    },
+    {
+      "expect" : "forwarded_dns_open: true",
+      "file" : "crates/service/src/connect.rs",
+      "find" : "            forwarded_dns_open: applied.block && applied.forwarded_open,\n",
+      "id" : "service-forwarded-gap-said-after-full-mode",
+      "replace" : "            forwarded_dns_open: applied.forwarded_open,\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_gap_for_forwarded_dns_is_in_the_state_while_full_mode_is_on"
+    },
+    {
       "expect" : "failed: dns block",
       "file" : "crates/service/src/full.rs",
       "find" : "    may_block(dns.dns_block_possible()).map(drop)\n",

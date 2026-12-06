@@ -133,6 +133,7 @@ describe("the tray menu", () => {
                     address: "198.51.100.42",
                     subnets: [],
                     dns_domains: [],
+                    forwarded_dns_open: false,
                 },
             },
         };

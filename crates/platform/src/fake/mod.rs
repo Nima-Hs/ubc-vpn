@@ -189,6 +189,9 @@ struct State {
     foreign_catch_all: bool,
     /// Whether a resolver outside the tunnel is on a port of its own.
     other_port: bool,
+    /// Whether the block cannot reach DNS forwarded for virtual machines
+    /// and containers, as on Windows without a Hyper-V firewall.
+    forwarded_open: bool,
     /// Other VPNs' software tunnels, which the block lets through.
     software_tunnels: HashSet<String>,
     /// Whether somebody else's rules are under the block's name.
@@ -250,6 +253,7 @@ impl Default for State {
             physical_ipv6: true,
             foreign_catch_all: false,
             other_port: false,
+            forwarded_open: false,
             software_tunnels: HashSet::new(),
             foreign_block: false,
             dns_block_tampered: false,
@@ -562,6 +566,12 @@ impl Fake {
     /// Plays a resolver outside the tunnel on a port of its own, or not.
     pub fn set_other_port(&self, present: bool) {
         self.state().other_port = present;
+    }
+
+    /// Plays a system whose block cannot reach forwarded DNS, or one whose
+    /// block can.
+    pub fn set_forwarded_open(&self, open: bool) {
+        self.state().forwarded_open = open;
     }
 
     /// Plays rules that are not the product's under the block's name, or not.

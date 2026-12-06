@@ -455,6 +455,12 @@ describe("when the bridge ends", () => {
         for (const mode of ["everything", "Full", "", undefined, true]) {
             expect(isServerMessage(connected({ ...TUNNEL, mode })), String(mode)).toBe(false);
         }
+        // And whether forwarded DNS is left open, as true or false only.
+        expect(isServerMessage(connected({ ...TUNNEL, forwarded_dns_open: true }))).toBe(true);
+        for (const open of ["true", 1, null, undefined]) {
+            const tunnel = { ...TUNNEL, forwarded_dns_open: open };
+            expect(isServerMessage(connected(tunnel)), String(open)).toBe(false);
+        }
     });
 
     // Protocol 4 adds `not_connected`. Every code of the contract is taken;

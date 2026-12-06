@@ -208,6 +208,7 @@ impl Machine {
                 true => TunnelMode::Full,
                 false => TunnelMode::Split,
             },
+            forwarded_dns_open: applied.block && applied.forwarded_open,
         })
     }
 

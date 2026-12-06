@@ -182,6 +182,10 @@ pub(crate) struct Applied {
     /// Whether full mode's block of DNS outside the tunnel may be in place,
     /// as for `full`.
     pub(crate) block: bool,
+    /// Whether that block leaves DNS forwarded for virtual machines and
+    /// containers open, because this system cannot block it. Set each time
+    /// the block is made, and shown only while `block` is.
+    pub(crate) forwarded_open: bool,
 }
 
 /// The worker's side: the only code that touches the tunnel, routes and DNS.

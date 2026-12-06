@@ -69,6 +69,7 @@ const TUNNEL_INFO: TunnelInfo = {
     subnets: ["198.19.0.0/24"],
     dns_domains: ["dept.campus.example"],
     mode: "split",
+    forwarded_dns_open: false,
 };
 
 const connected = (mode: TunnelMode): LinkState => ({

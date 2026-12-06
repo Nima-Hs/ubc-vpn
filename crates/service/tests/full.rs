@@ -443,6 +443,42 @@ fn a_live_switch_to_full_and_back_never_reconnects() {
     assert!(alice.is_quiet(), "a state was reported");
 }
 
+/// Whether `state` says DNS forwarded for virtual machines is not blocked.
+fn forwarded_open(state: &ConnState) -> bool {
+    match state {
+        ConnState::Connected { tunnel } => tunnel.forwarded_dns_open,
+        other => panic!("not connected: {other:?}"),
+    }
+}
+
+// Where the block cannot reach forwarded DNS, full mode goes ahead and the
+// state says so, at connect and after a switch, for as long as full mode is
+// on. Split mode blocks nothing, and a system whose block reaches it says
+// nothing.
+#[test]
+fn a_gap_for_forwarded_dns_is_in_the_state_while_full_mode_is_on() {
+    let (rig, mut alice) = home_rig();
+    rig.fake.set_forwarded_open(true);
+    let state = alice.connect_ends(good_full());
+    assert!(forwarded_open(&state), "{state:?}");
+    assert_eq!(
+        alice.ask(RequestBody::Status),
+        Ok(ResponseBody::Status(state))
+    );
+
+    assert_eq!(alice.ask(set_tunnel(TunnelMode::Split)), ACCEPTED);
+    let state = alice.state();
+    assert_eq!(mode_of(&state), TunnelMode::Split, "{state:?}");
+    assert!(!forwarded_open(&state), "{state:?}");
+    assert_eq!(alice.ask(set_tunnel(TunnelMode::Full)), ACCEPTED);
+    let state = alice.state();
+    assert!(forwarded_open(&state), "{state:?}");
+
+    let (_rig, mut alice) = home_rig();
+    let state = alice.connect_ends(good_full());
+    assert!(!forwarded_open(&state), "{state:?}");
+}
+
 // The bug seen on a real machine: adapters that are not connected have
 // tentative 169.254.x.x addresses with no route. They are not networks the
 // machine is on, so full mode does not ask that 169.254.0.0/16 stay off the

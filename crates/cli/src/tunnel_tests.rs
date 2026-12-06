@@ -378,6 +378,7 @@ fn in_mode(mode: TunnelMode) -> ConnState {
             subnets: vec!["10.255.0.0/24".parse().unwrap()],
             dns_domains: vec!["dept.example.test".to_string()],
             mode,
+            forwarded_dns_open: false,
         },
     }
 }
