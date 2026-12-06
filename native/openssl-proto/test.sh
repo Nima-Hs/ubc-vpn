@@ -27,7 +27,10 @@ export PATH=$prefix/bin:$PATH
 # The openssl program has no search path of its own; on Linux it would load the
 # system libssl 3.0 without this.
 if [ "$os" = linux ]; then export LD_LIBRARY_PATH=$prefix/lib; fi
+# MSYS2 would turn -subj "/CN=..." into a path, so it converts no arguments;
+# n gives a path as the native programs on Windows read it.
 export MSYS2_ARG_CONV_EXCL="*"
+n() { if [ "$os" = windows ]; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 openssl=$prefix/bin/openssl
 "$openssl" version -a | sed -n '1p;/^built on/p;/^options/p'
 
@@ -91,11 +94,11 @@ trap stop_server EXIT
 
 # --- The judge -------------------------------------------------------------------
 case $os in
-    windows) cc=gcc ldflags=(-L"$prefix/lib" -lws2_32) ;;
+    windows) cc=gcc ldflags=(-L"$(n "$prefix/lib")" -lws2_32) ;;
     macos) cc="xcrun clang" ldflags=(-L"$prefix/lib" -Wl,-rpath,"$prefix/lib") ;;
     *) cc=cc ldflags=(-L"$prefix/lib" -Wl,-rpath,"$prefix/lib") ;;
 esac
-$cc -O2 -Wall -I"$prefix/include" -o judge "$here/judge.c" -lopenconnect -lssl -lcrypto "${ldflags[@]}"
+$cc -O2 -Wall -I"$(n "$prefix/include")" -o judge "$(n "$here/judge.c")" -lopenconnect -lssl -lcrypto "${ldflags[@]}"
 case $os in
     linux) ldd ./judge | grep -E 'openconnect|libssl|libcrypto|gnutls' ;;
     macos) otool -L "$prefix/lib/libopenconnect.5.dylib" ;;
@@ -138,9 +141,9 @@ esac
 case_ system-store-trusts-it off reject asked
 
 # 3. The environment variables OpenSSL's default paths read.
-SSL_CERT_FILE=$t/authority.pem SSL_CERT_DIR=$t/certdir case_ environment-trusts-it off reject asked
+SSL_CERT_FILE=$(n "$t/authority.pem") SSL_CERT_DIR=$(n "$t/certdir") case_ environment-trusts-it off reject asked
 # Control: the same variables do make OpenSSL trust it when system trust is on.
-SSL_CERT_FILE=$t/authority.pem SSL_CERT_DIR=$t/certdir case_ control-environment-with-trust-on on reject not-asked
+SSL_CERT_FILE=$(n "$t/authority.pem") SSL_CERT_DIR=$(n "$t/certdir") case_ control-environment-with-trust-on on reject not-asked
 
 # 4. A configuration file that trusts the authority for every TLS context,
 #    named by OPENSSL_CONF.
@@ -151,23 +154,34 @@ ssl_conf = evil_ssl
 [evil_ssl]
 system_default = evil_default
 [evil_default]
-VerifyCAFile = $t/authority.pem
+VerifyCAFile = $(n "$t/authority.pem")
 EOF
-OPENSSL_CONF=$t/evil.cnf case_ config-trusts-it off reject asked
-OPENSSL_CONF=$t/evil.cnf case_ config-trusts-it-with-trust-on on reject asked
+OPENSSL_CONF=$(n "$t/evil.cnf") case_ config-trusts-it off reject asked
+OPENSSL_CONF=$(n "$t/evil.cnf") case_ config-trusts-it-with-trust-on on reject asked
 # Control: were the configuration read, it would decide alone. The judge
 # loads it itself here, and the callback is then not asked, with trust off.
-JUDGE_LOAD_CONFIG=1 OPENSSL_CONF=$t/evil.cnf case_ control-config-when-loaded off reject not-asked
+JUDGE_LOAD_CONFIG=1 OPENSSL_CONF=$(n "$t/evil.cnf") case_ control-config-when-loaded off reject not-asked
 
 # 5. Files planted in the compiled-in configuration folder.
-mkdir -p "$prefix/ssl/certs"
-cp evil.cnf "$prefix/ssl/openssl.cnf"
-cp authority.pem "$prefix/ssl/cert.pem"
-cp authority.pem "$prefix/ssl/certs/$hash.0"
+# Where the library looks, as compiled in. On Windows a path with no drive is
+# on the drive of the working folder.
+openssldir=$("$openssl" version -d | sed -n 's/^OPENSSLDIR: "\(.*\)"$/\1/p')
+plant=$openssldir
+if [ "$os" = windows ]; then
+    case $openssldir in
+        /*) plant=$(cygpath -u "$(n "$t" | cut -c1-2)$openssldir") ;;
+        *) plant=$(cygpath -u "$openssldir") ;;
+    esac
+fi
+echo "OPENSSLDIR: $openssldir, planted in $plant"
+mkdir -p "$plant/certs"
+cp evil.cnf "$plant/openssl.cnf"
+cp authority.pem "$plant/cert.pem"
+cp authority.pem "$plant/certs/$hash.0"
 case_ planted-in-openssldir off reject asked
 # Control: with system trust on, the planted cert.pem is trusted.
 case_ control-planted-with-trust-on on reject not-asked
-rm -rf "${prefix:?}/ssl"
+rm -rf "${plant:?}"
 
 # --- Key exchange ------------------------------------------------------------------
 # A gateway that allows only the hybrid group: connecting proves the client
