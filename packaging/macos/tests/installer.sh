@@ -237,12 +237,16 @@ ran "installed app"
 # --- 4b. Every program in the app matches its signature -----------------------
 
 # Apple silicon kills a process as soon as it reads a page of code that does
-# not match the hash its signature holds for it. A runner's macOS has let such a
-# program run, so each signature is checked here rather than trusted to a start:
-# every Mach-O file in the app, and every bundle, with the main program, the
-# framework and the helpers among them.
+# not match the hash its signature holds for it. The runner's macOS has let
+# such an app start and stay up, so every Mach-O file in the app is checked
+# here: the main program, the frameworks, the helpers and the libraries. Each
+# is checked as a copy on its own. Electron's programs come signed by the
+# linker over their code alone, with no seal of their bundle, and the package
+# signs nothing (decision G21), so a check of each bundle would fail on every
+# one of them for that reason alone.
 bad=
 checked=
+alone=$(mktemp -d "$work/signature-XXXXXX")
 while IFS= read -r -d '' file; do
     case $(file -b "$file") in
         Mach-O*) ;;
@@ -250,18 +254,19 @@ while IFS= read -r -d '' file; do
     esac
     checked="$checked${file#"$APP/"}
 "
-    codesign -dvvv "$file" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature|Info.plist|Sealed Resources)' || true
-    codesign --verify --strict --verbose=2 "$file" || bad="$bad $file;"
+    cp "$file" "$alone/program"
+    codesign --verify --strict --verbose=2 "$alone/program" 2>&1 ||
+        bad="$bad ${file#"$APP/"};"
+    rm "$alone/program"
 done < <(find "$APP" -type f -print0)
-while IFS= read -r -d '' bundle; do
-    codesign --verify --strict --verbose=2 "$bundle" || bad="$bad $bundle;"
-done < <(find "$APP" \( -name '*.app' -o -name '*.framework' \) -type d -print0)
+rmdir "$alone"
 for wanted in "Contents/MacOS/UBC VPN" \
     "Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework" \
-    "Contents/Frameworks/UBC VPN Helper.app/Contents/MacOS/UBC VPN Helper"; do
+    "Contents/Frameworks/UBC VPN Helper.app/Contents/MacOS/UBC VPN Helper" \
+    "Contents/Resources/bin/ubc-vpn"; do
     grep -qxF "$wanted" <<<"$checked" || fail "$wanted was not checked"
 done
-[ -z "$bad" ] || fail "a signature does not match:$bad"
+[ -z "$bad" ] || fail "code does not match its signature:$bad"
 ran "signatures match"
 
 # --- 5. The service runs, with the package's policy --------------------------
