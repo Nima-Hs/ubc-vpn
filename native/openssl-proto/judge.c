@@ -92,8 +92,7 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IONBF, 0);
 
     if (getenv("JUDGE_LOAD_CONFIG") && !OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, NULL)) {
-        fprintf(stderr, "judge: OpenSSL could not load its configuration
-");
+        fprintf(stderr, "judge: OpenSSL could not load its configuration\n");
         return 3;
     }
     if (openconnect_init_ssl())
