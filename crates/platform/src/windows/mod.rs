@@ -41,6 +41,8 @@
 mod dns;
 mod dns_block;
 #[cfg(test)]
+mod dns_block_suite_tests;
+#[cfg(test)]
 mod dns_block_tests;
 mod dns_https;
 #[cfg(test)]

@@ -471,14 +471,24 @@ fn owner(key: &Key) -> Result<String> {
 }
 
 /// Windows' DNS client, and the block of DNS outside the tunnel.
-pub(crate) struct WinDns {
-    block: Block<filter_engine::Windows>,
+pub(crate) struct WinDns<S = filter_engine::Windows> {
+    block: Block<S>,
 }
 
 impl WinDns {
     /// Opens and changes nothing.
     pub(crate) fn new() -> Self {
         let block = Block::new(filter_engine::Windows);
+        Self { block }
+    }
+}
+
+impl<S: System> WinDns<S> {
+    /// One whose block reads interfaces from `system`, as a test shows
+    /// them.
+    #[cfg(test)]
+    pub(super) fn with(system: S) -> Self {
+        let block = Block::new(system);
         Self { block }
     }
 
@@ -509,7 +519,7 @@ impl WinDns {
     }
 }
 
-impl Dns for WinDns {
+impl<S: System> Dns for WinDns<S> {
     fn set_split_dns(&self, _tunnel: &str, dns: &SplitDns) -> Result<()> {
         let rules = rules(dns)?;
         if policy_rules_exist()? {

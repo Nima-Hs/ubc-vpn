@@ -218,6 +218,14 @@ jobs:
             echo "Could not read the DNS block's identifiers from $block."
             exit 1
           fi
+          # The neighbour's provider and sublayer that the tests add.
+          engine=crates/platform/src/windows/filter_engine.rs
+          mapfile -t neighbour < <(grep -zoP 'static NEIGHBOUR_(PROVIDER|SUBLAYER): GUID =\s*GUID::from_u128\(\K0x[0-9a-f_]+' "$engine" | tr '\0' '\n')
+          if [ "${#neighbour[@]}" -ne 2 ]; then
+            echo "Could not read the neighbour's identifiers from $engine."
+            exit 1
+          fi
+          test_keys+=("${neighbour[@]}")
           # Holds none of the tests' identifiers.
           check() {
             for id in "${tests[@]}"; do
