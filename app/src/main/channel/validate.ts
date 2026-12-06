@@ -83,7 +83,8 @@ function isTunnelInfo(value: unknown): value is TunnelInfo {
         typeof value.address === "string" &&
         isStringArray(value.subnets) &&
         isStringArray(value.dns_domains) &&
-        isTunnelMode(value.mode)
+        isTunnelMode(value.mode) &&
+        typeof value.forwarded_dns_open === "boolean"
     );
 }
 

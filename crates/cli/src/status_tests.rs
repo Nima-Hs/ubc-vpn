@@ -230,6 +230,7 @@ fn every_state_is_printed_exactly() {
             "cs.example.test".to_string(),
         ],
         mode: ubc_vpn_core::state::TunnelMode::Split,
+        forwarded_dns_open: false,
     };
     let full = ubc_vpn_core::state::TunnelInfo {
         mode: ubc_vpn_core::state::TunnelMode::Full,
@@ -270,12 +271,14 @@ fn every_state_is_printed_exactly() {
             "{\"state\":\"failed\",\"code\":\"verification_failed\",\"message\":\"10.19.0.0/16 is \\u001b[2Jnot routed (réseau 網, می\u{200c}خواهم)\\r\\n\"}",
         ),
         (
-            ConnState::Connected { tunnel },
+            ConnState::Connected {
+                tunnel: tunnel.clone(),
+            },
             "Connected (utun4 as 10.255.0.2)\n  \
              Tunnel: split (only the chosen UBC subnets and domains)\n  \
              Subnets: 10.19.0.0/16, 198.19.0.0/16\n  \
              DNS domains: dept.example.test, cs.example.test\n",
-            r#"{"state":"connected","tunnel":{"interface":"utun4","address":"10.255.0.2","subnets":["10.19.0.0/16","198.19.0.0/16"],"dns_domains":["dept.example.test","cs.example.test"],"mode":"split"}}"#,
+            r#"{"state":"connected","tunnel":{"interface":"utun4","address":"10.255.0.2","subnets":["10.19.0.0/16","198.19.0.0/16"],"dns_domains":["dept.example.test","cs.example.test"],"mode":"split","forwarded_dns_open":false}}"#,
         ),
         // In full mode the chosen subnets and domains are not all the tunnel
         // carries, and the words say so.
@@ -287,7 +290,36 @@ fn every_state_is_printed_exactly() {
              Tunnel: full (all IPv4 traffic and every name lookup; IPv6 is blocked)\n  \
              Subnets: 10.19.0.0/16, 198.19.0.0/16, and all other IPv4 traffic\n  \
              DNS domains: dept.example.test, cs.example.test, and every other name\n",
-            r#"{"state":"connected","tunnel":{"interface":"utun4","address":"10.255.0.2","subnets":["10.19.0.0/16","198.19.0.0/16"],"dns_domains":["dept.example.test","cs.example.test"],"mode":"full"}}"#,
+            r#"{"state":"connected","tunnel":{"interface":"utun4","address":"10.255.0.2","subnets":["10.19.0.0/16","198.19.0.0/16"],"dns_domains":["dept.example.test","cs.example.test"],"mode":"full","forwarded_dns_open":false}}"#,
+        ),
+        // Where the system cannot block forwarded DNS, full mode says so.
+        (
+            ConnState::Connected {
+                tunnel: ubc_vpn_core::state::TunnelInfo {
+                    forwarded_dns_open: true,
+                    ..full.clone()
+                },
+            },
+            "Connected (utun4 as 10.255.0.2)\n  \
+             Tunnel: full (all IPv4 traffic and every name lookup; IPv6 is blocked)\n  \
+             Subnets: 10.19.0.0/16, 198.19.0.0/16, and all other IPv4 traffic\n  \
+             DNS domains: dept.example.test, cs.example.test, and every other name\n  \
+             Forwarded DNS: not blocked (virtual machines and containers may look up names outside the VPN)\n",
+            r#"{"state":"connected","tunnel":{"interface":"utun4","address":"10.255.0.2","subnets":["10.19.0.0/16","198.19.0.0/16"],"dns_domains":["dept.example.test","cs.example.test"],"mode":"full","forwarded_dns_open":true}}"#,
+        ),
+        // Split mode blocks no DNS, so it says nothing of forwarded DNS.
+        (
+            ConnState::Connected {
+                tunnel: ubc_vpn_core::state::TunnelInfo {
+                    forwarded_dns_open: true,
+                    ..tunnel
+                },
+            },
+            "Connected (utun4 as 10.255.0.2)\n  \
+             Tunnel: split (only the chosen UBC subnets and domains)\n  \
+             Subnets: 10.19.0.0/16, 198.19.0.0/16\n  \
+             DNS domains: dept.example.test, cs.example.test\n",
+            r#"{"state":"connected","tunnel":{"interface":"utun4","address":"10.255.0.2","subnets":["10.19.0.0/16","198.19.0.0/16"],"dns_domains":["dept.example.test","cs.example.test"],"mode":"split","forwarded_dns_open":true}}"#,
         ),
         // No domains is said as none, not as an empty line.
         (
@@ -301,7 +333,7 @@ fn every_state_is_printed_exactly() {
              Tunnel: full (all IPv4 traffic and every name lookup; IPv6 is blocked)\n  \
              Subnets: 10.19.0.0/16, 198.19.0.0/16, and all other IPv4 traffic\n  \
              DNS domains: none, and every other name\n",
-            r#"{"state":"connected","tunnel":{"interface":"utun4","address":"10.255.0.2","subnets":["10.19.0.0/16","198.19.0.0/16"],"dns_domains":[],"mode":"full"}}"#,
+            r#"{"state":"connected","tunnel":{"interface":"utun4","address":"10.255.0.2","subnets":["10.19.0.0/16","198.19.0.0/16"],"dns_domains":[],"mode":"full","forwarded_dns_open":false}}"#,
         ),
     ];
     for (state, words, json) in states {

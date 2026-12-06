@@ -114,6 +114,12 @@ export function TunnelDetails({ tunnel }: { tunnel: TunnelInfo }) {
                         {DETAILS.allTraffic}
                     </ListRow>
                 )}
+                {/* What full mode cannot block here, said for as long as it is on. */}
+                {full && tunnel.forwarded_dns_open && (
+                    <ListRow label={DETAILS.forwardedDns} stacked compact>
+                        {DETAILS.forwardedDnsOpen}
+                    </ListRow>
+                )}
             </List>
             <Group
                 title={full ? DETAILS.subnetsFull : DETAILS.subnets}

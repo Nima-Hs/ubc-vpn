@@ -626,15 +626,27 @@ fn describe(state: &ConnState) -> String {
                     format!("{domains}, and every other name"),
                 ),
             };
+            // Where this system cannot block what it forwards for virtual
+            // machines and containers, full mode says so for as long as it
+            // is on, as the app does.
+            let forwarded = match tunnel.mode == TunnelMode::Full && tunnel.forwarded_dns_open {
+                true => format!("\n  Forwarded DNS: {FORWARDED_DNS_OPEN}"),
+                false => String::new(),
+            };
             format!(
                 "Connected ({} as {})\n  Tunnel: {mode}\n  Subnets: {subnets}\n  \
-                 DNS domains: {domains}",
+                 DNS domains: {domains}{forwarded}",
                 clean(&tunnel.interface),
                 clean(&tunnel.address),
             )
         }
     }
 }
+
+/// What `status` says of DNS forwarded for virtual machines and containers
+/// when full mode cannot block it. The app's words are the same.
+const FORWARDED_DNS_OPEN: &str =
+    "not blocked (virtual machines and containers may look up names outside the VPN)";
 
 /// A list of the tunnel's subnets or domains as shown, or "none" when it is
 /// empty, so that an empty list does not read as a line cut short.

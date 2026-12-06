@@ -51,6 +51,9 @@ export const DETAILS = {
     /** Full tunnel: everything goes through, and the saved lists are the user's own. */
     traffic: "Through the VPN",
     allTraffic: "All your traffic",
+    /** Full tunnel where this system cannot block DNS it forwards for virtual machines. */
+    forwardedDns: "Forwarded DNS",
+    forwardedDnsOpen: "Not blocked. Virtual machines and containers may look up names outside the VPN.",
     subnetsFull: "Your saved subnets",
     domainsFull: "Your saved domains",
     none: "None",

@@ -105,6 +105,7 @@ export const TUNNEL = {
     subnets: ["203.0.113.0/24"],
     dns_domains: ["campus.example"],
     mode: "split",
+    forwarded_dns_open: false,
 };
 
 /** One thing the mock `connect --json` does next. See `mock-cli.mjs`. */

@@ -40,7 +40,7 @@ fn connect() -> Request {
 fn request_wire_format_is_stable() {
     // If the snapshot below has to change, so does this number: an older
     // peer could no longer read the message.
-    assert_eq!(PROTOCOL_VERSION, 6);
+    assert_eq!(PROTOCOL_VERSION, 7);
     let line = encode(&connect()).unwrap();
     assert_eq!(
         line,
@@ -112,15 +112,25 @@ fn a_connected_state_says_its_mode() {
             subnets: vec![],
             dns_domains: vec![],
             mode: TunnelMode::Full,
+            forwarded_dns_open: false,
         },
     };
     let json = serde_json::to_string(&state).unwrap();
     assert_eq!(
         json,
-        r#"{"state":"connected","tunnel":{"interface":"tun0","address":"10.255.0.2","subnets":[],"dns_domains":[],"mode":"full"}}"#
+        r#"{"state":"connected","tunnel":{"interface":"tun0","address":"10.255.0.2","subnets":[],"dns_domains":[],"mode":"full","forwarded_dns_open":false}}"#
     );
     assert_eq!(serde_json::from_str::<ConnState>(&json).unwrap(), state);
     let without = json.replace(r#","mode":"full""#, "");
+    assert!(serde_json::from_str::<ConnState>(&without).is_err());
+    // The gap for forwarded DNS is said when there is one, and always
+    // there, as the mode is.
+    let open = json.replace("false}}", "true}}");
+    let ConnState::Connected { tunnel } = serde_json::from_str(&open).unwrap() else {
+        panic!("not connected: {open}");
+    };
+    assert!(tunnel.forwarded_dns_open);
+    let without = json.replace(r#","forwarded_dns_open":false"#, "");
     assert!(serde_json::from_str::<ConnState>(&without).is_err());
 }
 
@@ -573,6 +583,7 @@ fn every_state_has_its_kind() {
         subnets: Vec::new(),
         dns_domains: Vec::new(),
         mode: TunnelMode::Split,
+        forwarded_dns_open: false,
     };
     let (code, message) = (ErrorCode::Internal, String::new());
     let kinds = [

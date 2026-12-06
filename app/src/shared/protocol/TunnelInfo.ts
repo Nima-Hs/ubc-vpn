@@ -26,4 +26,12 @@ dns_domains: Array<string>,
  * only, or everything. In full mode the subnets and domains are still
  * applied, and are carried by the tunnel along with the rest.
  */
-mode: TunnelMode, };
+mode: TunnelMode, 
+/**
+ * In full mode, whether DNS this computer forwards for virtual machines
+ * and containers can still leave outside the tunnel, because this
+ * system cannot block it, such as Windows without a Hyper-V firewall.
+ * Its own DNS is blocked all the same. Shown for as long as full mode
+ * is on. Always false in split mode.
+ */
+forwarded_dns_open: boolean, };

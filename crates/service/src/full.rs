@@ -192,7 +192,7 @@ impl Machine {
     /// Blocks DNS that would leave by anything but a tunnel, for the tunnel
     /// `tunnel`, recorded before it is made. Asked first whether it may,
     /// since the network may have changed since the refusals were judged;
-    /// a gap for forwarded DNS is said.
+    /// a gap for forwarded DNS is logged, and shown in the state.
     pub(crate) fn block_dns(&mut self, tunnel: &str) -> Result<(), Failure> {
         let blocks_forwarded = may_block(self.dns.dns_block_possible())
             .map_err(|why| (ErrorCode::RouteRefused, why))?;
@@ -201,6 +201,7 @@ impl Machine {
                 .at_about(LogLevel::Warn, FORWARDED_NOT_BLOCKED, FORWARDED_NOT_BLOCKED);
         }
         self.applied.block = true;
+        self.applied.forwarded_open = !blocks_forwarded;
         self.dns.block_dns(tunnel).map_err(|e| {
             let why = format!("DNS outside the tunnel could not be blocked: {e}.");
             (ErrorCode::Internal, why)

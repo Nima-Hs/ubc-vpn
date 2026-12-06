@@ -27,6 +27,7 @@ fn tunnel(subnets: &[&str], domains: &[&str]) -> TunnelInfo {
         subnets: subnets.iter().map(|s| net(s)).collect(),
         dns_domains: domains.iter().map(ToString::to_string).collect(),
         mode: crate::state::TunnelMode::Split,
+        forwarded_dns_open: false,
     }
 }
 

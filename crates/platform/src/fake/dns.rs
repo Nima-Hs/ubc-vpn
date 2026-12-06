@@ -78,9 +78,10 @@ impl Dns for Fake {
     fn dns_block_possible(&self) -> Result<DnsBlock> {
         let (state, outcome) = self.start(Op::DnsBlockPossible);
         outcome?;
-        Ok(match state.other_port {
-            true => DnsBlock::OtherPort,
-            false => DnsBlock::Possible,
+        Ok(match (state.other_port, state.forwarded_open) {
+            (true, _) => DnsBlock::OtherPort,
+            (false, true) => DnsBlock::ForwardedNotBlocked,
+            (false, false) => DnsBlock::Possible,
         })
     }
 
