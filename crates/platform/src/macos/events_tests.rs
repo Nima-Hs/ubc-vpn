@@ -26,9 +26,7 @@ use super::routes_tests::{
 };
 use crate::journal::Prefix;
 use crate::suite::{self, Foreign};
-use crate::{
-    Error, Mode, NetworkEvent, NetworkEvents, PhysicalNetwork, Platform, Result, Routes,
-};
+use crate::{Error, Mode, NetworkEvent, NetworkEvents, PhysicalNetwork, Platform, Result, Routes};
 
 const PHYSICAL: NetworkEvent = NetworkEvent::PhysicalChanged;
 const IPV6: NetworkEvent = NetworkEvent::Ipv6Changed;
