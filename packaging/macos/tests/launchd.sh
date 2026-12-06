@@ -253,6 +253,24 @@ install_service
 [ "$(client status)" = Disconnected ] || fail "the owner lost it"
 ran "uninstall keeps data when asked"
 
+# --- 9b. Uninstalling removes what a stopped service left ------------------
+
+# launchd runs nothing when a job stops, so `uninstall` cleans up itself.
+# A rule in the product's pf anchor, as a DNS block left by a service that
+# died, must be gone after it. The rule matches only a test address.
+ANCHOR=com.apple/000.io.github.nima-hs.ubc-vpn
+sudo launchctl bootout "$JOB" || true
+within 30 "the stopped service still runs" nothing_runs
+echo 'block return out quick proto udp to 192.0.2.1 port 53' |
+    sudo pfctl -a "$ANCHOR" -f - 2> /dev/null
+[ -n "$(sudo pfctl -a "$ANCHOR" -s rules 2> /dev/null)" ] || fail "the rule was not planted"
+run_service uninstall --keep-data
+left=$(sudo pfctl -a "$ANCHOR" -s rules 2> /dev/null)
+[ -z "$left" ] || fail "uninstall left the DNS block: $left"
+install_service
+[ "$(client status)" = Disconnected ] || fail "status: $(client status)"
+ran "uninstall cleans up after a stopped service"
+
 # --- 10. A service anywhere else is not registered --------------------------
 
 elsewhere=/Library/PrivilegedHelperTools/uvt-elsewhere

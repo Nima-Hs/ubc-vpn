@@ -400,9 +400,17 @@ mod setup {
 
     /// Stops the service, which removes its routes and DNS first, removes
     /// it, and, unless `keep_data`, removes the data folder.
+    ///
+    /// On macOS it then removes what any run left applied, as `clean-up`
+    /// does: launchd runs nothing when a job stops, as Windows' and
+    /// systemd's service managers do, so a service that was down, or whose
+    /// teardown failed, would leave full mode's DNS block, routes or
+    /// resolver entries until the computer restarts.
     pub fn uninstall(keep_data: bool) -> Result<(), String> {
         os::unregister(SERVICE_NAME)
             .map_err(|e| format!("The service could not be removed: {e}."))?;
+        #[cfg(target_os = "macos")]
+        super::clean_up()?;
         if keep_data {
             return Ok(());
         }
