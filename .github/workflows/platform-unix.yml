@@ -66,6 +66,16 @@ jobs:
     name: channel (${{ matrix.os }}, ${{ matrix.profile }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    # Both legs run the same test suite, release as the programs ship and
+    # debug with its debug assertions. On a pull request, only the release
+    # leg runs it: in the last 20 merged pull requests, the debug leg took
+    # 2.2 macOS minutes and 2.4 Linux minutes on each pull request that
+    # started it, most of it the suite (on #474, 209 s as root on macOS and
+    # 142 s on Linux), to find what the release leg finds. A push to main
+    # runs it in both legs, so a failing debug assertion shows there the same
+    # day. The debug leg's other checks, clippy and the build without the
+    # test-only features, still run on every pull request. Windows does the
+    # same (platform-windows.yml).
     strategy:
       fail-fast: false
       matrix:
@@ -120,6 +130,7 @@ jobs:
       # sudo resets PATH and the toolchain's environment, so the tests are
       # built once here and the same program is then run as each user.
       - name: Build the tests
+        if: matrix.profile == 'release' || github.event_name != 'pull_request'
         run: |
           cargo test --locked -p ubc-vpn-platform --features dev-mode $PROFILE \
             --no-run --message-format=json > build.json
@@ -129,6 +140,7 @@ jobs:
         env:
           PROFILE: ${{ matrix.profile == 'release' && '--release' || '' }}
       - name: Tests as an ordinary user, in dev mode
+        if: matrix.profile == 'release' || github.event_name != 'pull_request'
         run: |
           "$TESTS" --nocapture 2>&1 | tee user.log
           if grep "SKIPPED, needs dev mode" user.log; then
@@ -142,11 +154,13 @@ jobs:
           fi
       # The variable turns every "SKIPPED, needs root" into a failure.
       - name: Tests as root, with other users to play the stranger
+        if: matrix.profile == 'release' || github.event_name != 'pull_request'
         run: sudo env UBC_VPN_REQUIRE_ROOT=1 "$TESTS" --nocapture 2>&1 | tee root.log
       # A test that is skipped passes. So prove from the log that each test
       # needing root really ran: every name listed in
       # .github/ran/platform-unix/<os>/*.txt.
       - name: The root-only tests really ran
+        if: matrix.profile == 'release' || github.event_name != 'pull_request'
         run: |
           os=$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')
           bash .github/ran/check.sh ".github/ran/platform-unix/$os" "RAN AS ROOT: " root.log
