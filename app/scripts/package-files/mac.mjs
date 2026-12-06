@@ -8,7 +8,7 @@
 // for them are in docs/architecture.md, "What the installers must do".
 
 import { execFileSync } from "node:child_process";
-import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FuseState } from "@electron/fuses";
@@ -65,6 +65,9 @@ for (const component of COMPONENTS) {
         );
     }
 }
+
+/** The framework whose fuses are set, as a file, not a link. */
+const FRAMEWORK = "Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework";
 
 /** The command-line client, as a path in the app. */
 const CLIENT = "Contents/Resources/bin/ubc-vpn";
@@ -238,6 +241,19 @@ function checkPackage(pkg) {
             if (found !== null) {
                 problems.push(`the client names ${found[0]}`);
             }
+        }
+        // The one file scripts/after-pack.cjs signs again after it sets the
+        // fuses. electron-builder sets them again afterwards; if that ever
+        // changed a byte, Apple silicon would kill the app at launch. Checked
+        // as a copy on its own, as it was signed.
+        const alone = join(work, "Electron Framework");
+        copyFileSync(join(payload, "UBC VPN.app", FRAMEWORK), alone);
+        try {
+            run("/usr/bin/codesign", ["--verify", "--strict", alone]);
+        } catch (error) {
+            problems.push(
+                `Electron Framework does not match its signature: ${String(error.stderr).trim()}`,
+            );
         }
     } finally {
         rmSync(work, { recursive: true, force: true });
