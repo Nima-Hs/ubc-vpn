@@ -53,7 +53,8 @@ export const DETAILS = {
     allTraffic: "All your traffic",
     /** Full tunnel where this system cannot block DNS it forwards for virtual machines. */
     forwardedDns: "Forwarded DNS",
-    forwardedDnsOpen: "Not blocked. Virtual machines and containers may look up names outside the VPN.",
+    forwardedDnsOpen:
+        "Not blocked. Virtual machines and containers may look up names outside the VPN.",
     subnetsFull: "Your saved subnets",
     domainsFull: "Your saved domains",
     none: "None",
