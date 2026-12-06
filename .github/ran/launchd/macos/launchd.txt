@@ -8,6 +8,7 @@ restarted after a crash
 stop and start again
 disabled job enabled
 uninstall keeps data when asked
+uninstall cleans up after a stopped service
 elsewhere refused
 open folder changes nothing
 planted state emptied
