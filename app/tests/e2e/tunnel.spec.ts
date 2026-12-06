@@ -264,6 +264,9 @@ test("full tunnel: forwarded DNS that cannot be blocked is said while it is on",
     await expect(value).toHaveText(
         "Not blocked. Virtual machines and containers may look up names outside the VPN.",
     );
+    // Below the first rows, as every later row is, the details scroll to it,
+    // and it fits whole.
+    await value.scrollIntoViewIfNeeded();
     await expect(value).toBeInViewport({ ratio: 1 });
     await shoot("tunnel-full-forwarded-open");
 
