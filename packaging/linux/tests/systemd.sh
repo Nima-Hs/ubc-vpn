@@ -487,6 +487,28 @@ ran "back to split tunnel"
 # A disconnect in full mode removes the block.
 set_tunnel full > full.txt || { cat full.txt; why_not_connected; fail "the switch to full"; }
 ! asked_directly full-again.example "$router" || fail "DNS outside the tunnel was not blocked again"
+# Names systemd-resolved still prefers the runner's own network for: one
+# under the domain that network announced, if any, and a single-label one.
+# Asked at once, and briefly, since the runner's connections are in the
+# tunnel meanwhile.
+announced=$(resolvectl domain "$network")
+echo "the runner's network: $announced"
+suffix=$(echo "$announced" | awk '{ for (i = 4; i <= NF; i++) if ($i !~ /^~/) { print $i; exit } }')
+local_names=(ubcvpnsingle)
+[ -z "$suffix" ] || local_names+=("announced.$suffix")
+queries=()
+for name in "${local_names[@]}"; do
+    timeout 3 resolvectl query -4 --cache=no "$name" > /dev/null 2>&1 &
+    queries+=($!)
+done
+# Not a bare `wait`: the DNS watchers run in the background too.
+wait "${queries[@]}" || true
+sleep 1
+left=$(grep -E '^(ubcvpnsingle|announced)(\.|$)' "$work/dns-network.txt" || true)
+echo "asked about: ${local_names[*]}; left by the runner's network: ${left:-nothing}"
+# Security rule: the block refuses them at the runner's network, whichever
+# link systemd-resolved chose.
+[ -z "$left" ] || fail "a name the local network knows left outside the tunnel: $left"
 disconnected() {
     [ "$(client status)" = Disconnected ]
 }
