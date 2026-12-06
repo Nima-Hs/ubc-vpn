@@ -91,11 +91,11 @@ trap stop_server EXIT
 
 # --- The judge -------------------------------------------------------------------
 case $os in
-    windows) cc=gcc ldflags=(-L"$prefix/lib") ;;
+    windows) cc=gcc ldflags=(-L"$prefix/lib" -lws2_32) ;;
     macos) cc="xcrun clang" ldflags=(-L"$prefix/lib" -Wl,-rpath,"$prefix/lib") ;;
     *) cc=cc ldflags=(-L"$prefix/lib" -Wl,-rpath,"$prefix/lib") ;;
 esac
-$cc -O2 -Wall -I"$prefix/include" -o judge "$here/judge.c" "${ldflags[@]}" -lopenconnect
+$cc -O2 -Wall -I"$prefix/include" -o judge "$here/judge.c" -lopenconnect -lssl -lcrypto "${ldflags[@]}"
 case $os in
     linux) ldd ./judge | grep -E 'openconnect|libssl|libcrypto|gnutls' ;;
     macos) otool -L "$prefix/lib/libopenconnect.5.dylib" ;;
@@ -155,15 +155,9 @@ VerifyCAFile = $t/authority.pem
 EOF
 OPENSSL_CONF=$t/evil.cnf case_ config-trusts-it off reject asked
 OPENSSL_CONF=$t/evil.cnf case_ config-trusts-it-with-trust-on on reject asked
-# Control: the file does what it says where it is loaded: the openssl
-# program loads it, and then trusts the authority.
-if OPENSSL_CONF=$t/evil.cnf limit 30 "$openssl" s_client -connect "127.0.0.1:$port" -servername localhost \
-    -verify_return_error < /dev/null > control-config.log 2>&1; then
-    echo "RAN: control-config-is-live-where-loaded"
-else
-    tail -5 control-config.log
-    fail "control: the configuration file did not make the openssl program trust the authority"
-fi
+# Control: were the configuration read, it would decide alone. The judge
+# loads it itself here, and the callback is then not asked, with trust off.
+JUDGE_LOAD_CONFIG=1 OPENSSL_CONF=$t/evil.cnf case_ control-config-when-loaded off reject not-asked
 
 # 5. Files planted in the compiled-in configuration folder.
 mkdir -p "$prefix/ssl/certs"
@@ -188,8 +182,7 @@ start_server server-p384.log -groups secp384r1
 case_ p384-only-gateway off accept connected
 stop_server
 for log in server-hybrid server-x25519 server-p384; do
-    echo "$log: $(grep -m1 -E 'ClientHello' "$log.log" || echo 'no ClientHello line')"
-    grep -E 'HelloRetryRequest' "$log.log" | head -1 || true
+    echo "$log: $(grep -m1 -E 'ClientHello' "$log.log" || echo 'no ClientHello line'); ClientHellos: $(grep -c 'ClientHello' "$log.log" || true)"
 done
 
 # --- Sizes -----------------------------------------------------------------------------
