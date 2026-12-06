@@ -7,6 +7,10 @@ device under the unit
 stop tears down
 clean-up refused while running
 crash loop cleans up
+full tunnel
+back to split tunnel
+full tunnel disconnect
+full tunnel crash
 uninstall keeps data when asked
 planted state emptied
 uninstall leaves nothing
