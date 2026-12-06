@@ -44,10 +44,6 @@
 //!
 //! Dropping the [`Subscription`] wakes the worker by closing its end of a
 //! socket pair, and waits for it to end, which closes the routing socket.
-//!
-//! Full mode is not complete yet, so
-//! [`NetworkEvents::reports_ipv6_changes`] still answers `false`, although
-//! `Ipv6Changed` is sent.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -387,7 +383,7 @@ impl NetworkEvents for MacEvents {
     }
 
     fn reports_ipv6_changes(&self) -> bool {
-        false
+        true
     }
 }
 

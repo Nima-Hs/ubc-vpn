@@ -26,10 +26,7 @@ use super::routes_tests::{
 };
 use crate::journal::Prefix;
 use crate::suite::{self, Foreign};
-use crate::{
-    Error, Mode, NetworkEvent, NetworkEvents, PhysicalNetwork, Platform, Result, Routes,
-    Subscription,
-};
+use crate::{Error, Mode, NetworkEvent, NetworkEvents, PhysicalNetwork, Platform, Result, Routes};
 
 const PHYSICAL: NetworkEvent = NetworkEvent::PhysicalChanged;
 const IPV6: NetworkEvent = NetworkEvent::Ipv6Changed;
@@ -337,10 +334,10 @@ fn a_change_since_capture_is_noticed() {
     }
 }
 
-// Full mode is refused until all of it is written, even though IPv6 changes
-// are sent.
+// Full mode may be had only where IPv6 changes are reported, as they are
+// here.
 #[test]
-fn full_mode_stays_refused() {
+fn the_platform_reports_ipv6_changes() {
     let modes = [
         Mode::Installed,
         #[cfg(feature = "dev-mode")]
@@ -348,7 +345,7 @@ fn full_mode_stays_refused() {
     ];
     for mode in modes {
         let events = Platform::native(mode).expect("a platform").events;
-        assert!(!events.reports_ipv6_changes());
+        assert!(events.reports_ipv6_changes());
     }
 }
 
@@ -374,20 +371,6 @@ fn network(own: Ipv4Addr) -> (Utun, PhysicalNetwork) {
     (device, physical)
 }
 
-/// The events, saying that IPv6 changes are reported, as they are: the
-/// product says so only once all of full mode exists.
-struct Reporting;
-
-impl NetworkEvents for Reporting {
-    fn subscribe(&self, watching: &PhysicalNetwork) -> Result<Subscription> {
-        MacEvents.subscribe(watching)
-    }
-
-    fn reports_ipv6_changes(&self) -> bool {
-        true
-    }
-}
-
 // The shared rules on the real kernel: "physical changed" for a new address
 // on the watched network and for its link going down and up, never for the
 // routes this product adds or removes, full mode's halves included, nor for
@@ -404,7 +387,7 @@ fn passes_the_shared_events_check() {
         let device = utun();
         std::thread::sleep(Duration::from_secs(2));
         suite::check_events(
-            &Reporting,
+            &MacEvents,
             &routes,
             &Outsider,
             &physical,
