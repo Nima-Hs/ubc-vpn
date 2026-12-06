@@ -105,7 +105,7 @@ pub use log::{
 
 /// Bumped whenever the wire format changes in a way an older peer could not
 /// understand. A client and a service with different versions refuse to talk.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// The longest line either side accepts, newline included. The service drops a
 /// connection that sends more.

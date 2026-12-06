@@ -51,6 +51,12 @@ pub struct TunnelInfo {
     /// only, or everything. In full mode the subnets and domains are still
     /// applied, and are carried by the tunnel along with the rest.
     pub mode: TunnelMode,
+    /// In full mode, whether DNS this computer forwards for virtual machines
+    /// and containers can still leave outside the tunnel, because this
+    /// system cannot block it, such as Windows without a Hyper-V firewall.
+    /// Its own DNS is blocked all the same. Shown for as long as full mode
+    /// is on. Always false in split mode.
+    pub forwarded_dns_open: bool,
 }
 
 /// How much of this machine's traffic the tunnel carries. One setting for

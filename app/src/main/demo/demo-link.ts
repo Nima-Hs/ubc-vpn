@@ -18,6 +18,7 @@ const TUNNEL: TunnelInfo = {
     address: "198.51.100.42",
     subnets: ["203.0.113.0/24", "198.51.100.0/24"],
     dns_domains: ["campus.example", "lab.campus.example"],
+    forwarded_dns_open: false,
 };
 
 const CROWDED_TUNNEL: TunnelInfo = {
@@ -29,6 +30,7 @@ const CROWDED_TUNNEL: TunnelInfo = {
         "an-extremely-long-department-name-that-does-not-break.research.campus.example",
         ...Array.from({ length: 40 }, (_, i) => `lab-${i + 1}.campus.example`),
     ],
+    forwarded_dns_open: false,
 };
 
 /**
@@ -65,6 +67,7 @@ const PIECES_TUNNEL: TunnelInfo = {
         "203.0.113.128/25",
     ],
     dns_domains: ["campus.example"],
+    forwarded_dns_open: false,
 };
 
 const FAILURES: Record<ErrorCode, string> = {
@@ -96,6 +99,15 @@ const SCENARIOS: Record<string, LinkState> = {
     "tunnel-full": {
         link: "ready",
         conn: { state: "connected", tunnel: { ...TUNNEL, mode: "full" } },
+    },
+    // Full tunnel where forwarded DNS cannot be blocked, as on Windows
+    // without a Hyper-V firewall: the details say so.
+    "tunnel-full-forwarded-open": {
+        link: "ready",
+        conn: {
+            state: "connected",
+            tunnel: { ...TUNNEL, mode: "full", forwarded_dns_open: true },
+        },
     },
     "tunnel-full-connecting": { link: "ready", conn: { state: "connecting" } },
     "tunnel-full-off": { link: "ready", conn: { state: "disconnected" } },

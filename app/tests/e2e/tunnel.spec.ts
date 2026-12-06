@@ -62,6 +62,8 @@ test("tunnel: switched while connected, without disconnecting, and back", async 
     await expect(details).toContainText("All your traffic");
     await expect(details).toContainText("Your saved subnets");
     await expect(details).not.toContainText("Subnets through the VPN");
+    // Where forwarded DNS is blocked too, nothing is said of it.
+    await expect(details).not.toContainText("Forwarded DNS");
     await shoot("tunnel-full-connected");
 
     // The keyboard switches it too.
@@ -249,5 +251,30 @@ test("the details' first rows are shown whole at the default size, in either mod
         await expect(action()).toBeInViewport({ ratio: 1 });
     }
     await shoot("details-full-default-size");
+    await resetTunnel();
+});
+
+test("full tunnel: forwarded DNS that cannot be blocked is said while it is on", async () => {
+    await scenario("tunnel-full-forwarded-open");
+    await tab("Connection").click();
+    await expect(heading()).toHaveText("Connected");
+    const details = page.getByRole("group", { name: "Connection details" });
+    const value = details.getByRole("definition").filter({ hasText: "Virtual machines" });
+    await expect(details).toContainText("Forwarded DNS");
+    await expect(value).toHaveText(
+        "Not blocked. Virtual machines and containers may look up names outside the VPN.",
+    );
+    // A security warning: the first row, seen whole at the default size
+    // without scrolling.
+    const first = details.getByRole("term").first();
+    await expect(first).toHaveText("Forwarded DNS");
+    await expect(value).toBeInViewport({ ratio: 1 });
+    expect(await details.evaluate((region) => region.scrollTop)).toBe(0);
+    await shoot("tunnel-full-forwarded-open");
+
+    // Split tunnel blocks no DNS, so nothing is said of it.
+    await scenario("connected");
+    await expect(heading()).toHaveText("Connected");
+    await expect(details).not.toContainText("Forwarded DNS");
     await resetTunnel();
 });

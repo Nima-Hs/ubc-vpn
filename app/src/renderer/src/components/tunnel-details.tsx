@@ -105,6 +105,13 @@ export function TunnelDetails({ tunnel }: { tunnel: TunnelInfo }) {
     return (
         <Panel scrollLabel={DETAILS.label}>
             <List>
+                {/* What full mode cannot block here, said for as long as it is on,
+                    and first, so it is seen without scrolling. */}
+                {full && tunnel.forwarded_dns_open && (
+                    <ListRow label={DETAILS.forwardedDns} stacked compact>
+                        {DETAILS.forwardedDnsOpen}
+                    </ListRow>
+                )}
                 <ListRow label={DETAILS.address} data compact>
                     {tunnel.address}
                 </ListRow>

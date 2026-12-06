@@ -10,6 +10,7 @@ const TUNNEL = {
     address: "198.51.100.42",
     subnets: ["203.0.113.0/24", "198.51.100.0/24"],
     dns_domains: ["campus.example"],
+    forwarded_dns_open: false,
 };
 
 const CODES: ErrorCode[] = [
