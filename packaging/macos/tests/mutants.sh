@@ -16,10 +16,18 @@
 # UBC_VPN_TEST_THROWAWAY_MACHINE=1 and HAND_MUTANTS_ARTIFACTS, where the
 # hand-mutants workflow put the artifacts, checked against their SHA-256.
 #
-# Usage: mutants.sh [setup]
+# With `app`, for the hand-written mutants of the app's packaging
+# (.github/mutants/hand/macos-after-pack.json), the package is built again
+# from this checkout's app, with the stage the workflow built, in place of
+# the workflow's package. Only the installer-stage-macos artifact is needed.
+# `app check` builds it and runs only scripts/check-package.mjs on it, as the
+# workflow does after the build.
+#
+# Usage: mutants.sh [setup [app] | app [check]]
 #   setup  installs the app's packages, which installer.sh's check of the
 #          installed app needs, with the pnpm the app pins. Once per shard,
-#          before any run (the file's "setup").
+#          before any run (the file's "setup"). With `app`, it also fetches
+#          the Electron the lockfile pins and builds the app's code.
 set -euo pipefail
 
 fail() { echo "error: $*" >&2; exit 1; }
@@ -33,8 +41,17 @@ if [ "${1:-}" = setup ]; then
         *) fail "the app pins no exact pnpm: $pnpm" ;;
     esac
     npx --yes "$pnpm" install --frozen-lockfile
+    if [ "${2:-}" = app ]; then
+        node node_modules/electron/install.js
+        npx --yes "$pnpm" build
+    fi
     exit 0
 fi
+mode=${1:-}
+case "$mode ${2:-}" in
+    " " | "app " | "app check") ;;
+    *) fail "usage: mutants.sh [setup [app] | app [check]]" ;;
+esac
 
 [ "${UBC_VPN_TEST_THROWAWAY_MACHINE:-}" = 1 ] || fail "only for a throwaway CI runner"
 [ "$(uname)" = Darwin ] || fail "this is not macOS"
@@ -74,9 +91,34 @@ sudo rm -rf "/Applications/UBC VPN.app" "$FOLDER" "$FOLDER.next" "$FOLDER.old" \
     "$FOLDER.policy" "/Library/Application Support/UBC VPN"
 sudo pkgutil --forget "$LABEL" > /dev/null 2>&1 || true
 
+work=$(mktemp -d)
+
+# --- Or the package built again from this checkout's app ---------------------------
+
+if [ "$mode" = app ]; then
+    tar -xzf "$artifacts/installer-stage-macos/stage.tar.gz" -C "$work"
+    app=$repo/app
+    rm -rf "$app/stage" "$app/dist"
+    cp -Rp "$work/stage" "$app/stage"
+    # electron-builder runs pnpm by name, so the pinned one is on the PATH.
+    pnpm=$(cd "$app" && node -p "require('./package.json').packageManager")
+    mkdir "$work/pnpm"
+    printf '#!/bin/sh\nexec npx --yes %s "$@"\n' "$pnpm" > "$work/pnpm/pnpm"
+    chmod 755 "$work/pnpm/pnpm"
+    export PATH="$work/pnpm:$PATH"
+    (cd "$app" && pnpm exec electron-builder --mac --config electron-builder.mac.yml --publish never)
+    if [ "${2:-}" = check ]; then
+        (cd "$app" && pnpm check:package:mac)
+        exit 0
+    fi
+    packages=("$app"/dist/ubc-vpn-*-arm64.pkg)
+    [ "${#packages[@]}" = 1 ] && [ -f "${packages[0]}" ] || fail "not one package was built"
+    bash "$here/installer.sh" "${packages[0]}" "$work/stage" "$work/installer"
+    exit 0
+fi
+
 # --- The package, with this checkout's postinstall --------------------------------
 
-work=$(mktemp -d)
 packages=("$artifacts"/ubc-vpn-macos-arm64-pkg-unsigned/ubc-vpn-*-arm64.pkg)
 [ "${#packages[@]}" = 1 ] && [ -f "${packages[0]}" ] || fail "not one package in the artifact"
 pkg=${packages[0]}

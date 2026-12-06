@@ -4,6 +4,7 @@ only root can change the scripts
 files as packaged
 who can change
 installed app
+signatures match
 service
 app starts
 owner
