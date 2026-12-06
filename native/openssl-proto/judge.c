@@ -9,19 +9,21 @@
  * not-asked  the library accepted the certificate without the callback (the
  *            positive controls: shows a trust source is live).
  * connected  the callback ran, accepted, and the TLS handshake completed.
+ * refused    the handshake failed before any certificate was seen.
  * Exits 0 when what happened is what <expect> says.
  *
  * Once TLS has completed the judge cancels, as the test gateway never answers
  * the login request. With JUDGE_LOAD_CONFIG=1 it first loads OpenSSL's
  * configuration itself, which the build does not do on its own: the control
- * that shows what a configuration file could do if it were read. */
-#include <openconnect.h>
-#include <openssl/ssl.h>
+ * that shows a configuration file would act if it were read. */
+/* openconnect.h uses SOCKET on Windows, so winsock2.h comes first. */
 #ifdef _WIN32
 #include <winsock2.h>
 #else
 #include <unistd.h>
 #endif
+#include <openconnect.h>
+#include <openssl/ssl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,7 +85,7 @@ static void progress(void *privdata, int level, const char *fmt, ...)
 int main(int argc, char **argv)
 {
     if (argc != 5) {
-        fprintf(stderr, "usage: judge <url> <on|off> <accept|reject> <asked|not-asked|connected>\n");
+        fprintf(stderr, "usage: judge <url> <on|off> <accept|reject> <asked|not-asked|connected|refused>\n");
         return 2;
     }
     int trust = !strcmp(argv[2], "on");
@@ -115,6 +117,8 @@ int main(int argc, char **argv)
         ok = asked == 0 && connected;
     else if (!strcmp(expect, "connected"))
         ok = asked > 0 && connected;
+    else if (!strcmp(expect, "refused"))
+        ok = asked == 0 && !connected;
     else
         return 2;
     printf("judge: expected %s: %s\n", expect, ok ? "yes" : "NO");

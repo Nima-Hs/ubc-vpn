@@ -158,9 +158,9 @@ VerifyCAFile = $(n "$t/authority.pem")
 EOF
 OPENSSL_CONF=$(n "$t/evil.cnf") case_ config-trusts-it off reject asked
 OPENSSL_CONF=$(n "$t/evil.cnf") case_ config-trusts-it-with-trust-on on reject asked
-# Control: were the configuration read, it would decide alone. The judge
-# loads it itself here, and the callback is then not asked, with trust off.
-JUDGE_LOAD_CONFIG=1 OPENSSL_CONF=$(n "$t/evil.cnf") case_ control-config-when-loaded off reject not-asked
+# No control for this one: OpenSSL ignores certificate commands such as
+# VerifyCAFile in system_default (ssl/ssl_mcnf.c), so even a file that is read
+# adds no trust this way. The Groups cases below show a read file does act.
 
 # 5. Files planted in the compiled-in configuration folder.
 # Where the library looks, as compiled in. On Windows a path with no drive is
@@ -188,6 +188,12 @@ rm -rf "${plant:?}"
 # offered and negotiated it.
 start_server server-hybrid.log -groups X25519MLKEM768
 case_ hybrid-only-gateway off accept connected
+# A configuration file that narrows the client to classical X25519. This build
+# never reads it, so the hybrid-only gateway still connects. Control: read by
+# the judge itself, it does take effect, and the same gateway refuses.
+printf 'openssl_conf = g\n[g]\nssl_conf = g_ssl\n[g_ssl]\nsystem_default = g_default\n[g_default]\nGroups = X25519\n' > groups.cnf
+OPENSSL_CONF=$(n "$t/groups.cnf") case_ groups-config-not-read off accept connected
+JUDGE_LOAD_CONFIG=1 OPENSSL_CONF=$(n "$t/groups.cnf") case_ control-groups-config-when-loaded off accept refused
 # One that allows only classical X25519, and one with only P-384, which the
 # client does not send a share for and must be asked again (HelloRetryRequest).
 start_server server-x25519.log -groups X25519
