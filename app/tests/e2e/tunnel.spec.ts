@@ -264,10 +264,12 @@ test("full tunnel: forwarded DNS that cannot be blocked is said while it is on",
     await expect(value).toHaveText(
         "Not blocked. Virtual machines and containers may look up names outside the VPN.",
     );
-    // Below the first rows, as every later row is, the details scroll to it,
-    // and it fits whole.
-    await value.scrollIntoViewIfNeeded();
+    // A security warning: the first row, seen whole at the default size
+    // without scrolling.
+    const first = details.getByRole("term").first();
+    await expect(first).toHaveText("Forwarded DNS");
     await expect(value).toBeInViewport({ ratio: 1 });
+    expect(await details.evaluate((region) => region.scrollTop)).toBe(0);
     await shoot("tunnel-full-forwarded-open");
 
     // Split tunnel blocks no DNS, so nothing is said of it.
