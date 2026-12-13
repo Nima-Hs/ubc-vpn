@@ -285,13 +285,25 @@ verify 1 "no SHA256SUMS fails" "$art/nosums"
 variant outside; printf '%s  ../escape\n' "$(printf '0%.0s' $(seq 1 64))" >> "$art/outside/SHA256SUMS"
 verify 1 "a path outside the artifact fails" "$art/outside"
 
-# A stand-in for gh: `run list` prints $FAKE_RUN, `run download` copies the
-# good artifact, or a changed one when FAKE_BAD is set.
+# A stand-in for gh: `run list` prints $FAKE_RUN, or with FAKE_RUNS the next
+# line of that file at each look, then its last line again; it counts its
+# looks in FAKE_LOOKS. `run download` copies the good artifact, or a changed
+# one when FAKE_BAD is set.
 cat > "$art/gh" <<EOF
 #!/usr/bin/env bash
 case "\$1 \$2" in
-  "run list") printf '%s\n' "\$FAKE_RUN" ;;
+  "run list")
+    if [ -n "\${FAKE_RUNS:-}" ]; then
+      n=\$(( \$(cat "\$FAKE_LOOKS" 2>/dev/null || echo 0) + 1 ))
+      echo "\$n" > "\$FAKE_LOOKS"
+      lines=\$(wc -l < "\$FAKE_RUNS")
+      [ "\$n" -le "\$lines" ] || n=\$lines
+      sed -n "\${n}p" "\$FAKE_RUNS"
+    else
+      printf '%s\n' "\$FAKE_RUN"
+    fi ;;
   "run download")
+    echo download >> "$art/downloads"
     while [ "\$#" -gt 0 ]; do if [ "\$1" = --dir ]; then dir=\$2; fi; shift; done
     cp -R "$art/ok" "\$dir"
     if [ -n "\${FAKE_BAD:-}" ]; then printf 'tampered\n' > "\$dir/app.pkg"; fi ;;
@@ -315,7 +327,62 @@ artifacts 1 "a cancelled run is refused" "7 completed cancelled pull_request $sh
 artifacts 1 "a run for another event is refused" "7 completed success workflow_dispatch $sha"
 artifacts 1 "a run at another commit is refused" "7 completed success pull_request fedcba9876543210fedcba9876543210fedcba98"
 artifacts 1 "a run that never finishes is refused" "7 in_progress  pull_request $sha"
+
+# The wait follows the run: <want status> <name> <want looks> <run line>...
+# One look per line, the last line repeated.
+waits() {
+  local status=0 want=$1 about=$2 looks=$3
+  shift 3
+  rm -rf "$art/got" "$art/looks"
+  printf '%s\n' "$@" > "$art/runs"
+  FAKE_RUNS="$art/runs" FAKE_LOOKS="$art/looks" HAND_MUTANTS_TEST=1 HAND_MUTANTS_GH="$art/gh" HAND_MUTANTS_POLL=0 \
+    bash "$here/hand-artifacts.sh" "$art/file.json" "$sha" pull_request "$art/got" > "$work/out" 2>&1 || status=$?
+  local got
+  got=$(cat "$art/looks")
+  if [ "$status" = "$want" ] && [ "$got" = "$looks" ]; then
+    pass "artifacts: $about"
+  else
+    fail "artifacts: $about: status $status after $got looks, wanted $want after $looks"
+    tail -n 3 "$work/out"
+  fi
+}
+queued_lines=()
+for _ in $(seq 1 200); do queued_lines+=("7 queued  pull_request $sha"); done
+waits 0 "a run queued longer than an unlisted run may take is still waited for" 202 \
+  "null null null null null" "${queued_lines[@]}" "7 completed success pull_request $sha"
+waits 1 "a run that fails while waited for is refused at once" 3 \
+  "7 queued  pull_request $sha" "7 in_progress  pull_request $sha" "7 completed failure pull_request $sha"
+waits 1 "a cancelled run is refused at once" 2 \
+  "7 in_progress  pull_request $sha" "7 completed cancelled pull_request $sha"
+waits 1 "a run never listed is given up on after 31 looks" 31 "null null null null null"
+waits 1 "a run running for ever is given up on after 361 looks" 361 "7 in_progress  pull_request $sha"
 artifacts 1 "an artifact that does not match its SHA256SUMS is refused" "7 completed success pull_request $sha" bad
+
+# --wait waits for and checks the same runs, but downloads nothing.
+waitonly() { # <want status> <name> <run line>
+  local status=0
+  rm -f "$art/downloads"
+  FAKE_RUN=$3 HAND_MUTANTS_TEST=1 HAND_MUTANTS_GH="$art/gh" HAND_MUTANTS_POLL=0 \
+    bash "$here/hand-artifacts.sh" --wait "$art/file.json" "$sha" pull_request > "$work/out" 2>&1 || status=$?
+  if [ "$status" = "$1" ] && [ ! -e "$art/downloads" ]; then
+    pass "artifacts --wait: $2"
+  else
+    fail "artifacts --wait: $2: status $status, wanted $1, downloads: $(cat "$art/downloads" 2>/dev/null | wc -l)"
+    cat "$work/out"
+  fi
+}
+waitonly 0 "a successful run passes, with nothing downloaded" "7 completed success pull_request $sha"
+waitonly 1 "a failed run is refused" "7 completed failure pull_request $sha"
+waitonly 1 "a cancelled run is refused" "7 completed cancelled pull_request $sha"
+waitonly 1 "a run for another event is refused" "7 completed success workflow_dispatch $sha"
+waitonly 1 "a run at another commit is refused" "7 completed success pull_request fedcba9876543210fedcba9876543210fedcba98"
+rm -f "$art/downloads"
+artifacts 0 "without --wait the artifact is downloaded" "7 completed success pull_request $sha"
+if [ -e "$art/downloads" ]; then pass "artifacts: the stand-in saw the download"; else fail "artifacts: the stand-in never saw a download"; fi
+status=0
+FAKE_RUN="7 completed success pull_request $sha" HAND_MUTANTS_TEST=1 HAND_MUTANTS_GH="$art/gh" HAND_MUTANTS_POLL=0 \
+  bash "$here/hand-artifacts.sh" --wait "$art/file.json" "$sha" pull_request "$art/got" > "$work/out" 2>&1 || status=$?
+if [ "$status" = 2 ]; then pass "artifacts --wait: a folder after it is a usage error"; else fail "artifacts --wait with a folder: status $status, wanted 2"; fi
 status=0
 HAND_MUTANTS_GH="$art/gh" bash "$here/hand-artifacts.sh" "$art/file.json" "$sha" pull_request "$art/got" > "$work/out" 2>&1 || status=$?
 if [ "$status" = 2 ]; then pass "artifacts: the stand-in for gh is refused outside the tests"; else fail "artifacts: HAND_MUTANTS_GH without HAND_MUTANTS_TEST should be refused"; fi
@@ -361,10 +428,12 @@ fi
 # The verdicts tested above are the ones the workflow uses.
 if [ "$(sed -n '/^  result:$/,$p' "$workflow" | grep -c 'run: bash .github/mutants/hand-result.sh "$PLAN" "$MUTANTS" "$COUNT"$')" = 1 ] &&
   [ "$(grep -c 'bash .github/mutants/hand-artifacts.sh "$FILE" "$SHA" "$EVENT" "$RUNNER_TEMP/artifacts"$' "$workflow")" = 1 ] &&
+  [ "$(grep -c 'bash .github/mutants/hand-artifacts.sh --wait "$file" "$SHA" "$EVENT" < /dev/null$' "$workflow")" = 1 ] &&
+  [ "$(sed -n '/^  mutants:$/,/^  [a-z]*:$/p' "$workflow" | grep -c '^    needs: \[plan, artifacts\]$')" = 1 ] &&
   ! grep -qE 'gh run (list|download)|HAND_MUTANTS_(GH|TEST)' "$workflow"; then
   pass "the workflow's verdict and artifacts come from the tested scripts"
 else
-  fail "hand-mutants.yml must judge with hand-result.sh and fetch artifacts only with hand-artifacts.sh"
+  fail "hand-mutants.yml must judge with hand-result.sh and fetch artifacts only with hand-artifacts.sh, after its --wait on Linux"
 fi
 
 if [ "$failures" -ne 0 ]; then
