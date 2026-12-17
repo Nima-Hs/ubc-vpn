@@ -356,8 +356,12 @@ test("the app, the client and a dev-mode service work together", async () => {
     await page.waitForLoadState("domcontentloaded");
     await page.evaluate(() => document.fonts.ready);
 
-    // --- The app finds the service and claims it.
-    await expect(heading()).toHaveText("Not connected");
+    // --- The app finds the service and claims it. A new install has no
+    // subnets yet: the screen says to add them, not that anything failed,
+    // and Connect waits for them.
+    await expect(heading()).toHaveText("Choose your UBC networks");
+    await expect(button("Connect")).toHaveAttribute("aria-disabled", "true");
+    await expect(page.locator("main .bg-danger-subtle")).toHaveCount(0);
     await expect(page.getByText("Development mode. This is not the real VPN.")).toBeInViewport({
         ratio: 1,
     });
@@ -377,6 +381,9 @@ test("the app, the client and a dev-mode service work together", async () => {
     await tab("Routes").click();
     await expect(heading()).toHaveText("Routes");
     await expect(page.getByText("No subnets yet.")).toBeVisible();
+    // The real client's check of the empty list is guidance, not a problem.
+    await expect(page.getByText("Add a subnet to save.")).toBeVisible();
+    await expect(page.locator("main .bg-danger-subtle")).toHaveCount(0);
     await shoot("routes-empty");
     const save = button("Save routes");
     await button("Add subnet").click();
