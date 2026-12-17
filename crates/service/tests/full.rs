@@ -582,6 +582,14 @@ fn a_switch_needs_a_connection() {
         assert_eq!(asked, Err(ErrorCode::NotConnected), "{mode:?}");
     }
     assert!(rig.is_clean());
+    // A mode saved while disconnected is the usual case, not a fault: the
+    // log says so at info, and warns of nothing.
+    let log = alice.whole_log();
+    let line = "tunnel mode change not applied: not connected; used at the next connect";
+    let said: Vec<_> = log.iter().filter(|l| l.text.as_str() == line).collect();
+    assert_eq!(said.len(), 2, "{log:?}");
+    assert!(said.iter().all(|l| l.level == LogLevel::Info), "{log:?}");
+    assert!(log.iter().all(|l| l.level != LogLevel::Warn), "{log:?}");
 }
 
 // Security rule: a switch to full is checked against everything full mode
