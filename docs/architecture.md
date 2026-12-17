@@ -341,7 +341,7 @@ The app does not open `settings.json` or `policy.json` itself. It runs `ubc-vpn 
 
 ### Which routes the service accepts
 
-The user chooses the subnets, but the service does not apply them blindly. It refuses:
+The user chooses the subnets, but the service does not apply them blindly. A new install has none: the user adds their own. Split mode needs at least one, so a connect in split with none is refused before anything is sent, and the client and the app say it as the step to take ("No UBC networks are chosen yet"), not as a fault. Full mode carries all traffic, so it needs none: a connect in full with an empty list is accepted, and every other rule below, the allow-list among them, still applies to whatever subnets and domains there are. A full tunnel with no subnets is not switched to split, which would carry nothing; the switch is refused with that guidance and the connection stays full. The rule is the same on every system. Beyond that, the service refuses:
 
 - any route wider than `/8`, which rules out a default route and the usual ways of splitting one in two. This guards against mistakes; it does not cap how much a long list of routes covers in total;
 - any IPv6 route;

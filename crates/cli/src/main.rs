@@ -89,7 +89,9 @@ connected VPN, and claims nothing. Switching keeps the VPN up and never
 interrupts UBC traffic, but connections to non-UBC sites may be reset. The
 service may refuse full mode for this network, and says why; the mode stays
 saved and is tried at the next connect, which uses the saved mode. status
-says which mode the connection is in.
+says which mode the connection is in. Split needs at least one subnet
+chosen; full needs none. A full tunnel with no subnets is not switched to
+split.
 
 Passwords are saved only in the OS keyring, never in the settings file.
 A profile's saved password is forgotten when the profile is deleted, when

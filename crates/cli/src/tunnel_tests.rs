@@ -222,6 +222,37 @@ fn a_mode_the_service_refuses_leaves_the_connection_as_it_was() {
     assert_eq!(live_mode(&scene), Some(TunnelMode::Split));
 }
 
+// A new install has no subnets. Full tunnel carries everything, so it
+// connects with none; split with none is refused with guidance and asks
+// nothing; and a full tunnel with none is not switched to split.
+#[test]
+fn full_tunnel_connects_without_subnets() {
+    let scene = Scene::new(Some(r#"{"username":"alice"}"#), "");
+    let (status, _, err) = scene.connect(&mut Typist::typing(&[Some(PASSWORD)]));
+    assert_eq!(status, crate::FAILED, "{err}");
+    assert!(err.contains(crate::connect::NO_NETWORKS), "{err}");
+    assert!(!scene.gateway_was_asked());
+
+    assert!(matches!(reply(&scene, FULL), TunnelReply::Ok { .. }));
+    connect(&scene);
+    assert_eq!(live_mode(&scene), Some(TunnelMode::Full));
+
+    let refused = reply(&scene, SPLIT);
+    let TunnelReply::Ok {
+        tunnel: TunnelMode::Split,
+        live: LiveRoutes::Refused { code, message },
+    } = refused
+    else {
+        panic!("not refused: {refused:?}");
+    };
+    assert_eq!(code, ErrorCode::RouteRefused);
+    assert!(
+        message.starts_with("No UBC networks are chosen yet"),
+        "{message}"
+    );
+    assert_eq!(live_mode(&scene), Some(TunnelMode::Full));
+}
+
 // A switch the service applied, but undid when it failed its checks, is
 // reported as refused, with the service's reason: the connection stays up
 // in the mode it had. The mode stays saved, as for any refusal.

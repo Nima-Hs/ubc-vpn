@@ -389,7 +389,11 @@ pub(crate) fn start(
     let (profile, tunnel) = chosen(dir, which.profile)?;
     let id = &profile.id;
     // The routes come from the user's settings and from nowhere else.
-    if let Err(why) = profile.routes.check(policy.allowed_routes.as_deref()) {
+    // Full tunnel carries everything, so it may have no subnets; split may not.
+    if let Err(why) = profile
+        .routes
+        .check_in(tunnel, policy.allowed_routes.as_deref())
+    {
         // The reason can quote the settings file. It does so with every
         // control character written out as an escape, which a test checks.
         // No subnets is where a new install starts, not a mistake: it is

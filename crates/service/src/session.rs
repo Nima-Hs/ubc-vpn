@@ -23,7 +23,8 @@ use ubc_vpn_core::protocol::{
     is_plausible_gateway_addr,
 };
 use ubc_vpn_core::routes::{
-    Ipv4Net, LocalConflict, LocalNetworks, RouteSet, check_against_local, check_assigned_servers,
+    Ipv4Net, LocalConflict, LocalNetworks, RouteError, RouteSet, check_against_local,
+    check_assigned_servers,
 };
 use ubc_vpn_core::state::{ConnState, TunnelInfo, TunnelMode};
 use ubc_vpn_engine::{Cancel, Gateway, Tunnel, TunnelEngine, TunnelEvent};
@@ -148,6 +149,11 @@ enum Command {
 /// What the lines about the connection's state are about, for the repeat
 /// rule.
 const STATE: &str = "the connection's state";
+
+/// Why a full tunnel with no subnets is not switched to split: guidance, as
+/// the client words a connect in split with none.
+pub const NO_NETWORKS_FOR_SPLIT: &str = "No UBC networks are chosen yet, so split tunnel \
+would send nothing through the VPN. Add them in the app, then switch.";
 
 /// What is applied to the system right now, as far as setup got. Teardown
 /// works from this, so it is filled in before each step is attempted.
@@ -344,7 +350,9 @@ impl Session {
             Ok(allowed) => allowed.as_deref(),
             Err(message) => return refused(ErrorCode::PolicyInvalid, message.clone()),
         };
-        if let Err(why) = params.routes.check(allowed) {
+        // Full tunnel carries everything, so it may have no subnets; split
+        // may not. Every subnet and domain there is is checked either way.
+        if let Err(why) = params.routes.check_in(params.tunnel, allowed) {
             return refused(ErrorCode::RouteRefused, format!("Route refused: {why}."));
         }
         // What full mode needs of the policy and of this system. What it
@@ -467,6 +475,23 @@ impl Session {
         }
         // Checked under the gate, so nothing else starts meanwhile.
         if full && let Err(why) = self.full_needs(live) {
+            return refused(format!("{why} The connection keeps the mode it has."));
+        }
+        // Split carries only the connection's subnets, so it needs some, as
+        // at connect. A full tunnel that has none stays full.
+        let routes = RouteSet {
+            subnets: live.tunnel.subnets.clone(),
+            dns_domains: live.tunnel.dns_domains.clone(),
+        };
+        let allowed = match &self.allowed {
+            Ok(allowed) => allowed.as_deref(),
+            Err(message) => return Err(error(ErrorCode::PolicyInvalid, message.clone())),
+        };
+        if !full && let Err(why) = routes.check_in(TunnelMode::Split, allowed) {
+            let why = match why {
+                RouteError::NoSubnets => NO_NETWORKS_FOR_SPLIT.to_string(),
+                other => format!("Route refused: {other}."),
+            };
             return refused(format!("{why} The connection keeps the mode it has."));
         }
         gate.phase = Phase::Updating;

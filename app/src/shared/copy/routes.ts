@@ -29,7 +29,7 @@ export const ROUTES = {
  */
 export const NO_NETWORKS = {
     title: "Choose your UBC networks",
-    body: "No UBC networks are chosen yet. Add the ones to send through the VPN, then connect.",
+    body: "No UBC networks are chosen yet. Add the ones to send through the VPN, then connect. Full tunnel needs none.",
     action: "Add UBC networks",
     /** Under the Connect button, and atop it in the tray, while it waits. */
     connectHint: "Add UBC networks to connect.",
