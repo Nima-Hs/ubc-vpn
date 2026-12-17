@@ -52,7 +52,7 @@ mod handle;
 #[allow(unused_imports)]
 pub use handle::{
     Callbacks, CommandPipe, Context, Field, FieldKind, Fill, Form, FormAnswer, Handle, IpInfoCopy,
-    Judge, LineState, Lines, Resolve, Stopper,
+    Judge, LineState, Lines, Resolve, Stopper, USER_AGENT,
 };
 
 /// The version string of the one release this binding is written for.

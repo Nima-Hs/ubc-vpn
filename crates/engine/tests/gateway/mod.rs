@@ -156,13 +156,19 @@ impl Drop for Gateway {
 }
 
 /// Posts to a port on this machine with the plain client beside the gateway
-/// and returns the JSON line it prints. For tests of the gateway itself.
+/// and returns the JSON line it prints. For tests of the gateway itself. Its
+/// user agent starts with "AnyConnect", as the gateway wants.
 pub fn post(port: u16, path: &str, body: &str) -> String {
+    post_as(port, path, body, "AnyConnect plain test client")
+}
+
+/// As [`post`], with the user agent `agent`.
+pub fn post_as(port: u16, path: &str, body: &str, agent: &str) -> String {
     let (python, _) = tools().expect("a gateway is running, so the tools exist");
     let output = Command::new(python)
         .arg("-I")
         .arg(script("client.py"))
-        .args([&port.to_string(), path, body])
+        .args([&port.to_string(), path, body, agent])
         .output()
         .expect("the Python for the client starts");
     String::from_utf8_lossy(&output.stdout).trim().to_string()
