@@ -234,6 +234,41 @@ ran "who can change"
 (cd "$repo/app" && node scripts/check-package.mjs mac "$APP")
 ran "installed app"
 
+# --- 4b. Every program in the app matches its signature -----------------------
+
+# Apple silicon kills a process as soon as it reads a page of code that does
+# not match the hash its signature holds for it. The runner's macOS has let
+# such an app start and stay up, so every Mach-O file in the app is checked
+# here: the main program, the frameworks, the helpers and the libraries. Each
+# is checked as a copy on its own. Electron's programs come signed by the
+# linker over their code alone, with no seal of their bundle, and the package
+# signs nothing (decision G21), so a check of each bundle would fail on every
+# one of them for that reason alone.
+bad=
+checked=
+alone=$(mktemp -d "$work/signature-XXXXXX")
+while IFS= read -r -d '' file; do
+    case $(file -b "$file") in
+        Mach-O*) ;;
+        *) continue ;;
+    esac
+    checked="$checked${file#"$APP/"}
+"
+    cp "$file" "$alone/program"
+    codesign --verify --strict --verbose=2 "$alone/program" 2>&1 ||
+        bad="$bad ${file#"$APP/"};"
+    rm "$alone/program"
+done < <(find "$APP" -type f -print0)
+rmdir "$alone"
+for wanted in "Contents/MacOS/UBC VPN" \
+    "Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework" \
+    "Contents/Frameworks/UBC VPN Helper.app/Contents/MacOS/UBC VPN Helper" \
+    "Contents/Resources/bin/ubc-vpn"; do
+    grep -qxF "$wanted" <<<"$checked" || fail "$wanted was not checked"
+done
+[ -z "$bad" ] || fail "code does not match its signature:$bad"
+ran "signatures match"
+
 # --- 5. The service runs, with the package's policy --------------------------
 
 service_is_right
@@ -247,6 +282,9 @@ ran "service"
 # As a person starts it, from the install, as this standard account. It must
 # load, with what it holds and what macOS gives it, and stay up. The runner's
 # session can show a window, and nobody is there to see it.
+# A helper that macOS kills leaves the app up, so its crash reports are looked
+# for too. Only the process started here is stopped.
+touch "$work/app-started"
 "$APP/Contents/MacOS/UBC VPN" > "$work/app.log" 2>&1 &
 app=$!
 sleep 15
@@ -258,6 +296,12 @@ kill "$app"
 wait "$app" 2> /dev/null || true
 if grep -E 'dyld|Library not loaded|Code Signature Invalid' "$work/app.log"; then
     fail "the app could not load something"
+fi
+crashes=$(sudo find "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports \
+    -newer "$work/app-started" -iname '*UBC VPN*' -print 2> /dev/null || true)
+if [ -n "$crashes" ]; then
+    echo "$crashes" | while IFS= read -r report; do sudo head -c 4000 "$report"; echo; done
+    fail "the app left crash reports: $crashes"
 fi
 ran "app starts"
 

@@ -546,6 +546,7 @@ A trial packaged the app with pnpm and `electron-builder` on all three OSes, ins
 - A `.pkg` has no uninstall. The project ships `uninstall.sh` in the service's folder (`sudo /Library/PrivilegedHelperTools/io.github.nima-hs.ubc-vpn/uninstall.sh`), which stops the daemon and removes it, the copied service and libraries, the app, the `ubc-vpn` link, the record of the package, the policy and the state. Each user's own settings stay.
 - Installer scripts run twice per install, so they must be safe to repeat.
 - The package is built with no signing identity. Using the ad-hoc identity would re-sign, and so change, every bundled library. The files keep the ad-hoc signatures the linker and `bundle.sh` gave them, which Apple silicon needs to run them, and the installer workflow checks that they are byte for byte the ones staged.
+- One file is signed again: `Electron Framework`. The Electron fuses are bytes inside it, and Apple silicon kills a process as soon as it reads a page of code that does not match its signature. `scripts/after-pack.cjs` sets the fuses and then signs that file alone, ad hoc, over its code alone, as the linker had. The installer workflow checks every program in the installed app against its signature. The runner's macOS let the app start without that, so starting it is not enough of a test.
 - From documentation, not tested: macOS blocks an unsigned package downloaded with a browser until the user allows it in System Settings.
 
 **Linux**

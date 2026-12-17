@@ -6,8 +6,10 @@
 extends: electron-builder.yml
 
 mac:
-  # No signing at all (decision G21): an ad-hoc identity would sign every
-  # bundled library again, and so change it.
+  # No signing (decision G21): an ad-hoc identity would sign every bundled
+  # library again, and so change it. One file is the exception: setting the
+  # fuses changes Electron Framework, so scripts/after-pack.cjs sets them and
+  # signs that file again, ad hoc, or Apple silicon kills the app at launch.
   identity: null
   # The oldest macOS supported, the libraries' own minimum.
   minimumSystemVersion: "14.0"
