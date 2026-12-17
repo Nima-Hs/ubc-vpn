@@ -213,7 +213,7 @@ jobs:
           ours=$(cd ../windows/out/bin && pwd)
           curl -fsSLo wintun.zip "$WINTUN_URL"
           echo "$WINTUN_SHA256 *wintun.zip" | sha256sum -c -
-          unzip -q wintun.zip
+          /c/Windows/System32/tar.exe -xf wintun.zip
           cp wintun/bin/amd64/wintun.dll target/release/
           python fake_server.py cert.pem key.pem 4445 &
           ./wait-for-server.sh 4445 $!
@@ -298,7 +298,7 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 2 -subj "//CN=localhost"
           curl -fsSLo wintun.zip "$WINTUN_URL"
           echo "$WINTUN_SHA256 *wintun.zip" | sha256sum -c -
-          unzip -q wintun.zip
+          /c/Windows/System32/tar.exe -xf wintun.zip
           cp wintun/bin/amd64/wintun.dll target/release/
 
       # The first connection on a machine makes Wintun install its driver,

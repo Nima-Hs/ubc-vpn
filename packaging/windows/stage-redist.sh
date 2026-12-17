@@ -30,7 +30,7 @@ sha=${BASH_REMATCH[1]}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 curl -fsSLo "$work/wintun.zip" "$url"
-(cd "$work" && echo "$sha *wintun.zip" | sha256sum -c - && unzip -q wintun.zip)
+(cd "$work" && echo "$sha *wintun.zip" | sha256sum -c - && /c/Windows/System32/tar.exe -xf wintun.zip)
 cp "$work/wintun/bin/amd64/wintun.dll" "$stage/bin/"
 cp "$work/wintun/LICENSE.txt" "$stage/licenses/wintun/LICENSE.txt"
 
