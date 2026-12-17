@@ -571,6 +571,78 @@ fn a_switch_to_the_mode_in_effect_changes_nothing() {
     assert!(alice.is_quiet(), "a state was reported");
 }
 
+// Full tunnel carries everything, so it connects with no subnets chosen, as
+// a new install has. Split with none is refused before anything is
+// touched, and the domains and the allow-list still apply to full.
+#[test]
+fn full_tunnel_connects_without_subnets_and_split_does_not() {
+    let (rig, mut alice) = home_rig();
+    let refused = alice.ask(connect(COOKIE, GATEWAY, &[], &[]));
+    assert_eq!(refused, Err(ErrorCode::RouteRefused));
+    assert!(rig.is_clean(), "a refused connect left something");
+    let bad_domain = alice.ask(full(&[], &["not a domain"]));
+    assert_eq!(bad_domain, Err(ErrorCode::RouteRefused));
+    assert!(rig.is_clean(), "a refused connect left something");
+
+    let state = alice.connect_ends(full(&[], &[]));
+    assert_eq!(mode_of(&state), TunnelMode::Full, "{state:?}");
+    let applied = rig.fake.applied();
+    assert_eq!(applied.full_tunnel, halves(Ipv6Block::Blocked));
+    assert_eq!(applied.catch_all_dns, Some(vec![DNS_SERVER]));
+}
+
+// The allow-list still holds in full: a subnet outside it is refused, and
+// none at all is not.
+#[test]
+fn full_tunnel_without_subnets_keeps_to_the_policy() {
+    let mut rig = Rig::stopped(policy('A', r#","allowed_routes":["10.0.0.0/8"]"#));
+    rig.start().unwrap();
+    home_network(&rig.fake);
+    let mut alice = rig.owner();
+    let outside = alice.ask(full(&["192.0.2.0/24"], &[]));
+    assert_eq!(outside, Err(ErrorCode::RouteRefused));
+    assert!(rig.is_clean(), "a refused connect left something");
+    let state = alice.connect_ends(full(&[], &[]));
+    assert_eq!(mode_of(&state), TunnelMode::Full, "{state:?}");
+
+    // Where the policy forbids full mode, no subnets does not get round it.
+    let mut rig = Rig::stopped(policy('A', r#","full_tunnel":"forbidden""#));
+    rig.start().unwrap();
+    home_network(&rig.fake);
+    let mut alice = rig.owner();
+    assert_eq!(alice.ask(full(&[], &[])), Err(ErrorCode::RouteRefused));
+    assert!(rig.is_clean(), "a refused connect left something");
+}
+
+// Security rule: a full tunnel with no subnets is not switched to split,
+// which would carry nothing. The switch is refused with guidance, nothing
+// is changed, and the connection stays full.
+#[test]
+fn a_full_tunnel_without_subnets_is_not_switched_to_split() {
+    let (rig, mut alice) = home_rig();
+    let state = alice.connect_ends(full(&[], &[]));
+    assert_eq!(mode_of(&state), TunnelMode::Full, "{state:?}");
+    let calls = rig.fake.calls();
+    let applied = rig.fake.applied();
+    let refused = alice.ask_why(set_tunnel(TunnelMode::Split)).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::RouteRefused);
+    assert!(
+        refused
+            .message
+            .starts_with(ubc_vpn_service::NO_NETWORKS_FOR_SPLIT),
+        "{}",
+        refused.message
+    );
+    assert_eq!(rig.fake.calls(), calls, "something was done");
+    assert_eq!(rig.fake.applied(), applied, "something changed");
+    assert!(alice.is_quiet(), "a state was reported");
+    let now = alice.ask(RequestBody::Status).unwrap();
+    let ResponseBody::Status(now) = now else {
+        panic!("{now:?}")
+    };
+    assert_eq!(mode_of(&now), TunnelMode::Full);
+}
+
 // Without a tunnel there is nothing to switch, which is said with its own
 // code, and the mode is used at the next connect.
 #[test]

@@ -341,6 +341,11 @@ impl Peer {
 
     /// Sends a request and waits for its response, keeping events for later.
     pub fn ask(&mut self, body: RequestBody) -> Result<ResponseBody, ErrorCode> {
+        self.ask_why(body).map_err(|error| error.code)
+    }
+
+    /// `ask`, with the whole refusal: its code and its message.
+    pub fn ask_why(&mut self, body: RequestBody) -> Result<ResponseBody, ErrorInfo> {
         self.id += 1;
         let request = Request { id: self.id, body };
         let line = encode(&request).unwrap();
@@ -354,7 +359,7 @@ impl Peer {
                     assert_eq!(response.id, self.id);
                     return match response.outcome {
                         Outcome::Ok(body) => Ok(body),
-                        Outcome::Error(error) => Err(error.code),
+                        Outcome::Error(error) => Err(error),
                     };
                 }
             }

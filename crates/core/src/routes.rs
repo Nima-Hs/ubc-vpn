@@ -6,6 +6,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::state::TunnelMode;
+
 /// The widest route the service will apply. Anything wider (a smaller prefix
 /// length) is refused, which rules out a default route and the usual ways of
 /// splitting one in two.
@@ -222,7 +224,19 @@ impl RouteSet {
     /// Duplicate and overlapping subnets are accepted; applying them is the
     /// same as applying their union.
     pub fn check(&self, allow_list: Option<&[Ipv4Net]>) -> Result<(), RouteError> {
-        if self.subnets.is_empty() {
+        self.check_in(TunnelMode::Split, allow_list)
+    }
+
+    /// The acceptance rule for a connection in `mode`: as [`Self::check`],
+    /// except that full tunnel may have no subnets, since it carries all
+    /// traffic. Every subnet and domain there is is checked all the same,
+    /// and split tunnel with none is refused with [`RouteError::NoSubnets`].
+    pub fn check_in(
+        &self,
+        mode: TunnelMode,
+        allow_list: Option<&[Ipv4Net]>,
+    ) -> Result<(), RouteError> {
+        if self.subnets.is_empty() && mode == TunnelMode::Split {
             return Err(RouteError::NoSubnets);
         }
         if self.subnets.len() > MAX_ROUTES || self.dns_domains.len() > MAX_ROUTES {
@@ -728,6 +742,40 @@ mod tests {
     #[test]
     fn refuses_an_empty_set() {
         assert_eq!(set(&[]).check(None), Err(RouteError::NoSubnets));
+        let split = TunnelMode::Split;
+        assert_eq!(set(&[]).check_in(split, None), Err(RouteError::NoSubnets));
+    }
+
+    // Security rule: full tunnel may have no subnets, since it carries all
+    // traffic, but whatever else is listed is checked as in split, and the
+    // subnets it has are held to the allow-list.
+    #[test]
+    fn full_tunnel_may_have_no_subnets_and_is_checked_all_the_same() {
+        let full = TunnelMode::Full;
+        let allowed = [net("198.19.0.0/16")];
+        assert_eq!(set(&[]).check_in(full, None), Ok(()));
+        assert_eq!(set(&[]).check_in(full, Some(&allowed)), Ok(()));
+        let bad = RouteSet {
+            subnets: Vec::new(),
+            dns_domains: vec!["not a domain".to_string()],
+        };
+        assert_eq!(
+            bad.check_in(full, None),
+            Err(RouteError::BadDomain("not a domain".to_string()))
+        );
+        let many = RouteSet {
+            subnets: Vec::new(),
+            dns_domains: vec!["campus.example".to_string(); MAX_ROUTES + 1],
+        };
+        assert_eq!(many.check_in(full, None), Err(RouteError::TooMany));
+        assert_eq!(
+            set(&["10.19.0.0/16"]).check_in(full, Some(&allowed)),
+            Err(RouteError::NotAllowed(net("10.19.0.0/16")))
+        );
+        assert_eq!(
+            set(&["0.0.0.0/0"]).check_in(full, None),
+            Err(RouteError::TooWide(net("0.0.0.0/0")))
+        );
     }
 
     #[test]

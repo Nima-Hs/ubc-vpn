@@ -32,6 +32,16 @@ test("first run: the main screen says to add networks, and Connect waits for the
     await expect(heading()).toHaveText("Choose your UBC networks");
     await noFailureShown();
 
+    // Full tunnel carries everything and needs no subnets: Connect is ready.
+    await page.getByRole("radio", { name: "Full tunnel" }).click();
+    await expect(heading()).toHaveText("Not connected");
+    await expect(action()).not.toHaveAttribute("aria-disabled");
+    await expect(said("Add UBC networks to connect.")).toHaveCount(0);
+    // Back in split, it waits again.
+    await page.getByRole("radio", { name: "Split tunnel" }).click();
+    await expect(heading()).toHaveText("Choose your UBC networks");
+    await expect(action()).toHaveAttribute("aria-disabled", "true");
+
     // The one button goes where the networks are added.
     await page.getByRole("button", { name: "Add UBC networks" }).click();
     await expect(heading()).toHaveText("Routes");

@@ -34,7 +34,7 @@ pub use logs::{CAPACITY as LOG_CAPACITY, LINGER, Logs, NOT_LOGGED, REQUEST_LINES
 pub use server::{
     MAX_CONNECTIONS, MAX_PER_STRANGER, MAX_STRANGERS, Service, Timeouts, clean_up, may_clean_up,
 };
-pub use session::ABANDONED;
+pub use session::{ABANDONED, NO_NETWORKS_FOR_SPLIT};
 pub use update::ROUTES_CHANGED;
 pub use verify::{CATCH_ALL_UNCONFIRMED, DNS_UNCONFIRMED};
 
