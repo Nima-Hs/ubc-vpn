@@ -38,6 +38,8 @@ export class Controller {
     private startedFor: ProfileId | null = null;
     /** Which profile a login started now is for: the active one, as the app knows it. */
     private profileForLogin: () => ProfileId | null = () => null;
+    /** Whether Connect waits for subnets to be chosen; see `setConnectWaits`. */
+    private connectWaits: () => boolean = () => false;
 
     /**
      * Without `login`, pressing Connect explains that this build cannot log
@@ -91,8 +93,23 @@ export class Controller {
         return () => this.listeners.delete(listener);
     }
 
-    /** Starts a login, which ends with the service being asked to connect. */
+    /**
+     * Where Connect learns whether it must wait for the user to choose
+     * subnets first, as a new install must.
+     */
+    setConnectWaits(waits: () => boolean): void {
+        this.connectWaits = waits;
+    }
+
+    /**
+     * Starts a login, which ends with the service being asked to connect.
+     * Does nothing while the profile in use has no subnets chosen: the
+     * window says how to add them, and nothing is reported as a failure.
+     */
     connect(): Promise<void> {
+        if (this.connectWaits()) {
+            return Promise.resolve();
+        }
         if (this.loginRunner === null) {
             return this.run(() => this.link.connect());
         }

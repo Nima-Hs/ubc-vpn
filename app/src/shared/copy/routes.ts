@@ -11,6 +11,8 @@ export const ROUTES = {
     loading: "Reading your settings…",
     subnets: "Subnets",
     noSubnets: "No subnets yet. Add the UBC networks you want to reach through the VPN.",
+    /** Under Save while the list is empty: what to do, not what is wrong. */
+    addToSave: "Add a subnet to save.",
     domains: "Domains",
     domainsBody: "Names under these domains are looked up through the VPN.",
     noDomains: "No domains yet. Add one if UBC names should be looked up through the VPN.",
@@ -18,6 +20,19 @@ export const ROUTES = {
     saved: "Saved.",
     checking: "Checking…",
     unsaved: "You have changes that are not saved.",
+} as const;
+
+/**
+ * What the main screen and the tray say while the profile in use has no
+ * subnets chosen: not a failure, as a new install starts that way, but the
+ * one step left before connecting.
+ */
+export const NO_NETWORKS = {
+    title: "Choose your UBC networks",
+    body: "No UBC networks are chosen yet. Add the ones to send through the VPN, then connect.",
+    action: "Add UBC networks",
+    /** Under the Connect button, and atop it in the tray, while it waits. */
+    connectHint: "Add UBC networks to connect.",
 } as const;
 
 /** What the policy and the app allow, said before the user types anything. */
@@ -50,7 +65,7 @@ export function describeRouteProblem(
 ): string {
     switch (code) {
         case "no_subnets":
-            return "Add at least one subnet. Without one, nothing goes through the VPN.";
+            return ROUTES.addToSave;
         case "too_many":
             return `There are more than ${limits.max_routes} subnets or more than ${limits.max_routes} domains. Remove some.`;
         case "bad_subnet":

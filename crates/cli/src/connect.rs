@@ -44,6 +44,7 @@ use ubc_vpn_core::protocol::{
     RequestBody, ResponseBody,
 };
 use ubc_vpn_core::redact::{REDACTED, Secret};
+use ubc_vpn_core::routes::RouteError;
 use ubc_vpn_core::settings_cli::SettingsFailureCode;
 use ubc_vpn_core::state::ConnState;
 use ubc_vpn_core::state::TunnelMode;
@@ -75,6 +76,10 @@ for example jdoe.dept, and the Duo method is chosen in the profile.";
 /// time after time. Nothing was sent with it.
 pub const BAD_CODE: &str = "That was not a Duo code, so the login was stopped and the code \
 was not sent. Connect again, and enter only the digits.";
+
+/// What a user is told when the profile has no subnets chosen yet, as a new
+/// install has. Guidance, not a fault: the user adds their own.
+pub const NO_NETWORKS: &str = "No UBC networks are chosen yet. Add them in the app, then connect.";
 
 /// How many times a Duo code is asked for before the login stops.
 const CODE_TRIES: usize = 3;
@@ -387,7 +392,13 @@ pub(crate) fn start(
     if let Err(why) = profile.routes.check(policy.allowed_routes.as_deref()) {
         // The reason can quote the settings file. It does so with every
         // control character written out as an escape, which a test checks.
-        let message = format!("The saved routes cannot be used: {why}. Change them in the app.");
+        // No subnets is where a new install starts, not a mistake: it is
+        // said as the step to take, with the same code and exit status.
+        let message = if why == RouteError::NoSubnets {
+            NO_NETWORKS.to_owned()
+        } else {
+            format!("The saved routes cannot be used: {why}. Change them in the app.")
+        };
         return Err(failed(LoginErrorCode::RouteRefused, &message));
     }
     // A user already known to have given up is not made the owner of

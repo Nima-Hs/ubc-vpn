@@ -18,6 +18,7 @@ import type { LiveRoutes } from "@shared/protocol/LiveRoutes";
 import type { ProfileId } from "@shared/protocol/ProfileId";
 import type { ProfilesView } from "@shared/protocol/ProfilesView";
 import type { ProfileView } from "@shared/protocol/ProfileView";
+import type { RouteSet } from "@shared/protocol/RouteSet";
 import type { StartMode } from "@shared/protocol/StartMode";
 import type { TunnelMode } from "@shared/protocol/TunnelMode";
 import type { ProfileChange, ProfilesService, TunnelResult } from "../channel/profiles";
@@ -92,6 +93,10 @@ const withActive = (view: ProfilesView, change: Partial<ProfileView>): ProfilesV
 
 const SCENARIOS: Record<string, Scenario> = {
     settings: {},
+    // A new install: one profile, with no subnets or domains chosen yet.
+    "first-run": {
+        view: (view) => withActive(view, { routes: { subnets: [], dns_domains: [] } }),
+    },
     "settings-no-password": { view: (view) => withActive(view, { password_saved: false }) },
     "settings-no-keyring": {
         view: (view) => ({
@@ -141,6 +146,8 @@ export const DEMO_PROFILES_SCENARIOS: readonly string[] = Object.keys(SCENARIOS)
 
 export interface DemoProfiles extends ProfilesService {
     setScenario(name: string): void;
+    /** The routes the active profile now has, as the Routes screen saved them. */
+    setActiveRoutes(routes: RouteSet): void;
 }
 
 /** Characters that could make a name look like something it is not. */
@@ -190,6 +197,7 @@ export function createDemoProfiles(
     };
 
     return {
+        setActiveRoutes: (routes) => edit(view.global.active_profile, { routes }),
         list: () => {
             if (loading) {
                 return new Promise(() => {});

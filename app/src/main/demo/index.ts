@@ -71,14 +71,17 @@ export function createDemo(app: DemoApp): Demo {
         return demoLogin;
     };
     const register = (window: BrowserWindow) => {
+        // Each once: a scenario can set the state of more than one fake.
         handleFromInterface(window, devServerUrl, DEMO_IPC.listScenarios, () => [
-            ...DEMO_SCENARIOS,
-            ...DEMO_LOGIN_SCENARIOS,
-            ...DEMO_SETTINGS_SCENARIOS,
-            ...DEMO_LOG_SCENARIOS,
-            ...DEMO_PROFILES_SCENARIOS,
-            UPDATE_NOTICE_SCENARIO,
-            UPDATE_RECONNECTED_SCENARIO,
+            ...new Set([
+                ...DEMO_SCENARIOS,
+                ...DEMO_LOGIN_SCENARIOS,
+                ...DEMO_SETTINGS_SCENARIOS,
+                ...DEMO_LOG_SCENARIOS,
+                ...DEMO_PROFILES_SCENARIOS,
+                UPDATE_NOTICE_SCENARIO,
+                UPDATE_RECONNECTED_SCENARIO,
+            ]),
         ]);
         handleFromInterface(window, devServerUrl, DEMO_IPC.setScenario, (name) => {
             if (typeof name === "string") {
@@ -114,10 +117,23 @@ export function createDemo(app: DemoApp): Demo {
             return asked === null ? null : { openAtLogin: asked.openAtLogin, args: asked.args };
         });
     };
+    // Routes saved are the active profile's, as with the real client.
+    const settings: SettingsService = {
+        getSettings: () => fakeSettings.getSettings(),
+        checkRoutes: (input) => fakeSettings.checkRoutes(input),
+        saveRoutes: async (input) => {
+            const result = await fakeSettings.saveRoutes(input);
+            if (result.ok && result.value.type === "ok") {
+                fakeProfiles.setActiveRoutes(result.value.routes);
+            }
+            return result;
+        },
+        stop: () => fakeSettings.stop(),
+    };
     return {
         link: demo,
         login,
-        settings: fakeSettings,
+        settings,
         profiles: fakeProfiles,
         logs: fakeLogs,
         register,

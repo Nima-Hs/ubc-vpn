@@ -100,3 +100,15 @@ export interface LoginItemRecord {
 export const DEMO_PROFILES_IPC = {
     loginItem: "demo:login-item",
 } as const;
+
+/**
+ * Whether the profile Connect would use has no subnets chosen yet. A new
+ * install starts that way on purpose: the user adds their own. Connect then
+ * waits for them, and the screens say how, instead of letting the client
+ * refuse the connect as a failure. `false` while the profiles are unknown:
+ * the client still checks the routes at every connect.
+ */
+export function needsSubnets(view: ProfilesView | null | undefined): boolean {
+    const active = view?.profiles.find((profile) => profile.id === view.global.active_profile);
+    return active !== undefined && active.routes.subnets.length === 0;
+}
