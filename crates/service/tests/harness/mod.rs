@@ -27,7 +27,7 @@ use ubc_vpn_core::protocol::{
     ClientKind, ConnectParams, Event, Hello, HelloReply, Outcome, PROTOCOL_VERSION, Request,
     ServerMessage, decode, encode,
 };
-pub use ubc_vpn_core::protocol::{ErrorInfo, LogCursor, LogLine, LogPage, LogsParams};
+pub use ubc_vpn_core::protocol::{ErrorInfo, LogCursor, LogLevel, LogLine, LogPage, LogsParams};
 use ubc_vpn_core::redact::Secret;
 use ubc_vpn_core::routes::RouteSet;
 pub use ubc_vpn_engine::fake::{FakeEngine, Script};
