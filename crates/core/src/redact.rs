@@ -151,6 +151,42 @@ pub fn mask_codes(line: &str) -> String {
     out
 }
 
+/// What starts a log line that carries the words a gateway showed on its
+/// login form. Only [`gateway_said`] makes such a line.
+pub const GATEWAY_SAID: &str = "The gateway said: ";
+
+/// One log line with the words a gateway showed on its login form, its
+/// error or its message, such as "Login failed: Bad password".
+///
+/// Unlike [`redact_line`], nothing is cut at a marker: the gateway's words
+/// are what tells the user what went wrong, and UBC's use `password` and
+/// `username` in them. They come from the form, which the gateway sends
+/// before any cookie exists, not from the library's debug output, which
+/// carries the cookie. Duo passcodes are still masked ([`mask_codes`]). The
+/// caller removes every secret it holds before this, as an engine's log
+/// sink does with the values hidden in it.
+///
+/// Every run of white space, a line break included, becomes one space, so
+/// all of it is one line and none of it can start a line of its own.
+pub fn gateway_said(words: &str) -> String {
+    let words: Vec<&str> = words.split_whitespace().collect();
+    format!("{GATEWAY_SAID}{}", mask_codes(&words.join(" ")))
+}
+
+/// As [`redact_line`] for a line a login wrote, except one made by
+/// [`gateway_said`]: that keeps the gateway's words, with only Duo passcodes
+/// masked. For the service's log of what a client hands over. A line that
+/// merely starts the same way can come only from [`gateway_said`] or from a
+/// line that was already redacted, since a log sink redacts every other
+/// line it writes.
+pub fn redact_login_line(line: &str) -> String {
+    if line.starts_with(GATEWAY_SAID) && !line.contains(['\n', '\r']) {
+        mask_codes(line)
+    } else {
+        redact_line(line)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -319,6 +355,66 @@ mod tests {
         assert_eq!(mask_codes(&line).matches(REDACTED).count(), 1 << 15);
         let spent = started.elapsed();
         assert!(spent < std::time::Duration::from_secs(10), "{spent:?}");
+    }
+
+    // The gateway's own words on its form are kept, marker words and all:
+    // they are what tells the user what went wrong. UBC's, as they came out
+    // cut before ("Login failed: Bad [redacted]").
+    #[test]
+    fn the_gateway_s_words_are_kept_whole() {
+        for words in [
+            "Login failed: Bad password",
+            "This VPN uses MFA. Type \"@app\", \"@call\", or \"@sms\" after your username.",
+            "New SMS passcodes sent.",
+        ] {
+            let line = gateway_said(words);
+            assert_eq!(line, format!("{GATEWAY_SAID}{words}"));
+            assert_eq!(redact_login_line(&line), line);
+            assert!(redact_line(&line).ends_with(REDACTED), "{line}");
+        }
+    }
+
+    // Security rule: the gateway's words are one line, with Duo passcodes
+    // masked, and a line that only starts the same way is not let through
+    // whole unless it is one line. Codes are made up.
+    #[test]
+    fn the_gateway_s_words_still_mask_passcodes_and_stay_on_one_line() {
+        let line = gateway_said("Login failed for user.dept@123456:\nBad  password\r\n");
+        assert_eq!(
+            line,
+            format!("{GATEWAY_SAID}Login failed for user.dept@{REDACTED}: Bad password")
+        );
+        assert_eq!(redact_login_line(&line), line);
+        let typed = format!("{GATEWAY_SAID}user.dept@7654321 password");
+        assert_eq!(
+            redact_login_line(&typed),
+            format!("{GATEWAY_SAID}user.dept@{REDACTED} password")
+        );
+        assert_eq!(gateway_said(" \n\t"), GATEWAY_SAID);
+        // A line break in a line handed over is not the gateway's words.
+        let two = format!("{GATEWAY_SAID}Bad\nCookie: webvpn=LEAK");
+        assert_eq!(
+            redact_login_line(&two),
+            format!("The gateway said: Bad\n{REDACTED}")
+        );
+        let two = format!("{GATEWAY_SAID}Bad\rCookie: webvpn=LEAK");
+        assert!(!redact_login_line(&two).contains("LEAK"));
+    }
+
+    // Security rule: every other line a login wrote is redacted as before,
+    // the library's cookie lines among them.
+    #[test]
+    fn other_login_lines_are_redacted_as_before() {
+        for line in [
+            "Set-Cookie: webvpn=LEAK; Secure; HttpOnly",
+            "the gateway said: Cookie: webvpn=LEAK",
+            "The gateway said:Cookie: webvpn=LEAK",
+            " The gateway said: Cookie: webvpn=LEAK",
+            "Got password=LEAK",
+        ] {
+            assert_eq!(redact_login_line(line), redact_line(line), "{line}");
+            assert!(!redact_login_line(line).contains("LEAK"), "{line}");
+        }
     }
 
     #[test]
