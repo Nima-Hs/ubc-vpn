@@ -382,7 +382,9 @@ test("the app, the client and a dev-mode service work together", async () => {
     await expect(heading()).toHaveText("Routes");
     await expect(page.getByText("No subnets yet.")).toBeVisible();
     // The real client's check of the empty list is guidance, not a problem.
-    await expect(page.getByText("Add a subnet to save.")).toBeVisible();
+    await expect(
+        page.locator('main p:not([role="status"])', { hasText: "Add a subnet to save." }),
+    ).toBeVisible();
     await expect(page.locator("main .bg-danger-subtle")).toHaveCount(0);
     await shoot("routes-empty");
     const save = button("Save routes");
