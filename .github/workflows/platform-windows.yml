@@ -123,7 +123,7 @@ jobs:
           cd "$RUNNER_TEMP"
           curl -fsSLo wintun.zip "$zip_url"
           echo "$digest *wintun.zip" | sha256sum -c -
-          unzip -q wintun.zip
+          /c/Windows/System32/tar.exe -xf wintun.zip
           echo "UBC_VPN_TEST_WINTUN=$(cygpath -w "$RUNNER_TEMP/wintun/bin/amd64/wintun.dll")" >> "$GITHUB_ENV"
       # The second user exists for this one step. Its random password stays in
       # this step's memory: it is handed to the tests through their

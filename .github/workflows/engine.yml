@@ -303,7 +303,7 @@ jobs:
           mkdir wintun-download && cd wintun-download
           curl -fsSLo wintun.zip "$url"
           echo "$sha *wintun.zip" | sha256sum -c -
-          unzip -q wintun.zip
+          /c/Windows/System32/tar.exe -xf wintun.zip
           for profile in debug release; do
             mkdir -p "$GITHUB_WORKSPACE/target/$profile/deps"
             cp wintun/bin/amd64/wintun.dll "$GITHUB_WORKSPACE/target/$profile/deps/"
