@@ -208,9 +208,10 @@ fn fill(
             Ok(answer) => answer,
             Err(refused @ (LoginError::WrongPassword | LoginError::CheckUsername)) => {
                 // The gateway's own words on the form it showed again are
-                // what tells the user what was wrong, so they are an error.
+                // what tells the user what was wrong, so they are an error,
+                // kept whole: UBC's say "password" and "username".
                 if let Some(said) = message.as_deref().filter(|said| !said.trim().is_empty()) {
-                    logs.log(LogLevel::Error, &format!("The gateway said: {said}"));
+                    logs.gateway_said(said);
                 }
                 return Err(refused);
             }

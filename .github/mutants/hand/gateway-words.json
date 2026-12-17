@@ -1,0 +1,38 @@
+{
+  "os" : ["linux"],
+  "timeout" : 1800,
+  "mutants" : [
+    {
+      "expect" : "NOT-A-REAL-PASSWORD",
+      "file" : "crates/engine/src/log.rs",
+      "find" : "        (self.write)(LogLevel::Error, &gateway_said(&self.scrubbed(words)));\n",
+      "id" : "gateway-words-keep-hidden-values",
+      "replace" : "        (self.write)(LogLevel::Error, &gateway_said(words));\n",
+      "test" : "cargo test --locked -p ubc-vpn-engine --features fake --lib -- tests::the_gateway_s_words_are_kept_but_secrets_are_not"
+    },
+    {
+      "expect" : "user.dept@123456",
+      "file" : "crates/core/src/redact.rs",
+      "find" : "    format!(\"{GATEWAY_SAID}{}\", mask_codes(&words.join(\" \")))\n",
+      "id" : "gateway-words-keep-passcodes",
+      "replace" : "    format!(\"{GATEWAY_SAID}{}\", words.join(\" \"))\n",
+      "test" : "cargo test --locked -p ubc-vpn-core --lib -- redact::tests::the_gateway_s_words_still_mask_passcodes_and_stay_on_one_line"
+    },
+    {
+      "expect" : "webvpn=LEAK",
+      "file" : "crates/core/src/redact.rs",
+      "find" : "    if line.starts_with(GATEWAY_SAID) && !line.contains(['\\n', '\\r']) {\n",
+      "id" : "gateway-words-span-lines",
+      "replace" : "    if line.starts_with(GATEWAY_SAID) {\n",
+      "test" : "cargo test --locked -p ubc-vpn-core --lib -- redact::tests::the_gateway_s_words_still_mask_passcodes_and_stay_on_one_line"
+    },
+    {
+      "expect" : "Bad password\", \"The gateway said: Bad [redacted]\"]",
+      "file" : "crates/service/src/logs.rs",
+      "find" : "        LogSource::Login => redact_login_line(&line),\n        _ => redact_line(&line),\n",
+      "id" : "gateway-words-from-any-source",
+      "replace" : "        _ => redact_login_line(&line),\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --lib -- logs::tests::the_gateway_s_words_from_a_login_are_kept_but_not_its_secrets"
+    }
+  ]
+}

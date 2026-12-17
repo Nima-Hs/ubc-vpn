@@ -11,7 +11,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ubc_vpn_core::redact::{REDACTED, Secret, redact_line};
+use ubc_vpn_core::redact::{REDACTED, Secret, gateway_said, redact_line};
 
 /// Whether debug-level lines can be delivered at all in this build.
 ///
@@ -48,7 +48,9 @@ type LogFn = dyn Fn(LogLevel, &str) + Send + Sync;
 ///
 /// The caller may rely on every line it receives: being no more detailed than
 /// the level it asked for; having had every value registered with
-/// [`LogSink::hide`] removed; and having been through [`redact_line`].
+/// [`LogSink::hide`] removed; and having been through [`redact_line`], or,
+/// for the gateway's own words from [`LogSink::gateway_said`], through
+/// [`gateway_said`], which keeps them but masks Duo passcodes.
 ///
 /// The callback cannot be reached except through [`LogSink::log`]:
 ///
@@ -112,13 +114,28 @@ impl LogSink {
         if level > self.max {
             return;
         }
+        for line in self.scrubbed(text).lines() {
+            (self.write)(level, &redact_line(line));
+        }
+    }
+
+    /// For engines: reports, as one error line, the words a gateway showed
+    /// on its login form: its error, or its message. Only text from the
+    /// form itself may come here, never a line of the library's.
+    ///
+    /// Every hidden value is removed, as in [`LogSink::log`], but the rest
+    /// of the gateway's words are kept: see [`gateway_said`].
+    pub fn gateway_said(&self, words: &str) {
+        (self.write)(LogLevel::Error, &gateway_said(&self.scrubbed(words)));
+    }
+
+    /// `text` with every hidden value replaced by the marker.
+    fn scrubbed(&self, text: &str) -> String {
         let mut text = text.to_string();
         for secret in self.hidden().iter() {
             text = text.replace(secret.expose(), REDACTED);
         }
-        for line in text.lines() {
-            (self.write)(level, &redact_line(line));
-        }
+        text
     }
 
     fn hidden(&self) -> std::sync::MutexGuard<'_, Vec<Secret>> {
