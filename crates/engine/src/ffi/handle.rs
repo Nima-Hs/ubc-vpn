@@ -32,8 +32,9 @@ unsafe extern "C" {
     fn ubc_vpn_progress(privdata: *mut c_void, level: c_int, fmt: *const c_char, ...);
 }
 
-/// The user agent the library sends in every request to the gateway. One
-/// value, the same on every system.
+/// The user agent the library sends in every request to the gateway, with
+/// its own version added after it (" v9.21"). One value, the same on every
+/// system.
 ///
 /// It must start with `AnyConnect`. Since about 2026-12-16 UBC's gateway
 /// answers the AnyConnect XML login with 404 unless the user agent starts

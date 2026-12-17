@@ -485,7 +485,7 @@ The exact message types live in `crates/core` and are the reference; this sectio
 
 #### User agent
 
-Every request to the gateway, from the login and from the tunnel, carries the user agent `AnyConnect UBC VPN <version>`, one constant (`USER_AGENT` in `crates/engine/src/ffi/handle.rs`) that is the same on all three systems.
+Every request to the gateway, from the login and from the tunnel, carries the user agent `AnyConnect UBC VPN <version>`, one constant (`USER_AGENT` in `crates/engine/src/ffi/handle.rs`) that is the same on all three systems. `libopenconnect` adds its own version after it, so the gateway sees, for example, `AnyConnect UBC VPN 0.1.0 v9.21`.
 
 It must start with `AnyConnect`. Since about 2026-12-16, UBC's gateway answers the AnyConnect XML login (aggregate-auth) with 404 unless the user agent starts with `AnyConnect`; `UBC VPN` and openconnect's own `Open AnyConnect VPN Agent` both get 404. After a 404, `libopenconnect` falls back to the older HTML login, and that path refuses any `@` in the username, so every Duo suffix fails with "Invalid character in User-Name". Cisco's client uses the XML login and is not affected. The stand-in gateway in the engine's tests refuses other user agents the same way, so the login tests fail if the constant changes.
 
