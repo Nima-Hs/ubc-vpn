@@ -10,7 +10,7 @@
 #[path = "gateway/mod.rs"]
 mod gateway;
 
-use gateway::{Gateway, post};
+use gateway::{Gateway, post, post_as};
 use serde_json::Value;
 
 const ANSWERS: &str = "username=someone&password=not-a-real-password";
@@ -60,6 +60,38 @@ fn accept_shows_the_form_and_gives_a_cookie_and_logs_both_requests() {
     let answered =
         format!(r#""listener": "main", "method": "POST", "path": "/auth", "body": "{ANSWERS}""#);
     assert!(requests[1].contains(&answered), "{requests:?}");
+}
+
+// As UBC's gateway since December 2026: a login request whose user agent
+// does not start with "AnyConnect" gets 404 and no form, in every scenario.
+#[test]
+fn a_user_agent_not_starting_with_anyconnect_gets_404() {
+    let Some(gateway) = Gateway::start("accept") else {
+        return;
+    };
+    for agent in ["UBC VPN", "Open AnyConnect VPN Agent v9.21", ""] {
+        let reply: Value = serde_json::from_str(&post_as(gateway.port, "/", "", agent)).unwrap();
+        assert_eq!(reply["status"], 404, "{agent}: {reply}");
+        assert!(
+            !is_login_form(&reply) && reply["cookie"].is_null(),
+            "{reply}"
+        );
+    }
+    let reply: Value =
+        serde_json::from_str(&post_as(gateway.port, "/auth", ANSWERS, "UBC VPN")).unwrap();
+    assert!(
+        reply["status"] == 404 && reply["cookie"].is_null(),
+        "{reply}"
+    );
+    for agent in ["AnyConnect", "AnyConnect UBC VPN 0.0.0"] {
+        let reply: Value = serde_json::from_str(&post_as(gateway.port, "/", "", agent)).unwrap();
+        assert!(is_login_form(&reply), "{agent}: {reply}");
+    }
+    let requests = gateway.requests();
+    assert!(
+        requests[0].contains(r#""agent": "UBC VPN""#),
+        "{requests:?}"
+    );
 }
 
 #[test]
