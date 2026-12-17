@@ -4,8 +4,11 @@ import {
     describeActionError,
     loginAnnouncement,
     loginHasScreen,
+    NO_NETWORKS,
     PASSWORD_NOT_SAVED,
 } from "@shared/copy";
+import { needsSubnets } from "@shared/profiles";
+import { Plus } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { DuoSwitcher } from "@/components/duo-switcher";
 import { ProfileSwitcher } from "@/components/profile-switcher";
@@ -18,7 +21,8 @@ import { StatusIndicator } from "@/components/ui/status-indicator";
 import { Heading, Text } from "@/components/ui/text";
 import { UpdateNotices } from "@/components/update-notices";
 import { cn } from "@/lib/cn";
-import { useLoginMethod } from "@/lib/profiles";
+import { show } from "@/lib/navigation";
+import { useLoginMethod, useProfiles } from "@/lib/profiles";
 import { api, useSnapshot } from "@/lib/store";
 import { useUpdates } from "@/lib/updates";
 import { LoginView } from "./login-view";
@@ -42,6 +46,13 @@ export function ConnectionView() {
     const passwordNotSaved = login.phase === "idle" && login.passwordNotSaved === true;
     const method = useLoginMethod();
     const updates = useUpdates();
+    // A profile with no subnets yet, as a new install has: Connect waits
+    // for them, and the screen says how to add them. Not a failure.
+    const { held } = useProfiles();
+    const waitsForNetworks =
+        action?.kind === "connect" && held.state === "ready" && needsSubnets(held.view);
+    const title = waitsForNetworks ? NO_NETWORKS.title : copy.title;
+    const body = waitsForNetworks ? NO_NETWORKS.body : copy.body;
 
     // When a login ends, the keyboard goes back to the one button, so the
     // next key press does something and focus is never left on nothing.
@@ -85,12 +96,24 @@ export function ConnectionView() {
             />
 
             {/* The words change the instant the state does; only their arrival is animated. */}
-            <section key={copy.title} className="flex shrink-0 animate-arrive flex-col gap-2">
+            <section key={title} className="flex shrink-0 animate-arrive flex-col gap-2">
                 <div className="flex items-center gap-3">
                     <StatusIndicator tone={copy.tone} size="lg" />
-                    <Heading>{copy.title}</Heading>
+                    <Heading>{title}</Heading>
                 </div>
-                <Text tone="secondary">{copy.body}</Text>
+                <Text tone="secondary">{body}</Text>
+                {/* The one step left: where the networks are added. */}
+                {waitsForNetworks && (
+                    <div className="flex pt-1">
+                        <Button
+                            size="sm"
+                            icon={<Plus aria-hidden />}
+                            onClick={() => show("routes")}
+                        >
+                            {NO_NETWORKS.action}
+                        </Button>
+                    </div>
+                )}
             </section>
 
             {/* Split or full, for every profile: switched in place while connected. */}
@@ -105,8 +128,8 @@ export function ConnectionView() {
 
             {/* Read out, politely, whenever the state, the notice or a switch's outcome changes. */}
             <p role="status" className="sr-only">
-                {copy.title}. {copy.body} {noticeCopy?.text}{" "}
-                {passwordNotSaved && PASSWORD_NOT_SAVED} {outcomeText}
+                {title}. {body} {noticeCopy?.text} {passwordNotSaved && PASSWORD_NOT_SAVED}{" "}
+                {outcomeText}
             </p>
 
             {/* With something in it, keeps a minimum height, so when the text is
@@ -156,11 +179,20 @@ export function ConnectionView() {
                     // Connect is the one filled button. Everything else is neutral.
                     variant={action.kind === "connect" ? "primary" : "secondary"}
                     loading={copy.working}
+                    disabled={waitsForNetworks}
                     onClick={() => void run[action.kind]()}
                     className="shrink-0"
                 >
                     {action.label}
                 </Button>
+            )}
+            {/* Why Connect is not available yet: the same step the panel offers. */}
+            {waitsForNetworks && (
+                <div className="flex shrink-0 justify-center">
+                    <Text size="label" tone="tertiary">
+                        {NO_NETWORKS.connectHint}
+                    </Text>
+                </div>
             )}
         </main>
     );

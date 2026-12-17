@@ -127,11 +127,12 @@ test("routes: a problem is marked on its own row, and only checked routes can be
     await expect(page.getByRole("status")).toContainText("Saved.");
     await expect(save).toHaveAttribute("aria-disabled", "true");
 
-    // Removing every subnet is a problem with the whole list, said once.
+    // Removing every subnet is not an error: Save says what it waits for.
     for (const name of ["Remove subnet 3", "Remove subnet 2", "Remove subnet 1"]) {
         await page.getByRole("button", { name }).click();
     }
-    await expect(said("Add at least one subnet.")).toHaveCount(1);
+    await expect(said("Add a subnet to save.")).toHaveCount(1);
+    await expect(page.locator("main .bg-danger-subtle")).toHaveCount(0);
     await expect(page.getByText("No subnets yet.")).toBeVisible();
     await expect(save).toHaveAttribute("aria-disabled", "true");
     await shoot("routes-no-subnets");

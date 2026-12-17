@@ -111,6 +111,8 @@ const SCENARIOS: Record<string, LinkState> = {
     },
     "tunnel-full-connecting": { link: "ready", conn: { state: "connecting" } },
     "tunnel-full-off": { link: "ready", conn: { state: "disconnected" } },
+    // A new install, with no subnets chosen yet (`demo-profiles.ts`).
+    "first-run": { link: "ready", conn: { state: "disconnected" } },
     // Connected in split, for a switch that hangs, is refused, or is not
     // allowed (see `TUNNEL_SWITCHES`, and `demo-profiles.ts`).
     "tunnel-switch-held": { link: "ready", conn: { state: "connected", tunnel: TUNNEL } },
