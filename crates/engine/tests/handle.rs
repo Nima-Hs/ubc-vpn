@@ -211,8 +211,9 @@ fn an_accepted_certificate_and_a_filled_form_give_a_cookie() {
             .all(|request| request.contains(r#""listener": "main""#))
     );
     // The gateway refuses a login from a user agent that does not start with
-    // "AnyConnect", as UBC's does: every request carried ours.
-    let agent = format!(r#""agent": "{}""#, USER_AGENT.to_str().unwrap());
+    // "AnyConnect", as UBC's does: every request carried ours. The library
+    // adds its own version after it, such as " v9.21".
+    let agent = format!(r#""agent": "{} v"#, USER_AGENT.to_str().unwrap());
     assert!(
         agent.starts_with(r#""agent": "AnyConnect "#)
             && requests.iter().all(|request| request.contains(&agent)),
