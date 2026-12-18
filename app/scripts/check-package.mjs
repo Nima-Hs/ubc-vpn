@@ -9,6 +9,8 @@
 //   no fuse that file does not know (a newer Electron may add one, and it
 //   must be reviewed before it ships);
 // - the app's code is in the archive, and the licence texts are beside it;
+// - the app is a release build, so it checks for updates
+//   (scripts/release-build.mjs);
 // - nothing an updater would read is in the app or in the output folder;
 // - the packages in the output folder are as that file requires, where it
 //   has a checkOutput function (Linux: the .deb's scripts, dependencies,
@@ -23,6 +25,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
+import { releaseBuildProblem } from "./release-build.mjs";
 
 const SYSTEMS = ["win", "mac", "linux"];
 
@@ -52,6 +55,15 @@ async function check(expected, appFolder, outputFolder) {
     }
     if (existsSync(join(appFolder, expected.UNPACKED_APP))) {
         problems.push(`the app's code is in ${expected.UNPACKED_APP}, outside the archive`);
+    }
+    // A missing archive is already a missing required file.
+    if (existsSync(join(appFolder, expected.ARCHIVE))) {
+        const problem = releaseBuildProblem(join(appFolder, expected.ARCHIVE));
+        if (problem !== null) {
+            problems.push(problem);
+        } else {
+            console.log("a release build: it checks for updates");
+        }
     }
 
     for (const folder of [appFolder, outputFolder].filter(Boolean)) {

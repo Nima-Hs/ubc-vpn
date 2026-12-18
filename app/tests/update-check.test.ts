@@ -821,7 +821,11 @@ describe("which runs may update", () => {
             readFileSync(join(root, "package.json"), "utf8"),
         ).scripts;
         expect(scripts["build:release"]).toBe("electron-vite build --mode release");
-        expect(scripts["package:win"]).toContain("pnpm build:release");
+        // The installer of every system is made from a release build.
+        for (const system of ["win", "mac", "linux"]) {
+            expect(scripts[`package:${system}`], system).toContain("pnpm build:release");
+            expect(scripts[`package:${system}`], system).not.toMatch(/pnpm build( |$)/);
+        }
         // Every other build, the tests' included, is not one.
         for (const [name, script] of Object.entries(scripts)) {
             if (name !== "build:release") {

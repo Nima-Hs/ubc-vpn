@@ -74,3 +74,6 @@ export const LEFTOVER_FILES = ["resources/default_app.asar", "version"];
 
 /** Where the app's code would be if it were outside the archive. */
 export const UNPACKED_APP = "resources/app";
+
+/** The archive that holds the app's code. */
+export const ARCHIVE = "resources/app.asar";

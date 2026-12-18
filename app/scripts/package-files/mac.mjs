@@ -104,6 +104,9 @@ export const LEFTOVER_FILES = [
 /** Where the app's code would be if it were outside the archive. */
 export const UNPACKED_APP = "Contents/Resources/app";
 
+/** The archive that holds the app's code. */
+export const ARCHIVE = "Contents/Resources/app.asar";
+
 /** What the installer unpacks where only root can change it. */
 const SCRIPT_FILES = ["policy.json", "postinstall", "service"];
 const SERVICE_FILES = [
