@@ -200,6 +200,7 @@ jobs:
         working-directory: app
         env:
           UBC_VPN_RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          NO_COLOR: "1"
         run: |
           UBC_VPN_RELEASE_LIST=$RUNNER_TEMP/list/update-list.json UBC_VPN_RELEASE_DIR=$RUNNER_TEMP/release \
             pnpm exec vitest run tests/release-list.test.ts | tee "$RUNNER_TEMP/list.log"
