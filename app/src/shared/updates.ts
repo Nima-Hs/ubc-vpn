@@ -43,7 +43,9 @@ export type InstallNotice =
     /** The downloaded installer no longer matched the list, so it was dropped. */
     | "changed"
     /** The VPN could not be disconnected first. */
-    | "not_disconnected";
+    | "not_disconnected"
+    /** The update needs other system packages, so it must be installed by hand. */
+    | "by_hand";
 
 /** What the app has to say about an update that "Restart to update" started. */
 export type AfterUpdateNotice =

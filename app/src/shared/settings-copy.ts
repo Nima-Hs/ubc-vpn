@@ -111,6 +111,8 @@ export function describeInstallNotice(notice: InstallNotice): string {
             return "The downloaded update changed on disk, so it wasn't installed. UBC VPN downloads it again at the next check.";
         case "not_disconnected":
             return "UBC VPN couldn't disconnect first, so the update wasn't installed. Try again.";
+        case "by_hand":
+            return "This update needs other system packages, so UBC VPN can't install it itself. Nothing was changed. Install it from the releases page on GitHub.";
     }
 }
 

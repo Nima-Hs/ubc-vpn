@@ -20,6 +20,7 @@ import {
     linuxArguments,
     linuxLaunch,
     linuxScript,
+    needsOtherPackages,
     PKEXEC,
     productionLinuxScript,
 } from "../src/main/update/linux";
@@ -84,6 +85,37 @@ describe("which package the app asks for", () => {
         ] as [Said, Said][]) {
             expect(installedPackage(asking(deb, rpm)), JSON.stringify([deb, rpm])).toBeNull();
         }
+    });
+
+    it("tells a .deb that needs other packages, by Depends and Pre-Depends", () => {
+        // What the new .deb says of each field; the version installed says
+        // "libc6 (>= 2.34), zlib1g" and nothing first.
+        const fields = (depends: string, pre: string) =>
+            vi.fn((file: string, args: string[]) => {
+                const deb = file === "/usr/bin/dpkg-deb";
+                const first = (deb ? args[2] : args[1])?.includes("Pre-Depends");
+                const installed = first ? "" : "libc6 (>= 2.34), zlib1g";
+                return { status: 0, stdout: deb ? (first ? pre : depends) : installed };
+            });
+        const ask = fields("libc6 (>= 2.34), zlib1g", "");
+        expect(needsOtherPackages(COPY, ask)).toBe(false);
+        expect(ask.mock.calls.map(([file, args]) => [file, args])).toEqual([
+            ["/usr/bin/dpkg-deb", ["--field", COPY, "Depends"]],
+            ["/usr/bin/dpkg-query", ["--show", `--showformat=\${Depends}`, "ubc-vpn"]],
+            ["/usr/bin/dpkg-deb", ["--field", COPY, "Pre-Depends"]],
+            ["/usr/bin/dpkg-query", ["--show", `--showformat=\${Pre-Depends}`, "ubc-vpn"]],
+        ]);
+        expect(needsOtherPackages(COPY, fields("libc6 (>=2.34),\n zlib1g", ""))).toBe(false);
+        expect(needsOtherPackages(COPY, fields("libc6 (>= 2.34), zlib1g, libnew1", ""))).toBe(true);
+        expect(needsOtherPackages(COPY, fields("libc6 (>= 2.34), zlib1g", "libfirst1"))).toBe(true);
+        // A .rpm is rpm's to check, and a tool that cannot answer leaves it to the root script.
+        expect(needsOtherPackages(COPY.replace(/deb$/, "rpm"), fields("other", ""))).toBe(false);
+        expect(needsOtherPackages(COPY, () => ({ status: 2, stdout: "" }))).toBe(false);
+        expect(
+            needsOtherPackages(COPY, () => {
+                throw new Error("ENOENT");
+            }),
+        ).toBe(false);
     });
 
     it("asks whether pkexec is there to run, by its full path", () => {
@@ -253,6 +285,18 @@ describe("the root script's ownership, before any prompt", () => {
         }
     });
 
+    it("says to install by hand, without a prompt, a .deb that needs other packages", async () => {
+        const start = vi.fn();
+        const ask = vi.fn((file: string, args: string[]) => ({
+            status: 0,
+            stdout:
+                file === "/usr/bin/dpkg-deb" && args[2] === "Depends" ? "libc6, libnew1" : "libc6",
+        }));
+        const launched = launchLinux(LAUNCHER, start as unknown as typeof spawn, lookAt({}), ask);
+        await expect(launched(COPY, LISTED)).resolves.toBe("by_hand");
+        expect(start).not.toHaveBeenCalled();
+    });
+
     it("never prompts unless the script passes", async () => {
         const start = vi.fn();
         const launched = launchLinux(
@@ -283,6 +327,7 @@ describe("the root script's ownership, before any prompt", () => {
                 LAUNCHER,
                 start as unknown as typeof spawn,
                 lookAt({}),
+                () => ({ status: 0, stdout: "libc6" }),
             )(COPY, LISTED);
             await vi.waitFor(() => expect(start).toHaveBeenCalled());
             const expected = linuxLaunch(COPY, LISTED, LAUNCHER);

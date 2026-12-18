@@ -78,6 +78,42 @@ export function installedPackage(ask: Ask = spawnSync): LinuxPackage | null {
 }
 
 /**
+ * Whether the .deb at `path` needs other packages than the version installed:
+ * its Depends or Pre-Depends differ, apart from spacing. dpkg installs without
+ * fetching anything, so the root script refuses such a package, and the app
+ * says to install it by hand instead of asking for an administrator first.
+ * `false` for a .rpm, which rpm checks itself, and whenever a tool cannot
+ * answer: the root script still checks.
+ */
+export function needsOtherPackages(path: string, ask: Ask = spawnSync): boolean {
+    if (!path.endsWith(".deb")) {
+        return false;
+    }
+    const options = {
+        encoding: "utf8" as const,
+        timeout: 5_000,
+        env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
+    };
+    const said = (file: string, args: string[]): string | null => {
+        try {
+            const answer = ask(file, args, options);
+            return answer.status === 0 ? answer.stdout.replace(/\s/g, "") : null;
+        } catch {
+            return null;
+        }
+    };
+    return ["Depends", "Pre-Depends"].some((field) => {
+        const wanted = said("/usr/bin/dpkg-deb", ["--field", path, field]);
+        const installed = said("/usr/bin/dpkg-query", [
+            "--show",
+            `--showformat=\${${field}}`,
+            LINUX_PACKAGE,
+        ]);
+        return wanted !== null && installed !== null && wanted !== installed;
+    });
+}
+
+/**
  * Whether pkexec is there to raise the administrator prompt. The packages
  * only recommend it: some systems leave it out on purpose. Without it this
  * copy does not check, and Settings says how to install an update by hand,
@@ -300,11 +336,15 @@ export function launchLinux(
     launcher: LinuxLauncher,
     start: typeof spawn = spawn,
     look: Look = LINUX_LOOK,
+    ask: Ask = spawnSync,
 ): Launcher {
     return async (path, listed) => {
         const launch = linuxLaunch(path, listed, launcher);
         if (launch === null || !(await onlyRootChanges(launcher.helper ?? LINUX_HELPER, look))) {
             return "failed";
+        }
+        if (needsOtherPackages(path, ask)) {
+            return "by_hand";
         }
         return untilStarted(
             start(launch.file, launch.args, { ...launch.options, env: launch.env }),

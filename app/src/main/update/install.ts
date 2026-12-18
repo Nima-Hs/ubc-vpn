@@ -20,8 +20,12 @@ import { launchMacos } from "./macos";
 import { clearNote, leaveNote } from "./resume";
 import type { ReadyInstaller } from "./updater";
 
-/** What starting the setup program came to. */
-export type Launched = "started" | "cancelled" | "failed";
+/**
+ * What starting the setup program came to. `by_hand`: the update cannot be
+ * installed this way at all (on Linux, a .deb that needs other packages), so
+ * nothing was asked.
+ */
+export type Launched = "started" | "cancelled" | "failed" | "by_hand";
 
 /**
  * What the list says of the installer: its size and SHA-256, which the macOS
