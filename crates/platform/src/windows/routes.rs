@@ -498,10 +498,11 @@ fn system_owner(dest: IpAddr) -> Option<RouteOwner> {
     // SAFETY: the row names the interface and is valid for the call.
     checked(unsafe { GetIfEntry2(&mut row) }).ok()?;
     let flags = row.InterfaceAndOperStatusFlags._bitfield;
+    let description = until_nul(&row.Description);
     Some(RouteOwner {
         interface: until_nul(&row.Alias),
-        description: until_nul(&row.Description),
-        kind: adapter_kind(row.Type, flags),
+        kind: adapter_kind(row.Type, flags, &description),
+        description,
     })
 }
 
@@ -512,14 +513,21 @@ fn until_nul(field: &[u16]) -> String {
 }
 
 /// What kind of adapter an interface of type `kind` is, with `flags` its
-/// `InterfaceAndOperStatusFlags`. A tunnel, PPP or virtual type is a VPN's
-/// kind, and so is an adapter with neither hardware nor a connector: many
-/// VPNs' adapters say they are Ethernet.
-fn adapter_kind(kind: u32, flags: u8) -> AdapterKind {
+/// `InterfaceAndOperStatusFlags` and `description` the one its driver gave
+/// it. A tunnel, PPP or virtual type is a VPN's kind, and so is an adapter
+/// with neither hardware nor a connector: many VPNs' adapters say they are
+/// Ethernet. A Hyper-V virtual switch's adapter says the same but is not a
+/// VPN's, so its driver's description, which the user cannot change, sets
+/// it apart. That only picks the words of a message.
+fn adapter_kind(kind: u32, flags: u8, description: &str) -> AdapterKind {
     /// `HardwareInterface` and `ConnectorPresent`.
     const REAL: u8 = 0b101;
+    /// What the Hyper-V virtual switch's driver calls each of its adapters,
+    /// with " #2" and so on after it for the second and later.
+    const HYPER_V_SWITCH: &str = "Hyper-V Virtual Ethernet Adapter";
     let tunnels = [IF_TYPE_TUNNEL, IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL];
-    if tunnels.contains(&kind) || flags & REAL == 0 {
+    let virtual_ethernet = flags & REAL == 0 && !description.starts_with(HYPER_V_SWITCH);
+    if tunnels.contains(&kind) || virtual_ethernet {
         AdapterKind::Tunnel
     } else {
         AdapterKind::Other
@@ -1440,20 +1448,30 @@ mod tests {
 
     // An adapter is a VPN's kind by what the kernel says of it: its type,
     // or having neither hardware nor a connector, as a VPN's adapter that
-    // says it is Ethernet has. Wired and Wi-Fi adapters are not.
+    // says it is Ethernet has. Wired and Wi-Fi adapters are not, and nor is
+    // a Hyper-V virtual switch's, which says it is Ethernet with neither.
     #[test]
     fn a_tunnel_or_virtual_adapter_is_a_vpns_kind() {
         /// `HardwareInterface` and `ConnectorPresent`, as a real card has.
         const CARD: u8 = 0b101;
         const ETHERNET: u32 = 6;
         const WIFI_TYPE: u32 = 71;
+        let vpn = "Example VPN Virtual Adapter";
         for kind in [IF_TYPE_TUNNEL, IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL] {
-            assert_eq!(adapter_kind(kind, CARD), AdapterKind::Tunnel, "{kind}");
+            assert_eq!(adapter_kind(kind, CARD, vpn), AdapterKind::Tunnel, "{kind}");
         }
-        assert_eq!(adapter_kind(ETHERNET, 0), AdapterKind::Tunnel);
-        assert_eq!(adapter_kind(ETHERNET, CARD), AdapterKind::Other);
-        assert_eq!(adapter_kind(WIFI_TYPE, CARD), AdapterKind::Other);
-        assert_eq!(adapter_kind(ETHERNET, 0b001), AdapterKind::Other);
+        assert_eq!(adapter_kind(ETHERNET, 0, vpn), AdapterKind::Tunnel);
+        let card = "Example Wired Card";
+        assert_eq!(adapter_kind(ETHERNET, CARD, card), AdapterKind::Other);
+        assert_eq!(adapter_kind(WIFI_TYPE, CARD, card), AdapterKind::Other);
+        assert_eq!(adapter_kind(ETHERNET, 0b001, card), AdapterKind::Other);
+        for switch in [
+            "Hyper-V Virtual Ethernet Adapter",
+            "Hyper-V Virtual Ethernet Adapter #2",
+        ] {
+            let kind = adapter_kind(ETHERNET, 0, switch);
+            assert_eq!(kind, AdapterKind::Other, "{switch}");
+        }
     }
 
     // Security rule, issue #265: an IPv6 destination follows the same rule

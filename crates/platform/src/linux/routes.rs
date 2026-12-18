@@ -395,11 +395,29 @@ pub(super) fn owner(lookup: io::Result<Route>, links: &[Link]) -> Option<RouteOw
         return None;
     }
     let link = links.iter().find(|link| link.index == oif)?;
+    let kind = adapter_kind(link);
+    let shown = kind == AdapterKind::Tunnel && is_default_name(&link.name);
     Some(RouteOwner {
         interface: link.name.clone(),
-        description: link.name.clone(),
-        kind: adapter_kind(link),
+        description: if shown {
+            link.name.clone()
+        } else {
+            String::new()
+        },
+        kind,
     })
+}
+
+/// Whether `name` is one the kernel or the usual tools give a tunnel when
+/// nobody chose one: a family such as `tun` and a number. Anyone can name
+/// or rename a link, after a config file or a person, so no other name is
+/// shown.
+fn is_default_name(name: &str) -> bool {
+    const FAMILIES: [&str; 9] = [
+        "tun", "tap", "wg", "ppp", "gre", "sit", "tunl", "ip6tnl", "ip6gre",
+    ];
+    let family = name.trim_end_matches(|one: char| one.is_ascii_digit());
+    family.len() < name.len() && FAMILIES.contains(&family)
 }
 
 /// What kind of adapter `link` is, by what the kernel says of it, not its

@@ -1209,8 +1209,8 @@ fn a_failed_question_is_unknown_never_no() {
 fn the_route_owner_is_the_kernels_choice_by_name() {
     let links = [link(2, IFF_UP | IFF_RUNNING), link(3, IFF_UP | IFF_RUNNING)];
     let through = |oif| Ok(route([0, 0, 0, 0], 1, oif, None));
-    let named = owner(through(Some(3)), &links).map(|one| (one.interface, one.description));
-    assert_eq!(named, Some(("if3".to_string(), "if3".to_string())));
+    let named = owner(through(Some(3)), &links).map(|one| one.interface);
+    assert_eq!(named, Some("if3".to_string()));
     assert_eq!(owner(through(Some(9)), &links), None);
     assert_eq!(owner(through(None), &links), None);
     let mut blackhole = route([0, 0, 0, 0], 1, Some(3), None);
@@ -1246,6 +1246,28 @@ fn a_tunnel_link_is_a_vpns_kind_by_its_type_not_its_name() {
     }
     assert_eq!(kind_of(1, None), Some(AdapterKind::Other), "named tun0");
     assert_eq!(kind_of(1, Some("bridge")), Some(AdapterKind::Other));
+}
+
+// Security rule: anyone can name a link, after a config file or a person,
+// so a message shows a link's name only when it is a tunnel's default one,
+// a family and a number, and otherwise shows none.
+#[test]
+fn only_a_tunnels_default_name_is_shown() {
+    let shown = |name: &str, hardware: u16| {
+        let mut one = link(3, IFF_UP | IFF_RUNNING);
+        one.name = name.to_string();
+        one.hardware = hardware;
+        let through = Ok(route([0, 0, 0, 0], 1, Some(3), None));
+        owner(through, &[one]).map(|found| found.description)
+    };
+    let none = netlink::ARPHRD_NONE;
+    for name in ["tun0", "wg12", "ppp0", "tap3", "ip6tnl1"] {
+        assert_eq!(shown(name, none), Some(name.to_string()), "{name}");
+    }
+    for name in ["made-up-person", "wg-madeup", "tun", "xtun0", "wg0x"] {
+        assert_eq!(shown(name, none), Some(String::new()), "{name}");
+    }
+    assert_eq!(shown("tun0", 1), Some(String::new()), "an Ethernet link");
 }
 
 // The same rule as the root test, without the kernel: a route through an
