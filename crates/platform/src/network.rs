@@ -798,8 +798,10 @@ pub trait Dns: Send + Sync {
     /// or when the OS does not say: only Windows does yet.
     ///
     /// The text names the part of the check that failed, and other
-    /// programs' objects by their display names. It never holds an address,
-    /// a condition's value or a path.
+    /// programs' objects by their display names, made safe by
+    /// [`crate::foreign_name`]: a path in one keeps only its file name, and
+    /// control and format characters are replaced. It never holds an
+    /// address or a condition's value.
     fn take_dns_block_miss(&self) -> Option<String> {
         None
     }

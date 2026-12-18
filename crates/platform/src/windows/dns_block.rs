@@ -49,7 +49,7 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
 use windows_sys::Win32::Networking::WinSock::{IPPROTO_TCP, IPPROTO_UDP};
 
 use super::filter_engine::number;
-use crate::{DNS_PORTS, Error, Result, Verified, lock};
+use crate::{DNS_PORTS, Error, Result, Verified, foreign_name, lock};
 
 /// Our provider. Never change it or [`PRODUCT_SUBLAYER`]: they tell the
 /// product's objects from everybody else's, in every version.
@@ -357,8 +357,8 @@ fn overruling(found: &FoundFilter, names: &Names) -> Overruling {
         None => "another",
     };
     Overruling {
-        sublayer: names.sublayer(found.sublayer).to_string(),
-        filter: names.filter(found.id).to_string(),
+        sublayer: foreign_name(names.sublayer(found.sublayer)),
+        filter: foreign_name(names.filter(found.id)),
         layer,
         fields: found.filter.conditions.iter().map(field).collect(),
     }

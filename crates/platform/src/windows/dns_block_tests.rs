@@ -932,3 +932,31 @@ fn an_overruling_filter_is_named_without_its_values() {
         (Verified::No, expected.to_string())
     );
 }
+
+// Security rule: another vendor's names reach the log only as
+// `foreign_name` makes them: no folder of a path, so no user's name, no line
+// break that could forge a line, and no unbounded tail.
+#[test]
+fn an_overruling_filters_names_are_made_safe_for_the_log() {
+    let (fake, block) = blocked();
+    fake.with(|machine| {
+        let names = &mut machine.found.names;
+        let path = r"Permit C:\Users\Made Up Person\updater.exe";
+        names.sublayers.push((THEIR_LAYER, path.to_string()));
+        let forged = format!("Guard\nWARN forged line {}", "x".repeat(200));
+        names.filters.push((9, forged));
+        machine.found.filters.push(hard(&[]));
+    });
+    let (verified, why) = reason(&block, "tunnel");
+    assert_eq!(verified, Verified::No);
+    assert!(why.contains("sublayer \"Permit updater.exe\""), "{why}");
+    assert!(
+        !why.contains("Made Up Person") && !why.contains('\\'),
+        "{why}"
+    );
+    assert!(
+        !why.contains('\n') && why.contains("Guard?WARN forged"),
+        "{why}"
+    );
+    assert!(why.len() < 200, "{why}");
+}

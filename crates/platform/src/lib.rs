@@ -44,6 +44,7 @@ use ubc_vpn_core::protocol::MAX_LINE_BYTES;
 mod channel;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
+mod foreign_name;
 pub mod interrupt;
 #[cfg(any(windows, target_os = "macos"))]
 mod journal;
@@ -88,6 +89,7 @@ pub use os::program;
 pub use unix::program;
 
 pub use channel::{Connection, Listener, RawConnection, Transport, UserId};
+pub use foreign_name::foreign_name;
 pub use network::{
     DNS_BLOCK_CHECK, DNS_PORTS, Dns, DnsBlock, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block,
     LINUX_ROUTE_PROTOCOL, NetworkEvent, NetworkEvents, PhysicalNetwork, Routes, SplitDns,
