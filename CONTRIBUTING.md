@@ -244,6 +244,23 @@ The command-line client's help text must be the same on Windows, macOS and Linux
 
 The TypeScript types in `app/src/shared/protocol/` are generated from `crates/core` by `cargo test`. Never edit them by hand; change the Rust type, run the tests, and commit the result.
 
+## Releases
+
+Never change a version number or `CHANGELOG.md` by hand, and never make a tag yourself. To prepare a release:
+
+1. In the repository's Actions tab, start **Release (prepare)** on `main`. It works out the next version from the commits since the last release, as `.claude/rules/workflow.md` says, and pushes a branch `chore/release-vX.Y.Z` with that version in `Cargo.toml`, `Cargo.lock` and `app/package.json` and the new `CHANGELOG.md`. If only types that release nothing were merged, it says so and pushes nothing.
+2. Open the pull request from the link in the run's summary, titled `chore(release): vX.Y.Z`. Read the changelog section; if a line is wrong, the commit title was wrong, and that is fixed in the history's next release, not by editing the file.
+3. Squash-merge it when CI is green.
+
+The changelog and version come from [git-cliff](https://git-cliff.org) (MIT OR Apache-2.0), a release tool that is never shipped. Its version and the SHA-256 of its Linux, macOS (Apple silicon) and Windows release files are pinned in `packaging/release/git-cliff.pin`; `packaging/release/install-git-cliff.sh <folder>` downloads the file for your system, stops if its SHA-256 differs, and prints the program's path. Dependabot does not update it: to move to a newer release at least two weeks old, change the version and the three checksums. To see what a release would hold, on a clean checkout of `main` with its tags:
+
+```sh
+GIT_CLIFF=$(packaging/release/install-git-cliff.sh /tmp/git-cliff) packaging/release/prepare.sh
+git diff --stat; git checkout -- . && git clean -f CHANGELOG.md   # put it back
+```
+
+`packaging/release/tests/version.sh` checks the version rules and the changelog on made-up histories; it needs `git`, `cargo` and `node`, and `GIT_CLIFF` set the same way.
+
 ## Mutation tests
 
 A reviewer checks each security rule a pull request states by breaking it and seeing a test fail. `.github/workflows/mutants.yml` does that on GitHub's runners instead of your machine. It runs only from a scratch branch named `test/mut-<N>`, made from `main`, and refuses to start from any other branch. Make the branch, start the workflow for pull request `N` from it, and follow it:
