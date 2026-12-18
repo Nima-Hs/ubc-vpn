@@ -1,0 +1,38 @@
+{
+  "os" : ["linux"],
+  "timeout" : 1800,
+  "mutants" : [
+    {
+      "expect" : "Err(RouteRefused)",
+      "file" : "crates/core/src/routes.rs",
+      "find" : "        if self.subnets.is_empty() && mode == TunnelMode::Split {\n",
+      "id" : "routes-no-subnets-refused-in-full",
+      "replace" : "        if self.subnets.is_empty() {\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- full_tunnel_connects_without_subnets_and_split_does_not"
+    },
+    {
+      "expect" : "Ok(Accepted)",
+      "file" : "crates/core/src/routes.rs",
+      "find" : "        if self.subnets.is_empty() && mode == TunnelMode::Split {\n",
+      "id" : "routes-no-subnets-accepted-in-split",
+      "replace" : "        if self.subnets.is_empty() && mode == TunnelMode::Full {\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- full_tunnel_connects_without_subnets_and_split_does_not"
+    },
+    {
+      "expect" : "Ok(Accepted)",
+      "file" : "crates/service/src/session.rs",
+      "find" : "        if let Err(why) = params.routes.check_in(params.tunnel, allowed) {\n",
+      "id" : "service-connect-checks-every-mode-as-full",
+      "replace" : "        if let Err(why) = params.routes.check_in(TunnelMode::Full, allowed) {\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- full_tunnel_connects_without_subnets_and_split_does_not"
+    },
+    {
+      "expect" : "on an `Ok` value",
+      "file" : "crates/service/src/session.rs",
+      "find" : "        if !full && let Err(why) = routes.check_in(TunnelMode::Split, allowed) {\n",
+      "id" : "service-split-switch-without-subnets",
+      "replace" : "        if full && let Err(why) = routes.check_in(TunnelMode::Split, allowed) {\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- a_full_tunnel_without_subnets_is_not_switched_to_split"
+    }
+  ]
+}

@@ -342,6 +342,28 @@ describe("a login, bound to its profile", () => {
         };
         expect(needsSubnets(other)).toBe(false);
     });
+
+    it("waits in split only: full tunnel carries everything and needs no subnets", async () => {
+        const profiles = createDemoProfiles();
+        profiles.setScenario("first-run");
+        const fresh = await view(profiles.list());
+        expect(needsSubnets(fresh)).toBe(true);
+        const full = await view(profiles.setTunnel("full").then(() => profiles.list()));
+        expect(full.global.tunnel).toBe("full");
+        expect(needsSubnets(full)).toBe(false);
+        const disconnected: LinkState = { link: "ready", conn: { state: "disconnected" } };
+        const items = trayMenu(disconnected, full, {
+            showWindow: () => {},
+            connect: () => {},
+            disconnect: () => {},
+            retry: () => {},
+            quit: () => {},
+            switchProfile: () => {},
+            setTunnel: () => {},
+        });
+        expect(items.find((item) => item.label === "Connect")).toMatchObject({ enabled: true });
+        expect(items.some((item) => item.label === NO_NETWORKS.connectHint)).toBe(false);
+    });
 });
 
 describe("the tray menu during a login", () => {
