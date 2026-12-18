@@ -586,10 +586,13 @@ impl Fake {
         self.state().foreign_block = present;
     }
 
-    /// Makes every check of the block leave `why` as its reason, even one
-    /// that answers yes, so that a reason left from before can be told.
+    /// Leaves `why` as the reason of the last check of the block, and makes
+    /// every later check leave it too, even one that answers yes, so that a
+    /// reason left from before can be told.
     pub fn leave_dns_block_miss(&self, why: &str) {
-        self.state().stale_block_miss = Some(why.to_string());
+        let mut state = self.state();
+        state.stale_block_miss = Some(why.to_string());
+        state.dns_block_miss = Some(why.to_string());
     }
 
     /// Plays somebody changing the block in effect. Blocking again mends it.
