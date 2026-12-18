@@ -67,6 +67,22 @@
       "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- foreign_name::tests::a_users_own_folder_below_a_profile_root_is_never_kept"
     },
     {
+      "expect" : "Made Up Person",
+      "file" : "crates/platform/src/foreign_name.rs",
+      "find" : "        .map(as_compared)\n",
+      "id" : "foreign-name-compares-folders-as-spelled",
+      "replace" : "        .map(str::trim)\n",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- foreign_name::tests::a_users_own_folder_below_a_profile_root_is_never_kept"
+    },
+    {
+      "expect" : "Made Up Person",
+      "file" : "crates/platform/src/foreign_name.rs",
+      "find" : "    if folder.len() > 1 && folder.chars().all(|one| one == '.') {\n",
+      "id" : "foreign-name-follows-a-folder-of-dots",
+      "replace" : "    if false && folder.chars().all(|one| one == '.') {\n",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- foreign_name::tests::a_users_own_folder_below_a_profile_root_is_never_kept"
+    },
+    {
       "expect" : "madeup",
       "file" : "crates/platform/src/foreign_name.rs",
       "find" : "        short\n            || PROFILE_ROOTS\n",
