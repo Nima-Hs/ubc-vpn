@@ -33,8 +33,8 @@ use super::netlink::{
 use crate::network::{Zoned, known_servers};
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::{
-    Error, Ipv6Block, LINUX_ROUTE_PROTOCOL, PhysicalNetwork, Result, RouteOwner, Routes,
-    TUNNEL_MTU, Verified, resolv_conf,
+    AdapterKind, Error, Ipv6Block, LINUX_ROUTE_PROTOCOL, PhysicalNetwork, Result, RouteOwner,
+    Routes, TUNNEL_MTU, Verified, resolv_conf,
 };
 
 /// Where the DNS servers programs ask are listed.
@@ -398,7 +398,26 @@ pub(super) fn owner(lookup: io::Result<Route>, links: &[Link]) -> Option<RouteOw
     Some(RouteOwner {
         interface: link.name.clone(),
         description: link.name.clone(),
+        kind: adapter_kind(link),
     })
+}
+
+/// What kind of adapter `link` is, by what the kernel says of it, not its
+/// name: a VPN's kind when it has no link layer, is PPP or an IP tunnel, or
+/// was made as a tunnel (a TAP device is one, and says it is Ethernet).
+fn adapter_kind(link: &Link) -> AdapterKind {
+    /// `ARPHRD_PPP`, `ARPHRD_TUNNEL`, `ARPHRD_TUNNEL6`, `ARPHRD_SIT`,
+    /// `ARPHRD_IPGRE` and `ARPHRD_IP6GRE`.
+    const TUNNELS: [u16; 6] = [512, 768, 769, 776, 778, 823];
+    let made_as_tunnel = link
+        .kind
+        .as_deref()
+        .is_some_and(|kind| netlink::SOFTWARE_TUNNELS.contains(&kind));
+    if link.hardware == netlink::ARPHRD_NONE || TUNNELS.contains(&link.hardware) || made_as_tunnel {
+        AdapterKind::Tunnel
+    } else {
+        AdapterKind::Other
+    }
 }
 
 /// Every address the machine has, of both families, with its interface.

@@ -38,10 +38,11 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
     GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST,
     GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses, GetBestRoute2, GetIfEntry2, GetIfTable2,
     GetIpForwardTable2, GetIpInterfaceEntry, GetIpInterfaceTable, GetUnicastIpAddressTable,
-    IF_TYPE_PROP_VIRTUAL, IP_ADAPTER_ADDRESSES_LH, InitializeIpForwardEntry,
-    InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry, MIB_IF_ROW2, MIB_IF_TABLE2,
-    MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW, MIB_IPINTERFACE_TABLE,
-    MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE, SetIpInterfaceEntry,
+    IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH,
+    InitializeIpForwardEntry, InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry,
+    MIB_IF_ROW2, MIB_IF_TABLE2, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW,
+    MIB_IPINTERFACE_TABLE, MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE,
+    SetIpInterfaceEntry,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinSock::{
@@ -57,8 +58,8 @@ use crate::journal::{Boot, Journal, Prefix, Row, Store};
 use crate::network::{Zoned, known_servers};
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::{
-    Error, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, Mode, Paths, PhysicalNetwork, Result,
-    RouteOwner, Routes, TUNNEL_MTU, Verified, lock,
+    AdapterKind, Error, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, Mode, Paths, PhysicalNetwork,
+    Result, RouteOwner, Routes, TUNNEL_MTU, Verified, lock,
 };
 
 pub(super) fn v4(addr: Ipv4Addr) -> SOCKADDR_INET {
@@ -496,13 +497,33 @@ fn system_owner(dest: IpAddr) -> Option<RouteOwner> {
     row.InterfaceLuid = net_luid(luid);
     // SAFETY: the row names the interface and is valid for the call.
     checked(unsafe { GetIfEntry2(&mut row) }).ok()?;
-    let description = &row.Description;
-    let len = description.iter().position(|unit| *unit == 0);
-    let description = String::from_utf16_lossy(&description[..len.unwrap_or(description.len())]);
+    let flags = row.InterfaceAndOperStatusFlags._bitfield;
     Some(RouteOwner {
-        interface: alias(luid).ok()?,
-        description,
+        interface: until_nul(&row.Alias),
+        description: until_nul(&row.Description),
+        kind: adapter_kind(row.Type, flags),
     })
+}
+
+/// The text of a fixed-size UTF-16 field, up to its first NUL.
+fn until_nul(field: &[u16]) -> String {
+    let len = field.iter().position(|unit| *unit == 0);
+    String::from_utf16_lossy(&field[..len.unwrap_or(field.len())])
+}
+
+/// What kind of adapter an interface of type `kind` is, with `flags` its
+/// `InterfaceAndOperStatusFlags`. A tunnel, PPP or virtual type is a VPN's
+/// kind, and so is an adapter with neither hardware nor a connector: many
+/// VPNs' adapters say they are Ethernet.
+fn adapter_kind(kind: u32, flags: u8) -> AdapterKind {
+    /// `HardwareInterface` and `ConnectorPresent`.
+    const REAL: u8 = 0b101;
+    let tunnels = [IF_TYPE_TUNNEL, IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL];
+    if tunnels.contains(&kind) || flags & REAL == 0 {
+        AdapterKind::Tunnel
+    } else {
+        AdapterKind::Other
+    }
 }
 
 /// [`table_through`] over the system's table of `family`, for the
@@ -1415,6 +1436,24 @@ mod tests {
             Some(TUNNEL_LUID)
         );
         assert_eq!(table_owner(&half, &all, addr("2001:db8::1")), None);
+    }
+
+    // An adapter is a VPN's kind by what the kernel says of it: its type,
+    // or having neither hardware nor a connector, as a VPN's adapter that
+    // says it is Ethernet has. Wired and Wi-Fi adapters are not.
+    #[test]
+    fn a_tunnel_or_virtual_adapter_is_a_vpns_kind() {
+        /// `HardwareInterface` and `ConnectorPresent`, as a real card has.
+        const CARD: u8 = 0b101;
+        const ETHERNET: u32 = 6;
+        const WIFI_TYPE: u32 = 71;
+        for kind in [IF_TYPE_TUNNEL, IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL] {
+            assert_eq!(adapter_kind(kind, CARD), AdapterKind::Tunnel, "{kind}");
+        }
+        assert_eq!(adapter_kind(ETHERNET, 0), AdapterKind::Tunnel);
+        assert_eq!(adapter_kind(ETHERNET, CARD), AdapterKind::Other);
+        assert_eq!(adapter_kind(WIFI_TYPE, CARD), AdapterKind::Other);
+        assert_eq!(adapter_kind(ETHERNET, 0b001), AdapterKind::Other);
     }
 
     // Security rule, issue #265: an IPv6 destination follows the same rule

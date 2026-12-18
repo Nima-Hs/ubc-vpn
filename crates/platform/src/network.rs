@@ -462,7 +462,8 @@ pub trait Routes: Send + Sync {
 
     /// Which interface the OS would use to reach `dest`, by the same rule
     /// as [`Routes::uses_interface`] and [`Routes::uses_interface_v6`], so
-    /// that a message can name another VPN that holds the traffic.
+    /// that a message can name another VPN or adapter that holds the
+    /// traffic.
     ///
     /// `None` when no route matches, when the winning routes are on more
     /// than one interface, or when the table cannot be read. It is for
@@ -478,8 +479,22 @@ pub struct RouteOwner {
     /// Its name, as the other methods of [`Routes`] take it.
     pub interface: String,
     /// What the user knows it by: on Windows the adapter's description,
-    /// such as "Example VPN Virtual Adapter", and elsewhere its name.
+    /// such as "Example VPN Virtual Adapter", and elsewhere its name. It is
+    /// another program's text: show it only through [`crate::foreign_name`].
+    /// Empty when the system gives none.
     pub description: String,
+    /// Whether it is a VPN's kind of adapter.
+    pub kind: AdapterKind,
+}
+
+/// What kind of adapter a route leads to, as the kernel describes it, not
+/// by a name a user could choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdapterKind {
+    /// A tunnel, PPP or other virtual adapter, as another VPN's is.
+    Tunnel,
+    /// Ethernet, Wi-Fi or any other adapter.
+    Other,
 }
 
 /// The route protocol number Linux marks this product's routes with (see

@@ -33,7 +33,7 @@ use super::routes::{
     verdict, without_tunnels,
 };
 use crate::suite::{self, Foreign};
-use crate::{Dns, Error, LINUX_ROUTE_PROTOCOL, Routes, Verified};
+use crate::{AdapterKind, Dns, Error, LINUX_ROUTE_PROTOCOL, Routes, Verified};
 
 /// Names the one test a process started by [`as_root`] runs.
 const CHILD: &str = "UBC_VPN_ROUTES_TEST";
@@ -1218,6 +1218,34 @@ fn the_route_owner_is_the_kernels_choice_by_name() {
     assert_eq!(owner(Ok(blackhole), &links), None);
     let unreachable = std::io::Error::from_raw_os_error(libc::ENETUNREACH);
     assert_eq!(owner(Err(unreachable), &links), None);
+}
+
+// An adapter is a VPN's kind by what the kernel says of it, never its name:
+// no link layer, PPP, an IP tunnel, or made as a tunnel, as a TAP device
+// that says it is Ethernet is. Ethernet and Wi-Fi are not.
+#[test]
+fn a_tunnel_link_is_a_vpns_kind_by_its_type_not_its_name() {
+    let kind_of = |hardware: u16, made: Option<&str>| {
+        let mut one = link(3, IFF_UP | IFF_RUNNING);
+        one.name = "tun0".to_string();
+        one.hardware = hardware;
+        one.kind = made.map(str::to_string);
+        let through = Ok(route([0, 0, 0, 0], 1, Some(3), None));
+        owner(through, &[one]).map(|found| found.kind)
+    };
+    let tunnels = [
+        (netlink::ARPHRD_NONE, None),
+        (512, None),
+        (768, None),
+        (1, Some("tun")),
+        (netlink::ARPHRD_NONE, Some("wireguard")),
+    ];
+    for (hardware, made) in tunnels {
+        let found = kind_of(hardware, made);
+        assert_eq!(found, Some(AdapterKind::Tunnel), "{hardware} {made:?}");
+    }
+    assert_eq!(kind_of(1, None), Some(AdapterKind::Other), "named tun0");
+    assert_eq!(kind_of(1, Some("bridge")), Some(AdapterKind::Other));
 }
 
 // The same rule as the root test, without the kernel: a route through an

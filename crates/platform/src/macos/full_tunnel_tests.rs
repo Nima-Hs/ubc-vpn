@@ -22,8 +22,8 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use super::route_socket::{self, Change, Interface, Route, Route6};
 use super::routes::{
-    MacRoutes, OURS, Present, TABLE6_FAILS, Tables, counts, foreign_half, halves, ipv6_block,
-    owner, present, through, winners,
+    MacRoutes, OURS, Present, TABLE6_FAILS, Tables, adapter_kind, counts, foreign_half, halves,
+    ipv6_block, owner, present, through, winners,
 };
 use super::routes_tests::{
     Cleanup, DEADLINE, Outsider, UP, Utun, alone_as_root_in, dumped, find, index_of, interface, ip,
@@ -31,7 +31,7 @@ use super::routes_tests::{
 };
 use crate::journal::{Prefix, Row};
 use crate::suite::{self, Foreign};
-use crate::{Error, Ipv6Block, Mode, Platform, Routes, Verified};
+use crate::{AdapterKind, Error, Ipv6Block, Mode, Platform, Routes, Verified};
 
 const DST: libc::c_int = libc::RTA_DST;
 const GATEWAY: libc::c_int = libc::RTA_GATEWAY;
@@ -196,6 +196,18 @@ fn the_ipv6_check_judges_the_routes_that_count() {
     assert_eq!(named(&tie, "4000::1"), None);
     let unread: Tables<Prefix, Ipv6Addr> = Err(Error::PermissionDenied);
     assert_eq!(owner(unread, ip6("4000::1")), None);
+}
+
+// An adapter is a VPN's kind by the family of driver the kernel named it
+// for: a tunnel, IPsec or PPP one is; Ethernet, Wi-Fi and a bridge are not.
+#[test]
+fn a_tunnel_family_is_a_vpns_kind() {
+    for name in ["utun5", "ipsec0", "ppp0", "tun1", "tap0", "gif0"] {
+        assert_eq!(adapter_kind(name), AdapterKind::Tunnel, "{name}");
+    }
+    for name in ["en0", "en12", "bridge100", "awdl0", "utunx", "xutun1"] {
+        assert_eq!(adapter_kind(name), AdapterKind::Other, "{name}");
+    }
 }
 
 // Security rule: with IPv6 off on the tunnel, any IPv6 route elsewhere that
