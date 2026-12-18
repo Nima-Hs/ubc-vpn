@@ -18,9 +18,10 @@ import type { StartMode } from "./protocol/StartMode";
 /** Why a change to the profiles or the shared settings was not made. Nothing was changed. */
 export type ProfilesError = SettingsError | ProfileFailureCode;
 
-export type ProfilesResult =
-    | { ok: true; value: ProfilesView }
-    | { ok: false; error: ProfilesError };
+/** A change to the profiles or the shared settings that was not made. */
+export type ProfilesFailed = { ok: false; error: ProfilesError };
+
+export type ProfilesResult = { ok: true; value: ProfilesView } | ProfilesFailed;
 
 /** What the Settings screen can ask for. */
 export interface ProfilesApi {
