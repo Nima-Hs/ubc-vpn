@@ -13,9 +13,10 @@
 # CHANGELOG.md has a section for it. Unless DRY_RUN is true: the run is on
 # main; no tag vX.Y.Z points at another commit; unless the tag is already at
 # this commit, the squash-merged "chore(release): vX.Y.Z" commit is on main
-# since the last tag and every commit merged after it is of a type that
-# releases nothing (packaging/release/unpublished.sh), so the changelog still
-# says all the release holds; and the app trusts a real pair of update keys
+# since the last tag, every commit merged after it is of a type that
+# releases nothing and none is a revert (packaging/release/unpublished.sh),
+# and CHANGELOG.md is as that commit left it, so the changelog still says
+# what the release holds; and the app trusts a real pair of update keys
 # (app/scripts/check-release-keys.mjs), so the release can update itself.
 set -euo pipefail
 
@@ -55,7 +56,10 @@ if [ "$DRY_RUN" = false ]; then
       fail "main has no release commit for $tag since the last release. Prepare and merge the release first (Release (prepare))."
     read -r release_commit after <<<"$pending"
     [ "$after" -eq 0 ] ||
-      fail "$after commit(s) that release something were merged after the release commit for $tag ($release_commit), so its changelog would not say all it holds. Start Release (prepare) again: it prepares $tag again with them."
+      fail "$after commit(s) that release something or revert a change were merged after the release commit for $tag ($release_commit), so its changelog would not say what it holds. Start Release (prepare) again: it prepares $tag again with them."
+    # The changelog is the one the release pull request wrote.
+    git diff --quiet "$release_commit" HEAD -- CHANGELOG.md ||
+      fail "CHANGELOG.md changed after the release commit for $tag ($release_commit), and it is never edited by hand. Undo that change, or start Release (prepare) again."
     if [ "$release_commit" != "$(git rev-parse HEAD)" ]; then
       echo "Only commits that release nothing were merged after the release commit; publishing main as it is." >&2
     fi

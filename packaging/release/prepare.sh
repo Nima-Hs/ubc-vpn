@@ -82,7 +82,7 @@ if pending=$(GIT_CLIFF="$cliff" bash "$here/unpublished.sh" "$current" 2>/dev/nu
     say "unpublished=$current"
     exit 0
   fi
-  echo "v$current was prepared but not published, and $pending_count commit(s) that release something were merged since. Preparing it again with them." >&2
+  echo "v$current was prepared but not published, and $pending_count commit(s) that release something or revert a change were merged since. Preparing it again with them." >&2
 elif [ -n "$last" ]; then
   [ "$released" = "$current" ] ||
     fail "the files say $current but the last release is $last, and no unpublished release of $current is on main; versions are only changed by this script"
@@ -91,8 +91,24 @@ else
   [ "$current" = 0.1.0 ] || fail "there is no release yet, so the files must say 0.1.0, not $current"
 fi
 
+# Changes taken back since the last release are left out of the version and
+# the changelog: each commit a revert since then names with git's "This
+# reverts commit <sha>." line, if that commit is also since the last
+# release. A revert of an older release's change leaves that release's
+# section as it was.
+range=HEAD
+if [ -n "$last" ]; then range="$last..HEAD"; fi
+skip=()
+while IFS= read -r sha; do
+  if [ -n "$(git rev-list "$range" | grep -x "$sha")" ]; then
+    skip+=(--skip-commit "$sha")
+    echo "Leaving out $sha: it was reverted." >&2
+  fi
+done < <(git log --format=%B "$range" | sed -nE 's/^This reverts commit ([0-9a-f]{40})\.?$/\1/p' | LC_ALL=C sort -u)
+run_cliff() { "$cliff" ${skip[@]+"${skip[@]}"} "$@"; }
+
 # Only commits that release something are left after cliff.toml's filters.
-count=$("$cliff" --unreleased --context 2>/dev/null |
+count=$(run_cliff --unreleased --context 2>/dev/null |
   node -e 'const r = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(r.length === 0 ? 0 : r.length === 1 ? r[0].commits.length : -1)')
 [ "$count" -ge 0 ] || fail "git-cliff gave more than one unreleased release"
 if [ "$count" -eq 0 ]; then
@@ -101,7 +117,7 @@ if [ "$count" -eq 0 ]; then
   exit 0
 fi
 
-next=$("$cliff" --bumped-version 2>/dev/null)
+next=$(run_cliff --bumped-version 2>/dev/null)
 next=${next#v}
 [[ $next =~ $semver ]] || fail "git-cliff worked out a version that is not X.Y.Z"
 # <a> <b>: above, at or below 0 as a is newer than, the same as or older
@@ -147,7 +163,7 @@ if [ "$next" != "$current" ]; then
   fi
 fi
 
-"$cliff" --tag "v$next" --output CHANGELOG.md 2>/dev/null
+run_cliff --tag "v$next" --output CHANGELOG.md 2>/dev/null
 # One newline at the end, whatever the template leaves.
 node -e '
   const fs = require("fs");
