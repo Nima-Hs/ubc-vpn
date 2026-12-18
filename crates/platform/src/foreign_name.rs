@@ -19,7 +19,10 @@ const CUT: char = '…';
 ///   its name has spaces. Where a folder of the path is a profile root
 ///   ([`PROFILE_ROOTS`]), the file name is kept only when it is at least two
 ///   levels below that root, so that it is not a user's own folder;
-///   otherwise the whole path, and what follows it, becomes `…`.
+///   otherwise the whole path, and what follows it, becomes `…`. Empty and
+///   `.` folders are not counted, a DOS short name such as `DOCUME~1` counts
+///   as a profile root, and a path with a `..` folder anywhere in it is
+///   always dropped whole, as nothing can tell where it ends up.
 ///
 ///   A known limit: a relative path that starts inside a profile, such as
 ///   `Made Up Person\tool.exe`, cannot be told from other text, and the
@@ -63,14 +66,25 @@ fn without_folders(text: &str) -> String {
 }
 
 /// Whether the file name after `folders`, a path's folders, could be a
-/// user's own folder: it is less than two levels below a profile root.
+/// user's own folder: it is less than two levels below a profile root, or
+/// the path climbs with `..`, so its depth cannot be known.
 fn names_a_profile(folders: &str) -> bool {
-    let folders: Vec<&str> = folders.split(['\\', '/']).collect();
+    let folders: Vec<&str> = folders
+        .split(['\\', '/'])
+        .map(str::trim)
+        .filter(|folder| !folder.is_empty() && *folder != ".")
+        .collect();
+    if folders.contains(&"..") {
+        return true;
+    }
     let is_root = |folder: &&str| {
-        let folder = folder.trim();
-        PROFILE_ROOTS
-            .iter()
-            .any(|root| root.eq_ignore_ascii_case(folder))
+        let short = folder
+            .split_once('~')
+            .is_some_and(|(_, after)| after.starts_with(|one: char| one.is_ascii_digit()));
+        short
+            || PROFILE_ROOTS
+                .iter()
+                .any(|root| root.eq_ignore_ascii_case(folder))
     };
     // The file name is one level below the last folder, at `len`.
     let root = folders.iter().rposition(is_root);
@@ -144,6 +158,12 @@ mod tests {
             ("Rule /HOME/madeup/", "Rule "),
             (r"C:\Documents and Settings\madeup", "…"),
             (r"\\?\C:\Profiles\madeup", "…"),
+            (r"C:\Users\.\Made Up Person", "…"),
+            (r"C:\Users\\Made Up Person", "…"),
+            (r"C:\\Users\\Made Up Person", "…"),
+            (r"C:\Users\Public\..\Made Up Person", "…"),
+            (r"C:\Program Files\..\x.exe", "…"),
+            (r"C:\DOCUME~1\madeup", "…"),
             (r"C:\Users", "Users"),
             (r"C:\Users\Made Up Person\x.exe", "x.exe"),
             ("/home/madeup/bin/agent", "agent"),

@@ -51,6 +51,30 @@
       "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- foreign_name::tests::a_users_own_folder_below_a_profile_root_is_never_kept"
     },
     {
+      "expect" : "Made Up Person",
+      "file" : "crates/platform/src/foreign_name.rs",
+      "find" : "        .filter(|folder| !folder.is_empty() && *folder != \".\")\n",
+      "id" : "foreign-name-counts-empty-and-dot-folders",
+      "replace" : "",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- foreign_name::tests::a_users_own_folder_below_a_profile_root_is_never_kept"
+    },
+    {
+      "expect" : "Made Up Person",
+      "file" : "crates/platform/src/foreign_name.rs",
+      "find" : "    if folders.contains(&\"..\") {\n        return true;\n    }\n",
+      "id" : "foreign-name-follows-a-climbing-path",
+      "replace" : "",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- foreign_name::tests::a_users_own_folder_below_a_profile_root_is_never_kept"
+    },
+    {
+      "expect" : "madeup",
+      "file" : "crates/platform/src/foreign_name.rs",
+      "find" : "        short\n            || PROFILE_ROOTS\n",
+      "id" : "foreign-name-ignores-short-names",
+      "replace" : "        false\n            || PROFILE_ROOTS\n",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- foreign_name::tests::a_users_own_folder_below_a_profile_root_is_never_kept"
+    },
+    {
       "expect" : "a??b?c",
       "file" : "crates/platform/src/foreign_name.rs",
       "find" : "                | '\\u{E0000}'..='\\u{E007F}'\n",
