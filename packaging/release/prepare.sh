@@ -74,6 +74,7 @@ fi
 # main holds its "chore(release)" commit since the last tag. It is
 # prepared again, with what was merged since.
 here=$(cd "$(dirname "$0")" && pwd)
+pending_commit=
 if pending=$(GIT_CLIFF="$cliff" bash "$here/unpublished.sh" "$current" 2>/dev/null); then
   read -r pending_commit pending_count <<<"$pending"
   if [ "$pending_count" -eq 0 ]; then
@@ -94,17 +95,33 @@ fi
 # Changes taken back since the last release are left out of the version and
 # the changelog: each commit a revert since then names with git's "This
 # reverts commit <sha>." line, if that commit is also since the last
-# release. A revert of an older release's change leaves that release's
-# section as it was.
+# release. Only a commit whose own subject is a revert (the subjects
+# unpublished.sh counts) can name one, so the line quoted in another
+# commit's message leaves nothing out. A revert of an older release's change
+# leaves that release's section as it was.
+#
+# A known limit: reverting the revert puts the change back in the code but
+# not in the changelog. The first revert still names the original commit, so
+# that commit stays left out, and the revert of the revert releases nothing
+# by its type.
 range=HEAD
 if [ -n "$last" ]; then range="$last..HEAD"; fi
+revert_subject='^(revert(\([^)]*\))?!?: |Revert ")'
+# Prints the full SHA of each commit that a revert in $range names, once each.
+reverted_commits() {
+  local commit subject
+  git log --format='%H %s' "$range" | while read -r commit subject; do
+    [[ $subject =~ $revert_subject ]] || continue
+    git log -1 --format=%B "$commit" | sed -nE 's/^This reverts commit ([0-9a-f]{40})\.?$/\1/p'
+  done | LC_ALL=C sort -u
+}
 skip=()
 while IFS= read -r sha; do
   if [ -n "$(git rev-list "$range" | grep -x "$sha")" ]; then
     skip+=(--skip-commit "$sha")
     echo "Leaving out $sha: it was reverted." >&2
   fi
-done < <(git log --format=%B "$range" | sed -nE 's/^This reverts commit ([0-9a-f]{40})\.?$/\1/p' | LC_ALL=C sort -u)
+done < <(reverted_commits)
 run_cliff() { "$cliff" ${skip[@]+"${skip[@]}"} "$@"; }
 
 # Only commits that release something are left after cliff.toml's filters.
@@ -127,6 +144,14 @@ compare() {
     const [a, b] = process.argv.slice(1).map((v) => v.split(".").map(Number));
     console.log(a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);' "$1" "$2"
 }
+# An unpublished release is prepared again at the higher of the version
+# worked out now and the one it already has. Leaving out a reverted change
+# can lower the bump (a reverted "feat!", then a "fix"), and the files'
+# version never goes down: SemVer allows a version that skips one.
+if [ -n "$pending_commit" ] && [ "$(compare "$next" "$current")" -lt 0 ]; then
+  echo "Keeping $current, the version v$current was prepared at; what is left since ${last:-the start} alone would make $next." >&2
+  next=$current
+fi
 if [ -n "$last" ]; then
   [ "$(compare "$next" "$released")" -gt 0 ] || fail "the next version, $next, is not newer than $last"
   # An unpublished release is never prepared again at a lower version.

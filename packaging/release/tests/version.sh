@@ -253,6 +253,24 @@ commit "fix: stop a leak"
 expect 0.1.2
 has "- add a screen ([#3](https://github.com/Nima-Hs/ubc-vpn/pull/3))"
 
+start "unpublished breaking change, reverted, then a fix: keeps its version" 0.1.0
+commit "feat!: drop a setting (#3)"
+reverted=$(git rev-parse HEAD)
+expect 0.2.0
+merge_release 0.2.0
+commit $'revert: drop a setting (#4)\n\nThis reverts commit '"$reverted"'.'
+commit "fix: stop a leak (#5)"
+expect 0.2.0
+lacks "drop a setting"
+has "- stop a leak ([#5](https://github.com/Nima-Hs/ubc-vpn/pull/5))"
+
+start "the revert line in a commit that is not a revert leaves nothing out" 0.1.0
+commit "feat: add a screen (#3)"
+quoted=$(git rev-parse HEAD)
+commit $'fix: stop a leak (#4)\n\nThis reverts commit '"$quoted"'.'
+expect 0.1.1
+has "- add a screen ([#3](https://github.com/Nima-Hs/ubc-vpn/pull/3))"
+
 start "unpublished first release, then a feature" none
 commit "feat: connect"
 expect 0.1.0
