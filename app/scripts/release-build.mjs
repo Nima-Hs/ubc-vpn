@@ -13,15 +13,21 @@ export const RELEASE_BANNER = "// ubc-vpn: release build";
 
 /**
  * The build plugin that puts the mark on the first line of the main process's
- * entry file. A plugin, not Rollup's `output.banner`, which electron-vite's
- * main preset does not pass on.
+ * entry file. It adds it to the finished file, after every other plugin has
+ * run: Vite's own last step reprints each file with esbuild, which drops
+ * comments, so neither Rollup's `output.banner` nor `renderChunk` keeps it.
  */
 export function releaseMark() {
     return {
         name: "ubc-vpn:release-mark",
         apply: "build",
-        renderChunk(code, chunk) {
-            return chunk.isEntry ? { code: `${RELEASE_BANNER}\n${code}`, map: null } : null;
+        enforce: "post",
+        generateBundle(_options, bundle) {
+            for (const file of Object.values(bundle)) {
+                if (file.type === "chunk" && file.isEntry) {
+                    file.code = `${RELEASE_BANNER}\n${file.code}`;
+                }
+            }
         },
     };
 }

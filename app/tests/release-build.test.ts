@@ -79,9 +79,11 @@ describe("a release build", () => {
 });
 
 describe("the build's mark", () => {
+    type Chunk = { type: string; isEntry?: boolean; code?: string };
     type Plugin = {
         name: string;
-        renderChunk: (code: string, chunk: { isEntry: boolean }) => { code: string } | null;
+        enforce?: string;
+        generateBundle: (options: unknown, bundle: Record<string, Chunk>) => void;
     };
     const plugins = (mode: string): Plugin[] => {
         const made = typeof config === "function" ? config({ mode, command: "build" }) : config;
@@ -93,11 +95,18 @@ describe("the build's mark", () => {
     it("is put on the main process only in a release build", () => {
         expect(plugins("release")).toHaveLength(1);
         const mark = plugins("release")[0] as Plugin;
-        expect(mark.renderChunk('"use strict";\n', { isEntry: true })?.code).toBe(
-            `${RELEASE_BANNER}\n"use strict";\n`,
-        );
+        // After every other plugin, on the finished files.
+        expect(mark.enforce).toBe("post");
+        const bundle: Record<string, Chunk> = {
+            "index.js": { type: "chunk", isEntry: true, code: '"use strict";\n' },
+            "chunks/ipc.js": { type: "chunk", isEntry: false, code: '"use strict";\n' },
+            "icon.png": { type: "asset" },
+        };
+        mark.generateBundle({}, bundle);
+        expect(bundle["index.js"]?.code).toBe(`${RELEASE_BANNER}\n"use strict";\n`);
         // Only on the entry file, which check-package reads.
-        expect(mark.renderChunk('"use strict";\n', { isEntry: false })).toBeNull();
+        expect(bundle["chunks/ipc.js"]?.code).toBe('"use strict";\n');
+        expect(bundle["icon.png"]?.code).toBeUndefined();
         for (const mode of ["production", "development", "demo"]) {
             expect(plugins(mode), mode).toEqual([]);
         }
