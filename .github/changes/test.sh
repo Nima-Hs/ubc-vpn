@@ -61,6 +61,12 @@ reaches "the dependency rules reach the dependency checks" "deps=true" deny.toml
 reaches "the toolchain reaches everything Rust" "$three rust=true deps=true" rust-toolchain.toml
 reaches "CI's own files reach everything" "$everything $three" .github/ran/engine/macos/device.txt
 reaches "a workflow reaches everything" "$everything" .github/workflows/platform-unix.yml
+reaches "how releases are made reaches the CI scripts' checks alone" \
+  'linux=false windows=false macos=false rust=false deps=false scripts=true runners=[]' \
+  cliff.toml packaging/release/prepare.sh packaging/release/tests/version.sh \
+  .github/workflows/release-prepare.yml .github/workflows/release-check.yml CHANGELOG.md
+reaches "a workflow named like a release one elsewhere reaches everything" "$everything" \
+  .github/actions/release-x/action.yml packaging/release.sh
 reaches "shared native code reaches all three and the Rust tests" "$three rust=true deps=false scripts=false" native/probe/probe.c
 reaches "an unknown path reaches every check" "$everything $three" tools/new.sh
 reaches "Cargo's own settings reach the dependency checks" "$everything" .cargo/config.toml

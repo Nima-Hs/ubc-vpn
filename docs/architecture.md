@@ -145,9 +145,25 @@ The look is a clean dark theme, and dark is the default. Every colour, size, rad
 - **Installers:** built with `electron-builder`. A setup `.exe` on Windows, a `.pkg` on macOS, a `.deb` and `.rpm` on Linux. Each installs the app and the service together.
 - **User data:** settings and the saved password stay in the user's profile and keyring.
 - **Updates:** a new installer, with one admin prompt. The app finds, checks and runs it; see [Updates](#updates).
-- **Releases:** the version and changelog are computed from commit messages with `git-cliff`. A workflow prepares the release as a branch, the maintainer opens it as a pull request, and after merging starts the publish workflow by hand. That workflow builds on three OSes with no write access, then a separate final step creates the tag, checksums, build attestations and the GitHub release. No bot credential is stored.
+- **Releases:** the version and changelog are computed from commit messages with `git-cliff`. A workflow prepares the release as a branch, the maintainer opens it as a pull request, and after merging starts the publish workflow by hand. That workflow builds on three OSes with no write access, then a separate final step creates the tag, checksums, build attestations and the GitHub release. No bot credential is stored. See [Releases](#releases).
 
-The release workflows are added before the first release, not now.
+### Releases
+
+Status: preparing a release is built; publishing it and signing its update list come next.
+
+**Preparing.** The maintainer starts Release (prepare) (`.github/workflows/release-prepare.yml`) on `main`. It runs `packaging/release/prepare.sh`, which:
+
+1. requires a clean checkout with its whole history, and that `Cargo.toml`'s workspace version and `app/package.json`'s agree with each other and with the last `vX.Y.Z` tag (`0.1.0` before the first release), so a version changed by hand stops it;
+2. asks `git-cliff` (settings in `cliff.toml`) for the commits since that tag that release something. With none, it says there is nothing to release and changes nothing;
+3. asks `git-cliff` for the next version. `cliff.toml` puts the table in `.claude/rules/workflow.md` into its terms: only `feat`, `fix`, `perf`, `refactor` and breaking changes of any type are kept; before 1.0.0 a breaking change bumps the minor version and everything else the patch; from 1.0.0 a breaking change bumps the major and `feat` the minor. The first release is 0.1.0;
+4. sets the version in `Cargo.toml` (every crate takes it from there), in `Cargo.lock` with `cargo update --workspace`, and in `app/package.json`, and checks nothing else changed;
+5. writes `CHANGELOG.md` again from the whole history: Keep a Changelog 1.1.0, with Added (`feat`), Changed (`perf`, `refactor`, and breaking changes of other types) and Fixed (`fix`), each breaking change marked, pull request numbers linked, and a link to each release.
+
+The workflow then commits `chore(release): vX.Y.Z` on a new branch, `chore/release-vX.Y.Z`, and pushes that branch only, with the run's own token. It stops if the branch or the tag exists. The maintainer opens the pull request from the link it gives, CI runs on it like any other, and it is squash-merged. A `chore` commit releases nothing, so the next release starts after it.
+
+Nothing else changes a version or the changelog. `git-cliff` is pinned by version and by the SHA-256 of its release files (`packaging/release/git-cliff.pin`, `install-git-cliff.sh`). It was chosen over release-please, which needs a token that can open pull requests and keeps its own state files, and over semantic-release, which publishes as it computes and brings a tree of npm plugins: `git-cliff` is one program that only reads the history.
+
+**Checked by CI.** Release (check) (`.github/workflows/release-check.yml`) runs on a pull request that changes `cliff.toml`, `CHANGELOG.md`, `packaging/release/` or a release workflow. It runs `packaging/release/tests/version.sh`, which builds small repositories with made-up commits and checks each row of the table, the sections and what `prepare.sh` refuses, then prepares a release from the real history and shows its changelog section. It pushes and builds nothing.
 
 ## Updates
 

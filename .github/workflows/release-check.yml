@@ -1,0 +1,65 @@
+name: Release (check)
+
+# A dry run of preparing a release, for pull requests that change how
+# releases are made. It checks the version rules and the changelog on
+# made-up histories (packaging/release/tests/version.sh), then prepares the
+# next release from the real history of this pull request's merge commit
+# and shows the result. It builds nothing, pushes nothing and tags nothing.
+
+on:
+  pull_request:
+    paths:
+      - cliff.toml
+      - CHANGELOG.md
+      - packaging/release/**
+      - .github/workflows/release*.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dry-run:
+    name: version and changelog (dry run)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: app/.node-version
+          package-manager-cache: false
+      - name: Install the pinned Rust toolchain
+        timeout-minutes: 5
+        run: rustup toolchain install
+      - name: Install the pinned git-cliff
+        run: echo "GIT_CLIFF=$(packaging/release/install-git-cliff.sh "$RUNNER_TEMP/git-cliff")" >>"$GITHUB_ENV"
+      - name: The version rules and the changelog, on made-up histories
+        run: packaging/release/tests/version.sh
+      - name: Prepare the next release from the real history
+        id: prepare
+        run: packaging/release/prepare.sh
+      - name: Show what a release would hold
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+          RELEASE: ${{ steps.prepare.outputs.release }}
+        run: |
+          git status --short
+          {
+            if [ "$RELEASE" = true ]; then
+              echo "## A release prepared now would be v$VERSION"
+              echo
+              # Its own section of the changelog, up to the next release's.
+              awk -v head="## [$VERSION] - " 'index($0, head) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md
+            else
+              echo "Nothing would be released now."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"

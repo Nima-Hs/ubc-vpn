@@ -1,0 +1,89 @@
+name: Release (prepare)
+
+# Prepares the next release as a branch, started by hand on main. It works
+# out the version from the commits since the last release, sets it in
+# Cargo.toml, Cargo.lock and app/package.json, writes CHANGELOG.md
+# (packaging/release/prepare.sh), and pushes one commit,
+# "chore(release): vX.Y.Z", to the branch chore/release-vX.Y.Z. The
+# maintainer opens the pull request from it, so CI runs on it as on any
+# other, and squash-merges it. The Release workflow then publishes it.
+#
+# It never pushes to main and never tags: it pushes only that new branch,
+# and stops if the branch already exists. Its token is the run's own and
+# ends with the run; no bot credential is stored.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-prepare
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Only to push the release branch.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history and its tags: the changelog covers every release.
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: app/.node-version
+          package-manager-cache: false
+      # cargo writes the workspace crates' new version into Cargo.lock; it
+      # builds nothing.
+      - name: Install the pinned Rust toolchain
+        timeout-minutes: 5
+        run: rustup toolchain install
+      - name: Install the pinned git-cliff
+        run: echo "GIT_CLIFF=$(packaging/release/install-git-cliff.sh "$RUNNER_TEMP/git-cliff")" >>"$GITHUB_ENV"
+      - name: Work out the version and write the changelog
+        id: prepare
+        run: packaging/release/prepare.sh
+      - name: Push the release branch
+        if: steps.prepare.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          branch="chore/release-v$VERSION"
+          if git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null; then
+            echo "::error::$branch already exists. Merge or delete it, then run this again."
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::v$VERSION is already released."
+            exit 1
+          fi
+          git switch --create "$branch"
+          git add CHANGELOG.md Cargo.toml Cargo.lock app/package.json
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --quiet -m "chore(release): v$VERSION"
+          # The token goes to git through its environment, never a command line.
+          git -c credential.helper= \
+            -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' \
+            push origin "refs/heads/$branch:refs/heads/$branch"
+          {
+            echo "## Release v$VERSION is prepared"
+            echo
+            echo "Open the pull request from \`$branch\` with the title \`chore(release): v$VERSION\`:"
+            echo "https://github.com/$REPO/compare/main...$branch?expand=1"
+            echo
+            echo "Once it is merged, start the Release workflow on main."
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: Nothing to release
+        if: steps.prepare.outputs.release != 'true'
+        run: echo "Nothing to release since the last release." >>"$GITHUB_STEP_SUMMARY"

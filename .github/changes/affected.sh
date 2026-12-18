@@ -43,6 +43,9 @@ else
     path=${path%$'\r'}
     case $path in
       "") ;;
+      # How a release is prepared and published. Release (check) tests it;
+      # nothing else builds, tests or ships it.
+      cliff.toml | packaging/release/* | .github/workflows/release-*.yml) scripts=true ;;
       .github/*) everything ;;
       *.md | docs/* | LICENSE*) ;;
       Cargo.toml | Cargo.lock | */Cargo.toml | deny.toml | rust-toolchain.toml)
