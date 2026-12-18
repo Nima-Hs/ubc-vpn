@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "electron-vite";
+import { releaseMark } from "./scripts/release-build.mjs";
 
 const shared = resolve(__dirname, "src/shared");
 
@@ -22,8 +23,8 @@ export default defineConfig(({ mode }) => {
         // later the profiles. On in every build since the client's commands
         // for it arrived (#208); the demo build has a fake of its own.
         __SETTINGS__: JSON.stringify(true),
-        // Only the build an installer is made from (`pnpm package:win`, with
-        // `--mode release`). The updater needs it as well as an installed
+        // Only the build an installer is made from (`pnpm package:<system>`,
+        // with `--mode release`). The updater needs it as well as an installed
         // app: `ELECTRON_FORCE_IS_PACKAGED` makes any run look installed, so
         // that alone must never let a test or development run reach GitHub
         // or the updates folder.
@@ -32,6 +33,10 @@ export default defineConfig(({ mode }) => {
     return {
         main: {
             define,
+            // A release build's mark, which `scripts/check-package.mjs`
+            // requires, so no installer is made from a build that would never
+            // check for updates.
+            plugins: mode === "release" ? [releaseMark()] : [],
             resolve: { alias: { "@shared": shared } },
         },
         preload: {
