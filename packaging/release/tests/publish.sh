@@ -167,20 +167,24 @@ chmod +x "$work/bin/gh"
 commit_sha=0123456789abcdef0123456789abcdef01234567
 publish() {
   PATH="$work/bin:$PATH" GH_STATE="$work/gh" GH_TOKEN=x GITHUB_REPOSITORY=o/r GITHUB_SHA=$commit_sha \
-    bash "$root/packaging/release/publish.sh" "$v" "$work/out"
+    bash "$root/packaging/release/publish.sh" "$v" "$work/out" "$work/list/update-list.json"
 }
 fresh() {
   rm -rf "$work/gh"
   mkdir -p "$work/gh"
   built
   assemble "$v" >/dev/null
+  rm -rf "$work/list"
+  mkdir "$work/list"
+  echo "{}" >"$work/list/update-list.json"
 }
 
 fresh
 passes "tags the commit and publishes every file" publish
 [ "$(cat "$work/gh/tag")" = "$commit_sha" ] || bad "the tag is not at the release commit"
 [ "$(cat "$work/gh/release")" = false ] || bad "the release is still a draft"
-[ "$(find "$work/gh/assets" -type f | wc -l)" -eq 8 ] || bad "the release should hold 7 files and SHA256SUMS"
+[ "$(find "$work/gh/assets" -type f | wc -l)" -eq 9 ] || bad "the release should hold 7 files, SHA256SUMS and the list"
+[ -f "$work/gh/assets/update-list.json" ] || bad "the release has no update-list.json"
 refuses "a release that is already published" publish
 
 fresh
@@ -193,6 +197,24 @@ echo "$commit_sha" >"$work/gh/tag"
 echo true >"$work/gh/release"
 passes "a run that stopped part way is taken up" publish
 [ "$(cat "$work/gh/release")" = false ] || bad "the release taken up is still a draft"
+
+fresh
+mv "$work/list/update-list.json" "$work/list/list.json"
+refuses "a list not named as the app asks for it"   env PATH="$work/bin:$PATH" GH_STATE="$work/gh" GH_TOKEN=x GITHUB_REPOSITORY=o/r GITHUB_SHA=$commit_sha   bash "$root/packaging/release/publish.sh" "$v" "$work/out" "$work/list/list.json"
+
+# --- check-files.sh -------------------------------------------------------------
+
+check() { bash "$root/packaging/release/check-files.sh" "$work/out" "$(sha256sum "$work/out/SHA256SUMS" | cut -d" " -f1)"; }
+fresh
+passes "the assembled files pass" check
+fresh
+echo changed >>"$work/out/ubc-vpn-$v-arm64.pkg"
+refuses "a changed file" check
+fresh
+echo extra >"$work/out/extra.txt"
+refuses "a file SHA256SUMS does not list" check
+fresh
+refuses "a SHA256SUMS other than assemble's" bash "$root/packaging/release/check-files.sh" "$work/out" "$(printf "%064d" 0)"
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed" >&2

@@ -257,6 +257,29 @@ To try the whole build without publishing, start **Release** with "dry run" tick
 
 The `release` environment is set up once, in the repository's Settings, Environments: add the environment `release`, tick "Required reviewers" with yourself, leave "Prevent self-review" unticked so you can approve your own run, and under "Deployment branches and tags" choose "Selected branches and tags" and add the branch `main` and the tag pattern `v*`.
 
+### Release keys
+
+Every release carries `update-list.json`, signed with a pair of keys, one Ed25519 and one ML-DSA-87 (`docs/architecture.md`, "The keys"). Only the owner makes and holds the private keys; no agent, pull request or log ever sees them. The app carries only the public keys, in `app/src/main/update/keys.ts`. The Release workflow refuses to build a release while that file holds the placeholder, and stops at signing if the secret is missing.
+
+**Making the pair, once.** On your own computer, with the Node version in `app/.node-version` (24.8 or later):
+
+1. `node packaging/update/make-keys.mjs <path>/ubc-vpn-release-keys.pem`, with a path outside the repository. It writes both private keys to that new file, readable only by you, and prints the public pair for `keys.ts` and the pair's id. It refuses a file that exists.
+2. Put the printed pair in `TRUSTED_KEYS` in `app/src/main/update/keys.ts` in place of the placeholder, and merge that as a pull request (`feat(app): trust the release update keys`). `cd app && pnpm check:release` passes once it is there.
+3. Add the secret: Settings, Environments, `release` (set up as above), "Add environment secret", name `UPDATE_SIGNING_KEYS`, value the whole text of the `.pem` file, both keys. Copy it with `Get-Content -Raw <file> | Set-Clipboard` on Windows, `pbcopy < <file>` on macOS or `xclip -selection clipboard < <file>` on Linux, never by printing it in a terminal, and clear the clipboard after, and its history if your system keeps one (Windows: Win+V). Never add it as a repository or organisation secret: only the environment limits it to `main` and `v*` and asks for your approval.
+4. Keep the `.pem` file in an offline backup you trust, such as an encrypted USB drive or your password manager, and delete it from the computer. If both copies are lost, the next release must change keys as below, and installed apps cannot update to it by themselves.
+
+**Changing the pair.** Whether it is routine or a key may have leaked, the whole pair changes, never one half:
+
+1. Make a new pair as in step 1, into a new file.
+2. Add it to `TRUSTED_KEYS` as a second entry, keeping the old pair, and merge that. `pnpm check:release` fails if a key appears twice.
+3. Release, still signed with the old pair: leave the secret as it is. Every installed app takes this version, and from then on trusts both pairs.
+4. Once most installed apps have that version, replace `UPDATE_SIGNING_KEYS` with the new file's text. Releases from then on are signed with the new pair.
+5. In a later release, remove the old pair from `TRUSTED_KEYS`. After a leak, do steps 2 to 5 as soon as you can: until the old pair is removed and that release is installed, whoever has the old keys can sign a list those apps accept.
+
+An app that only trusts the old pair cannot take a list signed with the new one, so never skip step 3.
+
+### git-cliff
+
 The changelog and version come from [git-cliff](https://git-cliff.org) (MIT OR Apache-2.0), a release tool that is never shipped. Its version and the SHA-256 of its Linux, macOS (Apple silicon) and Windows release files are pinned in `packaging/release/git-cliff.pin`; `packaging/release/install-git-cliff.sh <folder>` downloads the file for your system, stops if its SHA-256 differs, and prints the program's path. Dependabot does not update it: to move to a newer release at least two weeks old, change the version and the three checksums. To see what a release would hold, on a clean checkout of `main` with its tags:
 
 ```sh
