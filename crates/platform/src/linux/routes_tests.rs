@@ -29,8 +29,8 @@ use super::netlink::{
     RT_TABLE_MAIN, RTN_UNICAST, Route,
 };
 use super::routes::{
-    LinuxRoutes, Present, dns_servers_beside, is_ours, local_network_holding, present, verdict,
-    without_tunnels,
+    LinuxRoutes, Present, dns_servers_beside, is_ours, local_network_holding, owner, present,
+    verdict, without_tunnels,
 };
 use crate::suite::{self, Foreign};
 use crate::{Dns, Error, LINUX_ROUTE_PROTOCOL, Routes, Verified};
@@ -1201,6 +1201,23 @@ fn a_failed_question_is_unknown_never_no() {
     let through = |oif| Ok(route([198, 51, 100, 9], 32, Some(oif), None));
     assert_eq!(verdict(through(2), 2, &links), Verified::Yes);
     assert_eq!(verdict(through(3), 2, &links), Verified::No);
+}
+
+// A message names the interface of the kernel's own choice of route, and
+// nothing when there is no unicast route or its interface is unknown.
+#[test]
+fn the_route_owner_is_the_kernels_choice_by_name() {
+    let links = [link(2, IFF_UP | IFF_RUNNING), link(3, IFF_UP | IFF_RUNNING)];
+    let through = |oif| Ok(route([0, 0, 0, 0], 1, oif, None));
+    let named = owner(through(Some(3)), &links).map(|one| (one.interface, one.description));
+    assert_eq!(named, Some(("if3".to_string(), "if3".to_string())));
+    assert_eq!(owner(through(Some(9)), &links), None);
+    assert_eq!(owner(through(None), &links), None);
+    let mut blackhole = route([0, 0, 0, 0], 1, Some(3), None);
+    blackhole.kind = RTN_UNICAST + 5;
+    assert_eq!(owner(Ok(blackhole), &links), None);
+    let unreachable = std::io::Error::from_raw_os_error(libc::ENETUNREACH);
+    assert_eq!(owner(Err(unreachable), &links), None);
 }
 
 // The same rule as the root test, without the kernel: a route through an

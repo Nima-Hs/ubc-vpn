@@ -23,7 +23,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use super::route_socket::{self, Change, Interface, Route, Route6};
 use super::routes::{
     MacRoutes, OURS, Present, TABLE6_FAILS, Tables, counts, foreign_half, halves, ipv6_block,
-    present, through, winners,
+    owner, present, through, winners,
 };
 use super::routes_tests::{
     Cleanup, DEADLINE, Outsider, UP, Utun, alone_as_root_in, dumped, find, index_of, interface, ip,
@@ -184,6 +184,18 @@ fn the_ipv6_check_judges_the_routes_that_count() {
     assert_eq!(check(&tie, "4000::1"), Verified::Unknown);
     let unread: Tables<Prefix, Ipv6Addr> = Err(Error::PermissionDenied);
     assert_eq!(through(unread, ip6("4000::1"), "utun5"), Verified::Unknown);
+
+    // A message names the interface the same winners go out of, and none
+    // on a tie or when nothing could be read.
+    let named = |table: &[Route6], dest: &str| {
+        let read: Tables<_, _> = Ok((table.to_vec(), interfaces()));
+        owner(read, ip6(dest)).map(|one| (one.interface, one.description))
+    };
+    let utun5 = Some(("utun5".to_string(), "utun5".to_string()));
+    assert_eq!(named(&table, "4000::1"), utun5);
+    assert_eq!(named(&tie, "4000::1"), None);
+    let unread: Tables<Prefix, Ipv6Addr> = Err(Error::PermissionDenied);
+    assert_eq!(owner(unread, ip6("4000::1")), None);
 }
 
 // Security rule: with IPv6 off on the tunnel, any IPv6 route elsewhere that
