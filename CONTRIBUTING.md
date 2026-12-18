@@ -250,7 +250,12 @@ Never change a version number or `CHANGELOG.md` by hand, and never make a tag yo
 
 1. In the repository's Actions tab, start **Release (prepare)** on `main`. It works out the next version from the commits since the last release, as `.claude/rules/workflow.md` says, and pushes a branch `chore/release-vX.Y.Z` with that version in `Cargo.toml`, `Cargo.lock` and `app/package.json` and the new `CHANGELOG.md`. If only types that release nothing were merged, it says so and pushes nothing.
 2. Open the pull request from the link in the run's summary, titled `chore(release): vX.Y.Z`. Read the changelog section; if a line is wrong, the commit title was wrong, and that is fixed in the history's next release, not by editing the file.
-3. Squash-merge it when CI is green.
+3. Squash-merge it when CI is green, and merge nothing else until it is published.
+4. Start **Release** on `main` with "dry run" unticked. It builds and tests every installer from that commit (about as long as the installer workflows on `main`), then waits for you to approve the `release` environment. Once approved, it tags `vX.Y.Z`, records build attestations, and publishes the GitHub release with the installers, the source of their LGPL libraries, `SHA256SUMS` and the changelog section. If it stops part way, start it again: it takes up where it stopped.
+
+To try the whole build without publishing, start **Release** with "dry run" ticked, on any branch. It needs no release commit, no environment and no keys, and keeps an unsigned draft as the run's `release-draft` artifact.
+
+The `release` environment is set up once, in the repository's Settings, Environments: add the environment `release`, tick "Required reviewers" with yourself, leave "Prevent self-review" unticked so you can approve your own run, and under "Deployment branches and tags" choose "Selected branches and tags" and add the branch `main` and the tag pattern `v*`.
 
 The changelog and version come from [git-cliff](https://git-cliff.org) (MIT OR Apache-2.0), a release tool that is never shipped. Its version and the SHA-256 of its Linux, macOS (Apple silicon) and Windows release files are pinned in `packaging/release/git-cliff.pin`; `packaging/release/install-git-cliff.sh <folder>` downloads the file for your system, stops if its SHA-256 differs, and prints the program's path. Dependabot does not update it: to move to a newer release at least two weeks old, change the version and the three checksums. To see what a release would hold, on a clean checkout of `main` with its tags:
 

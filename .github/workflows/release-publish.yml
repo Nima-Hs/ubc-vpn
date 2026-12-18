@@ -1,0 +1,167 @@
+name: Release
+
+# Publishes the release that a merged "chore(release): vX.Y.Z" pull request
+# prepared (Release (prepare)). Started by hand on main, after that pull
+# request is merged and while it is still main's newest commit.
+#
+# 1. plan: checks main's newest commit is that release commit, that
+#    Cargo.toml, app/package.json and CHANGELOG.md all name the version,
+#    and that the tag does not exist yet.
+# 2. The three installer workflows, called as they are, build and test the
+#    Windows setup program, the macOS package and the Linux packages from
+#    that commit, with the source of their LGPL libraries. They have no
+#    write access.
+# 3. assemble: gathers the installers and source bundles, checks each is
+#    for this version, and writes SHA256SUMS. Its files go on as one
+#    artifact, and the SHA-256 of SHA256SUMS as a job output.
+# 4. publish, only with dry_run off and after the owner approves the
+#    `release` environment: checks every file against SHA256SUMS and
+#    SHA256SUMS against assemble's output, records build attestations,
+#    tags the commit vX.Y.Z and creates the GitHub release with the files
+#    and the changelog's section as its notes.
+#
+# A dry run does steps 1 to 3 on any branch and keeps the result as the
+# workflow artifact "release-draft": an unsigned draft. It tags and
+# publishes nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and assemble only; tag and publish nothing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: app/.node-version
+          package-manager-cache: false
+      - name: What is released
+        id: plan
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: packaging/release/plan.sh
+      - name: Keep the release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: plan
+    uses: ./.github/workflows/installer-windows.yml
+    permissions:
+      contents: read
+      actions: read
+
+  macos:
+    needs: plan
+    uses: ./.github/workflows/installer-macos.yml
+    permissions:
+      contents: read
+      actions: read
+
+  linux:
+    needs: plan
+    uses: ./.github/workflows/installer-linux.yml
+    permissions:
+      contents: read
+      actions: read
+
+  assemble:
+    needs: [plan, windows, macos, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      sums: ${{ steps.assemble.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download what the installer workflows built
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ubc-vpn-*
+          path: ${{ runner.temp }}/built
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/built/notes
+      - name: Gather the release's files
+        id: assemble
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: packaging/release/assemble.sh "$VERSION" "$RUNNER_TEMP/built" "$RUNNER_TEMP/release"
+      - name: Keep the draft
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-draft
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [plan, assemble]
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The owner approves every run that gets this far.
+    environment: release
+    permissions:
+      # The tag and the release.
+      contents: write
+      # Build attestations.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-draft
+          path: ${{ runner.temp }}/release
+      - name: Every file is the one assemble wrote
+        working-directory: ${{ runner.temp }}/release
+        env:
+          SUMS: ${{ needs.assemble.outputs.sums }}
+        run: |
+          [ "$(sha256sum SHA256SUMS | cut -d' ' -f1)" = "$SUMS" ]
+          sha256sum --check --strict SHA256SUMS
+          # Nothing but the files SHA256SUMS lists, the notes and itself.
+          [ "$(find . -type f | sed 's|^\./||' | LC_ALL=C sort)" = \
+            "$( (cut -d' ' -f3 SHA256SUMS; echo SHA256SUMS; echo release-notes.md) | LC_ALL=C sort)" ]
+      - name: Record how each file was built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/release/SHA256SUMS
+      - name: Tag and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: packaging/release/publish.sh "$VERSION" "$RUNNER_TEMP/release"
