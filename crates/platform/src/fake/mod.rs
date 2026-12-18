@@ -397,7 +397,9 @@ impl Fake {
     /// of `kind`.
     pub fn set_adapter(&self, interface: &str, description: &str, kind: AdapterKind) {
         let adapter = (description.to_string(), kind);
-        self.state().described.insert(interface.to_string(), adapter);
+        self.state()
+            .described
+            .insert(interface.to_string(), adapter);
     }
 
     /// Every [`Routes::configure_tunnel`] call so far with its arguments, in
