@@ -274,13 +274,31 @@ impl Machine {
         let split = verify(&*self.routes, &*self.dns, &expected).map_err(failed)?;
         let catch_all = match applied.ipv6 {
             Some(ipv6) => {
+                // Only this check's reason is logged.
+                self.dns.take_dns_block_miss();
                 let checked = verify_full(&*self.routes, &*self.dns, &expected, ipv6);
+                if checked.is_err() {
+                    self.say_block_miss();
+                }
                 Some(checked.map_err(failed)?)
             }
             None => None,
         };
         also(&expected).map_err(failed)?;
         Ok(Checked { split, catch_all })
+    }
+
+    /// Logs why the last check of the block of DNS outside the tunnel did
+    /// not answer yes, where the OS says. Nothing when it did.
+    ///
+    /// The reason is kept in one slot for the whole process. That is safe
+    /// because only this worker's thread checks the block, one check at a
+    /// time, so the slot holds the reason of the check just made.
+    pub(crate) fn say_block_miss(&self) {
+        if let Some(why) = self.dns.take_dns_block_miss() {
+            let line = format!("the check of the block of DNS outside the tunnel failed: {why}");
+            self.logs.warn(&line);
+        }
     }
 
     /// Says which DNS rules read back exactly but could not be confirmed in

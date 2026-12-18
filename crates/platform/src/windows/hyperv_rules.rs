@@ -295,6 +295,20 @@ pub(super) enum Verdict {
     Overruled,
 }
 
+impl Verdict {
+    /// Why forwarded DNS is not blocked, for the log; empty when it is.
+    pub(super) fn why_not(self) -> &'static str {
+        match self {
+            Self::InEffect => "",
+            Self::Changed => "the Hyper-V firewall rules are not the ones wanted",
+            Self::FirewallOff(VmFirewall::Wsl) => "WSL's Hyper-V firewall is off",
+            Self::FirewallOff(VmFirewall::Other) => "another program's Hyper-V firewall is off",
+            Self::LocalRulesIgnored => "policy applies no local Hyper-V firewall rules",
+            Self::Overruled => "another Hyper-V firewall rule lets DNS out first",
+        }
+    }
+}
+
 /// Whose firewall is off, if a VM creator's is: WSL's before another's.
 pub(super) fn firewall_off(seen: &Seen) -> Option<VmFirewall> {
     let off = |one: &&Setting| one.enabled == DISABLED;

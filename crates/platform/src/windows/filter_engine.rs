@@ -23,9 +23,10 @@ use windows_sys::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 use windows_sys::core::GUID;
 
 use super::dns_block::{
-    Condition, Filter, Found, FoundFilter, FoundSublayer, Interface, PROVIDER, SUBLAYER,
+    Condition, Filter, Found, FoundFilter, FoundSublayer, Interface, Names, PROVIDER, SUBLAYER,
     SUBLAYER_WEIGHT, Session, System, Value,
 };
+use super::management::text;
 use super::routes;
 use super::security::{Descriptor, os_error, wide};
 use crate::{Error, Result};
@@ -157,11 +158,18 @@ impl System for Windows {
         // after, but takes its filters with it.
         let sessions = engine.sessions()?;
         engine.transaction(FWPM_TXN_READ_ONLY, || {
+            let has_provider = engine.has_provider()?;
+            let (sublayers, sublayer_names) = engine.sublayers()?.into_iter().unzip();
+            let (filters, filter_names) = engine.filters()?.into_iter().unzip();
             Ok(Found {
                 sessions,
-                has_provider: engine.has_provider()?,
-                sublayers: engine.sublayers()?,
-                filters: engine.filters()?,
+                has_provider,
+                sublayers,
+                filters,
+                names: Names {
+                    sublayers: sublayer_names,
+                    filters: filter_names,
+                },
             })
         })
     }
@@ -265,7 +273,8 @@ impl Engine {
         pages.read(|session: &FWPM_SESSION0| number(&session.sessionKey))
     }
 
-    fn sublayers(&self) -> Result<Vec<FoundSublayer>> {
+    /// Every sublayer, each with its key and display name.
+    fn sublayers(&self) -> Result<Vec<(FoundSublayer, (u128, String))>> {
         let mut list = null_mut();
         // SAFETY: as in `sessions`.
         checked(unsafe { FwpmSubLayerCreateEnumHandle0(self.0, null(), &mut list) })?;
@@ -275,14 +284,19 @@ impl Engine {
             next: FwpmSubLayerEnum0,
             end: FwpmSubLayerDestroyEnumHandle0,
         };
-        pages.read(|one: &FWPM_SUBLAYER0| FoundSublayer {
-            key: number(&one.subLayerKey),
-            provider: optional(one.providerKey),
-            weight: one.weight,
+        pages.read(|one: &FWPM_SUBLAYER0| {
+            let key = number(&one.subLayerKey);
+            let found = FoundSublayer {
+                key,
+                provider: optional(one.providerKey),
+                weight: one.weight,
+            };
+            (found, (key, name_of(&one.displayData)))
         })
     }
 
-    fn filters(&self) -> Result<Vec<FoundFilter>> {
+    /// Every filter, each with its id and display name.
+    fn filters(&self) -> Result<Vec<(FoundFilter, (u64, String))>> {
         let mut list = null_mut();
         // SAFETY: as in `sessions`.
         checked(unsafe { FwpmFilterCreateEnumHandle0(self.0, null(), &mut list) })?;
@@ -292,11 +306,14 @@ impl Engine {
             next: FwpmFilterEnum0,
             end: FwpmFilterDestroyEnumHandle0,
         };
-        pages.read(|one: &FWPM_FILTER0| FoundFilter {
-            id: one.filterId,
-            provider: optional(one.providerKey),
-            sublayer: number(&one.subLayerKey),
-            filter: filter_of(one),
+        pages.read(|one: &FWPM_FILTER0| {
+            let found = FoundFilter {
+                id: one.filterId,
+                provider: optional(one.providerKey),
+                sublayer: number(&one.subLayerKey),
+                filter: filter_of(one),
+            };
+            (found, (one.filterId, name_of(&one.displayData)))
         })
     }
 
@@ -588,6 +605,13 @@ fn filter_of(raw: &FWPM_FILTER0) -> Filter {
         },
         conditions: conditions.collect(),
     }
+}
+
+/// The display name of an object Windows returned, for the log only.
+fn name_of(data: &FWPM_DISPLAY_DATA0) -> String {
+    // SAFETY: the name is null or a NUL-terminated string in the memory the
+    // object is in, which outlives the call.
+    unsafe { text(data.name) }
 }
 
 /// A condition's value that Windows returned.

@@ -16,7 +16,17 @@ const CUT: char = '…';
 /// - **A path** in it keeps only its file name. Whatever runs from the start
 ///   of the first word that holds a `\` or `/` to the last such separator is
 ///   dropped, so a folder such as a user's profile never shows, even when
-///   its name has spaces.
+///   its name has spaces. Where a folder of the path is a profile root
+///   ([`PROFILE_ROOTS`]), the file name is kept only when it is at least two
+///   levels below that root, so that it is not a user's own folder;
+///   otherwise the whole path, and what follows it, becomes `…`. Empty and
+///   `.` folders are not counted, a DOS short name such as `DOCUME~1` counts
+///   as a profile root, and a path with a `..` folder anywhere in it is
+///   always dropped whole, as nothing can tell where it ends up.
+///
+///   A known limit: a relative path that starts inside a profile, such as
+///   `Made Up Person\tool.exe`, cannot be told from other text, and the
+///   words before the one that holds the first separator are kept.
 /// - **Control characters**, such as a line break or a tab, and **format
 ///   characters**, such as bidi overrides, are each replaced with `?`: they
 ///   could forge a log line or reorder what is read.
@@ -36,6 +46,10 @@ pub fn foreign_name(text: &str) -> String {
     kept
 }
 
+/// Folders whose children are users' own: a path through one names a user
+/// one level below it. Matched without regard to case.
+const PROFILE_ROOTS: [&str; 4] = ["Users", "home", "Documents and Settings", "Profiles"];
+
 /// `text` without the folders of any path in it: see [`foreign_name`].
 fn without_folders(text: &str) -> String {
     let is_separator = |one: char| one == '\\' || one == '/';
@@ -45,7 +59,36 @@ fn without_folders(text: &str) -> String {
     let start = text[..first].rfind(char::is_whitespace).map_or(0, |at| {
         at + text[at..].chars().next().map_or(0, char::len_utf8)
     });
+    if names_a_profile(&text[start..last]) {
+        return format!("{}{CUT}", &text[..start]);
+    }
     format!("{}{}", &text[..start], &text[last + 1..])
+}
+
+/// Whether the file name after `folders`, a path's folders, could be a
+/// user's own folder: it is less than two levels below a profile root, or
+/// the path climbs with `..`, so its depth cannot be known.
+fn names_a_profile(folders: &str) -> bool {
+    let folders: Vec<&str> = folders
+        .split(['\\', '/'])
+        .map(str::trim)
+        .filter(|folder| !folder.is_empty() && *folder != ".")
+        .collect();
+    if folders.contains(&"..") {
+        return true;
+    }
+    let is_root = |folder: &&str| {
+        let short = folder
+            .split_once('~')
+            .is_some_and(|(_, after)| after.starts_with(|one: char| one.is_ascii_digit()));
+        short
+            || PROFILE_ROOTS
+                .iter()
+                .any(|root| root.eq_ignore_ascii_case(folder))
+    };
+    // The file name is one level below the last folder, at `len`.
+    let root = folders.iter().rposition(is_root);
+    root.is_some_and(|root| folders.len() - root < 2)
 }
 
 /// Whether `one` is a control or format character, which could change how
@@ -55,6 +98,7 @@ fn hides(one: char) -> bool {
         || matches!(
             one,
             '\u{00AD}'
+                | '\u{034F}'
                 | '\u{061C}'
                 | '\u{180E}'
                 | '\u{200B}'..='\u{200F}'
@@ -62,6 +106,7 @@ fn hides(one: char) -> bool {
                 | '\u{2060}'..='\u{206F}'
                 | '\u{FEFF}'
                 | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -89,6 +134,8 @@ mod tests {
             "one?forged line??end"
         );
         assert_eq!(foreign_name("abc\u{202E}fed\u{2066}x"), "abc?fed?x");
+        let tagged = "a\u{E0041}\u{E007F}b\u{034F}c";
+        assert_eq!(foreign_name(tagged), "a??b?c");
         let long = format!("Made-up {}", "é".repeat(100));
         let kept = foreign_name(&long);
         assert_eq!(kept.chars().count(), MAX_CHARS);
@@ -97,5 +144,32 @@ mod tests {
         let exact = "x".repeat(MAX_CHARS);
         assert_eq!(foreign_name(&exact), exact);
         assert_eq!(foreign_name(""), "");
+    }
+
+    // Security rule: a path that ends at a user's own folder, one level
+    // below a profile root, never shows it: the whole path goes. Two
+    // levels below, the file name is kept.
+    #[test]
+    fn a_users_own_folder_below_a_profile_root_is_never_kept() {
+        for (name, kept) in [
+            (r"Allow C:\Users\Made Up Person", "Allow …"),
+            (r"Allow C:\users\Made Up Person rule", "Allow …"),
+            ("/home/madeup", "…"),
+            ("Rule /HOME/madeup/", "Rule "),
+            (r"C:\Documents and Settings\madeup", "…"),
+            (r"\\?\C:\Profiles\madeup", "…"),
+            (r"C:\Users\.\Made Up Person", "…"),
+            (r"C:\Users\\Made Up Person", "…"),
+            (r"C:\\Users\\Made Up Person", "…"),
+            (r"C:\Users\Public\..\Made Up Person", "…"),
+            (r"C:\Program Files\..\x.exe", "…"),
+            (r"C:\DOCUME~1\madeup", "…"),
+            (r"C:\Users", "Users"),
+            (r"C:\Users\Made Up Person\x.exe", "x.exe"),
+            ("/home/madeup/bin/agent", "agent"),
+            (r"C:\Program Files\Example\tool.exe", "tool.exe"),
+        ] {
+            assert_eq!(foreign_name(name), kept, "{name}");
+        }
     }
 }

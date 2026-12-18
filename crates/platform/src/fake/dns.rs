@@ -126,18 +126,29 @@ impl Dns for Fake {
     }
 
     fn dns_block_matches(&self, tunnel: &str) -> Verified {
-        let (state, outcome) = self.start(Op::VerifyDnsBlock);
+        let (mut state, outcome) = self.start(Op::VerifyDnsBlock);
         if outcome.is_err() {
+            state.dns_block_miss = Some("the fake could not read its block".to_string());
             return Verified::Unknown;
         }
         let whole = state.applied.dns_block.as_deref() == Some(tunnel)
             && !state.foreign_block
             && !state.dns_block_tampered
             && !state.absent.contains(tunnel);
+        let stale = state.stale_block_miss.clone();
+        state.dns_block_miss = if whole {
+            stale
+        } else {
+            Some("the fake's block is not whole".to_string())
+        };
         match whole {
             true => Verified::Yes,
             false => Verified::No,
         }
+    }
+
+    fn take_dns_block_miss(&self) -> Option<String> {
+        self.state().dns_block_miss.take()
     }
 
     fn claim_announced(&self, _physical: &PhysicalNetwork) -> Result<()> {

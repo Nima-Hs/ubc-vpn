@@ -1,0 +1,54 @@
+{
+  "os" : ["windows"],
+  "timeout" : 1800,
+  "mutants" : [
+    {
+      "expect" : "right: (Unknown",
+      "file" : "crates/platform/src/windows/dns_block.rs",
+      "find" : "            Err(error) => (Verified::Unknown, Some(Miss::Unreadable(error))),\n",
+      "id" : "windows-dns-block-reason-unreadable-is-a-no",
+      "replace" : "            Err(error) => (Verified::No, Some(Miss::Unreadable(error))),\n",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::each_reason_the_block_is_not_in_effect_is_named"
+    },
+    {
+      "expect" : "left: (Unknown",
+      "file" : "crates/platform/src/windows/dns_block.rs",
+      "find" : "            Err(Error::NotFound) => (Verified::No, Some(Miss::Unreadable(Error::NotFound))),\n",
+      "id" : "windows-dns-block-reason-not-found-is-unknown",
+      "replace" : "",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::each_reason_the_block_is_not_in_effect_is_named"
+    },
+    {
+      "expect" : "left: Yes",
+      "file" : "crates/platform/src/windows/dns_block.rs",
+      "find" : "        } else if let Some(one) = found.overruling(&free) {\n",
+      "id" : "windows-dns-block-reason-overruled-is-a-yes",
+      "replace" : "        } else if let Some(one) = found.overruling(&free).filter(|_| false) {\n",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::a_hard_permit_that_lets_dns_out_undoes_the_block"
+    },
+    {
+      "expect" : "U16(53)",
+      "file" : "crates/platform/src/windows/dns_block.rs",
+      "find" : "        format!(\"{name} ({})\", one.matching)\n",
+      "id" : "windows-dns-block-reason-logs-values",
+      "replace" : "        format!(\"{name} ({:?})\", one.value)\n",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_block_tests::an_overruling_filter_is_named_without_its_values"
+    },
+    {
+      "expect" : "left: Yes",
+      "file" : "crates/platform/src/windows/dns.rs",
+      "find" : "        Ok(verdict) => (Verified::No, why(verdict.why_not())),\n",
+      "id" : "windows-forwarded-reason-is-a-yes",
+      "replace" : "        Ok(verdict) => (Verified::Yes, why(verdict.why_not())),\n",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::hyperv_rules_tests::each_verdict_on_forwarded_dns_is_named_apart"
+    },
+    {
+      "expect" : "tampered with: []",
+      "file" : "crates/service/src/full.rs",
+      "find" : "        if !held {\n            self.say_block_miss();\n        }\n",
+      "id" : "service-block-lost-reason-not-logged",
+      "replace" : "",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- the_log_says_why_the_block_stopped_holding"
+    }
+  ]
+}

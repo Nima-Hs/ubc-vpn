@@ -29,6 +29,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::ptr::{null, null_mut};
+use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, HANDLE, LocalFree,
@@ -44,7 +45,7 @@ use windows_sys::Win32::System::Registry::{
 use super::dns_block::{Block, System};
 use super::security::{Descriptor, os_error, sid_text, wide};
 use super::{dns_https, filter_engine, hyperv_firewall, hyperv_rules, routes};
-use crate::{Dns, DnsBlock, Error, PhysicalNetwork, Result, SplitDns, Verified};
+use crate::{Dns, DnsBlock, Error, PhysicalNetwork, Result, SplitDns, Verified, lock};
 
 /// Where the DNS client reads local rules.
 pub(super) const LOCAL: &str =
@@ -473,13 +474,18 @@ fn owner(key: &Key) -> Result<String> {
 /// Windows' DNS client, and the block of DNS outside the tunnel.
 pub(crate) struct WinDns<S = filter_engine::Windows> {
     block: Block<S>,
+    /// Why the last check of the block did not answer yes, until it is
+    /// taken for the log. One slot is enough: the service checks from one
+    /// worker thread, one check at a time.
+    miss: Mutex<Option<String>>,
 }
 
 impl WinDns {
     /// Opens and changes nothing.
     pub(crate) fn new() -> Self {
         let block = Block::new(filter_engine::Windows);
-        Self { block }
+        let miss = Mutex::new(None);
+        Self { block, miss }
     }
 }
 
@@ -489,7 +495,8 @@ impl<S: System> WinDns<S> {
     #[cfg(test)]
     pub(super) fn with(system: S) -> Self {
         let block = Block::new(system);
-        Self { block }
+        let miss = Mutex::new(None);
+        Self { block, miss }
     }
 
     /// The addresses forwarded DNS must not reach while the block for
@@ -516,6 +523,42 @@ impl<S: System> WinDns<S> {
             return Ok(());
         }
         hyperv_firewall::replace(&remote)
+    }
+
+    /// What [`Dns::dns_block_matches`] answers, and why for anything but
+    /// [`Verified::Yes`]: this machine's block first, then forwarded DNS.
+    fn judge(&self, tunnel: &str) -> (Verified, Option<String>) {
+        match self.block.judge(tunnel) {
+            (Verified::Yes, _) => {}
+            (other, miss) => return (other, miss.map(|miss| miss.to_string())),
+        }
+        let forwarded = || -> Result<hyperv_rules::Verdict> {
+            let Some(seen) = hyperv_firewall::read()? else {
+                return Ok(hyperv_rules::Verdict::InEffect);
+            };
+            let remote = self.forwarded_remote(tunnel)?;
+            let wanted = hyperv_firewall::wanted(&seen, &remote);
+            Ok(hyperv_rules::judge(&seen, &wanted))
+        };
+        forwarded_answer(forwarded())
+    }
+}
+
+/// What the check of forwarded DNS answers, from `forwarded`, the verdict
+/// on the Hyper-V firewall's rules, and why for anything but
+/// [`Verified::Yes`].
+pub(super) fn forwarded_answer(
+    forwarded: Result<hyperv_rules::Verdict>,
+) -> (Verified, Option<String>) {
+    let why = |what: &str| Some(format!("forwarded DNS: {what}"));
+    match forwarded {
+        Ok(hyperv_rules::Verdict::InEffect) => (Verified::Yes, None),
+        Ok(verdict) => (Verified::No, why(verdict.why_not())),
+        Err(Error::NotFound) => (Verified::No, why("not found")),
+        Err(error) => (
+            Verified::Unknown,
+            why(&format!("could not be read: {error}")),
+        ),
     }
 }
 
@@ -652,23 +695,13 @@ impl<S: System> Dns for WinDns<S> {
     }
 
     fn dns_block_matches(&self, tunnel: &str) -> Verified {
-        match self.block.matches(tunnel) {
-            Verified::Yes => {}
-            other => return other,
-        }
-        let forwarded = || -> Result<bool> {
-            let Some(seen) = hyperv_firewall::read()? else {
-                return Ok(true);
-            };
-            let remote = self.forwarded_remote(tunnel)?;
-            let wanted = hyperv_firewall::wanted(&seen, &remote);
-            Ok(hyperv_rules::judge(&seen, &wanted) == hyperv_rules::Verdict::InEffect)
-        };
-        match forwarded() {
-            Ok(true) => Verified::Yes,
-            Ok(false) | Err(Error::NotFound) => Verified::No,
-            Err(_) => Verified::Unknown,
-        }
+        let (verified, miss) = self.judge(tunnel);
+        *lock(&self.miss) = miss;
+        verified
+    }
+
+    fn take_dns_block_miss(&self) -> Option<String> {
+        lock(&self.miss).take()
     }
 
     /// Changes nothing: the catch-all takes the names a network announces.

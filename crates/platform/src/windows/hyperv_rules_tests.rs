@@ -3,11 +3,12 @@
 
 use std::net::IpAddr;
 
+use super::dns::forwarded_answer;
 use super::dns_https::Route;
 use super::hyperv_firewall;
 use super::hyperv_rules::*;
 use super::management::{self, Field};
-use crate::{DnsBlock, VmFirewall};
+use crate::{DnsBlock, Error, Verified, VmFirewall};
 
 const CARD: u64 = 6;
 const TUNNEL: u64 = 100;
@@ -434,4 +435,41 @@ fn a_value_of_another_type_is_an_error() {
     seen.rules
         .push(hyperv_firewall::rule(&row(1, Field::Null)).unwrap());
     assert_eq!(judge(&seen, &wanted), Verdict::Overruled);
+}
+
+// The log names each way forwarded DNS can be left open, apart from the
+// others, and the check's answer beside it is the one it gave before.
+#[test]
+fn each_verdict_on_forwarded_dns_is_named_apart() {
+    let verdicts = [
+        Verdict::Changed,
+        Verdict::FirewallOff(VmFirewall::Wsl),
+        Verdict::FirewallOff(VmFirewall::Other),
+        Verdict::LocalRulesIgnored,
+        Verdict::Overruled,
+    ];
+    let mut named = Vec::new();
+    for verdict in verdicts {
+        let (verified, why) = forwarded_answer(Ok(verdict));
+        assert_eq!(verified, Verified::No, "{verdict:?}");
+        let why = why.unwrap();
+        assert!(
+            why.starts_with("forwarded DNS: ") && why.len() > 20,
+            "{why}"
+        );
+        named.push(why);
+    }
+    named.sort_unstable();
+    named.dedup();
+    assert_eq!(named.len(), verdicts.len());
+    assert_eq!(
+        forwarded_answer(Ok(Verdict::InEffect)),
+        (Verified::Yes, None)
+    );
+    let (verified, why) = forwarded_answer(Err(Error::NotFound));
+    let not_found = Some("forwarded DNS: not found");
+    assert_eq!((verified, why.as_deref()), (Verified::No, not_found));
+    let (verified, why) = forwarded_answer(Err(Error::TimedOut));
+    let timed_out = Some("forwarded DNS: could not be read: timed out");
+    assert_eq!((verified, why.as_deref()), (Verified::Unknown, timed_out));
 }
