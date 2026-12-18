@@ -108,8 +108,8 @@ use crate::journal::{Boot, Journal, Prefix, Row, Store};
 use crate::network::{Zoned, known_servers};
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::{
-    Error, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, Mode, Paths, PhysicalNetwork, Result, Routes,
-    TUNNEL_MTU, Verified, lock, resolv_conf,
+    Error, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, Mode, Paths, PhysicalNetwork, Result,
+    RouteOwner, Routes, TUNNEL_MTU, Verified, lock, resolv_conf,
 };
 
 /// The route flag that marks a route this product added.
@@ -239,6 +239,27 @@ pub(super) fn through<D: Copy + Into<Prefix>, A>(
     } else {
         Verified::Unknown
     }
+}
+
+/// [`Routes::route_owner`] on what was read: the one interface every
+/// winning route goes out of, by name. `None` when the table or the
+/// interfaces could not be read, nothing matches, a winner's interface has
+/// no name, or the winners disagree.
+pub(super) fn owner<D: Copy + Into<Prefix>, A>(
+    read: Tables<D, A>,
+    dest: impl Into<IpAddr>,
+) -> Option<RouteOwner> {
+    let (table, interfaces) = read.ok()?;
+    let names: Option<Vec<&str>> = winners(&table, &interfaces, dest)
+        .into_iter()
+        .map(|route| name_of(&interfaces, route.index))
+        .collect();
+    let names = names?;
+    let first = *names.first()?;
+    names.iter().all(|name| *name == first).then(|| RouteOwner {
+        interface: first.to_string(),
+        description: first.to_string(),
+    })
 }
 
 fn read() -> Tables {
@@ -704,5 +725,15 @@ impl Routes for MacRoutes {
     fn uses_interface_v6(&self, dest: Ipv6Addr, interface: &str) -> Verified {
         let read = || Ok((route_socket::table6()?, route_socket::interfaces()?));
         through(read(), dest, interface)
+    }
+
+    fn route_owner(&self, dest: IpAddr) -> Option<RouteOwner> {
+        match dest {
+            IpAddr::V4(dest) => owner(read(), dest),
+            IpAddr::V6(dest) => {
+                let read = || Ok((route_socket::table6()?, route_socket::interfaces()?));
+                owner(read(), dest)
+            }
+        }
     }
 }

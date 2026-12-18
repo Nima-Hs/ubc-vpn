@@ -4,7 +4,7 @@
 //! cannot show ([`Verified::Unobservable`]), which is accepted and logged:
 //! split DNS, and full mode's catch-all.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ubc_vpn_core::routes::{Ipv4Net, probe_address};
 use ubc_vpn_platform::{
@@ -308,6 +308,25 @@ fn half_probes(expected: &Expected) -> Result<Vec<(Ipv4Net, Ipv4Addr)>, String> 
     Ok(probes)
 }
 
+/// What to tell the user when a half of full mode does not go to the
+/// tunnel because another VPN holds it: the route to `addr` goes out of an
+/// interface that is neither the tunnel nor the physical network's. `None`
+/// otherwise, or when the system cannot say, for the usual message.
+fn other_vpn(routes: &dyn Routes, addr: IpAddr, expected: &Expected) -> Option<String> {
+    let owner = routes.route_owner(addr)?;
+    let ours = [expected.tunnel, expected.physical.interface()];
+    if ours.contains(&owner.interface.as_str()) {
+        return None;
+    }
+    let name = match owner.description.trim() {
+        "" => owner.interface.as_str(),
+        description => description,
+    };
+    Some(format!(
+        "Another VPN ({name}) is connected. Disconnect it, then connect again."
+    ))
+}
+
 /// Checks full mode, beside what [`verify`] checks, for the tunnel in
 /// `expected`. Every answer must be "yes":
 ///
@@ -336,16 +355,16 @@ pub(crate) fn verify_full(
     let outside = |addr| routes.uses_interface(addr, tunnel) == Verified::No;
     for (half, addr) in half_probes(expected)? {
         if !through(addr) {
-            return Err(format!("{half} is not routed through the tunnel."));
+            let why = || format!("{half} is not routed through the tunnel.");
+            return Err(other_vpn(routes, addr.into(), expected).unwrap_or_else(why));
         }
     }
     match ipv6 {
         Ipv6Block::Blocked => {
             for (half, addr) in FULL_TUNNEL_V6.iter().zip(PROBES_V6) {
                 if routes.uses_interface_v6(addr, tunnel) != Verified::Yes {
-                    return Err(format!(
-                        "IPv6 is not blocked: {half} does not go to the tunnel."
-                    ));
+                    let why = || format!("IPv6 is not blocked: {half} does not go to the tunnel.");
+                    return Err(other_vpn(routes, addr.into(), expected).unwrap_or_else(why));
                 }
             }
         }
@@ -431,7 +450,8 @@ mod worlds;
 
 #[cfg(test)]
 mod tests {
-    use ubc_vpn_platform::fake::{Fake, Op};
+    use ubc_vpn_platform::fake::{Fake, Op, PHYSICAL_INTERFACE};
+    use ubc_vpn_platform::suite::Foreign;
     use ubc_vpn_platform::{Dns, Error, Routes};
 
     use super::*;
@@ -1143,7 +1163,7 @@ mod tests {
             |dest: &'static str| move |fake: &Fake| fake.add_foreign_route("other0", net(dest));
         let untold = |dest: Ipv4Addr| move |fake: &Fake| fake.cannot_tell_route_to(dest);
         let unobserved = |dest: Ipv4Addr| move |fake: &Fake| fake.cannot_observe_route_to(dest);
-        let cases: [(&str, Result<Confirmed, String>); 16] = [
+        let cases: [(&str, Result<Confirmed, String>); 18] = [
             (
                 "DNS outside the tunnel is not blocked",
                 check_full(|fake| fake.set_foreign_block(true)),
@@ -1157,12 +1177,22 @@ mod tests {
                 check_full(|fake| fake.set_failure(Op::VerifyDnsBlock, Some(Error::Unsupported))),
             ),
             (
-                "0.0.0.0/1 is not routed",
+                "Another VPN (other0 adapter) is connected.",
                 check_full(elsewhere("1.0.0.0/8")),
             ),
             (
-                "128.0.0.0/1 is not routed",
+                "Another VPN (other0 adapter) is connected.",
                 check_full(elsewhere("128.0.0.0/8")),
+            ),
+            (
+                "0.0.0.0/1 is not routed",
+                check_full(|fake| fake.add_foreign_route(PHYSICAL_INTERFACE, net("1.0.0.0/8"))),
+            ),
+            (
+                "Another VPN (other0 adapter) is connected.",
+                check_full(|fake| {
+                    fake.add_route_v6("other0", Ipv6Addr::new(0x4000, 0, 0, 0, 0, 0, 0, 0), 2)
+                }),
             ),
             (
                 "0.0.0.0/1 is not routed",

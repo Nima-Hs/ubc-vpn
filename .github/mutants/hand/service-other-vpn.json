@@ -1,0 +1,22 @@
+{
+  "os" : ["linux"],
+  "timeout" : 1800,
+  "mutants" : [
+    {
+      "expect" : "0.0.0.0/1 is not routed: Another VPN",
+      "file" : "crates/service/src/verify.rs",
+      "find" : "    if ours.contains(&owner.interface.as_str()) {\n        return None;\n    }\n",
+      "id" : "service-other-vpn-names-the-physical-network",
+      "replace" : "",
+      "test" : "cargo test --locked -p ubc-vpn-service --lib -- verify::tests::every_full_mode_check_must_answer_as_required"
+    },
+    {
+      "expect" : "Another VPN (other0 adapter) is connected.: IPv6 is not blocked",
+      "file" : "crates/service/src/verify.rs",
+      "find" : "                    return Err(other_vpn(routes, addr.into(), expected).unwrap_or_else(why));\n",
+      "id" : "service-other-vpn-not-named-for-ipv6",
+      "replace" : "                    return Err(why());\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --lib -- verify::tests::every_full_mode_check_must_answer_as_required"
+    }
+  ]
+}

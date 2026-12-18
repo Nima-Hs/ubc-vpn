@@ -33,8 +33,8 @@ use super::netlink::{
 use crate::network::{Zoned, known_servers};
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::{
-    Error, Ipv6Block, LINUX_ROUTE_PROTOCOL, PhysicalNetwork, Result, Routes, TUNNEL_MTU, Verified,
-    resolv_conf,
+    Error, Ipv6Block, LINUX_ROUTE_PROTOCOL, PhysicalNetwork, Result, RouteOwner, Routes,
+    TUNNEL_MTU, Verified, resolv_conf,
 };
 
 /// Where the DNS servers programs ask are listed.
@@ -385,6 +385,22 @@ pub(super) fn verdict(lookup: io::Result<Route>, wanted: u32, links: &[Link]) ->
     }
 }
 
+/// The interface of `lookup`, the kernel's choice of route, by name: `None`
+/// when there is no route, it is not a unicast one, or its interface is not
+/// in `links`.
+pub(super) fn owner(lookup: io::Result<Route>, links: &[Link]) -> Option<RouteOwner> {
+    let route = lookup.ok()?;
+    let oif = route.oif?;
+    if route.kind != RTN_UNICAST {
+        return None;
+    }
+    let link = links.iter().find(|link| link.index == oif)?;
+    Some(RouteOwner {
+        interface: link.name.clone(),
+        description: link.name.clone(),
+    })
+}
+
 /// Every address the machine has, of both families, with its interface.
 fn own_addresses() -> Result<Vec<Zoned>> {
     let mut rows = netlink::addresses(AF_INET).map_err(os)?;
@@ -552,5 +568,11 @@ impl Routes for LinuxRoutes {
 
     fn uses_interface_v6(&self, dest: Ipv6Addr, interface: &str) -> Verified {
         full_tunnel::uses_interface_v6(dest, interface)
+    }
+
+    /// The kernel's own choice of route, named by its interface.
+    fn route_owner(&self, dest: IpAddr) -> Option<RouteOwner> {
+        let links = netlink::links().ok()?;
+        owner(netlink::route_to(dest), &links)
     }
 }

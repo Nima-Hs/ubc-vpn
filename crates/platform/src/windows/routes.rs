@@ -57,8 +57,8 @@ use crate::journal::{Boot, Journal, Prefix, Row, Store};
 use crate::network::{Zoned, known_servers};
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::{
-    Error, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, Mode, Paths, PhysicalNetwork, Result, Routes,
-    TUNNEL_MTU, Verified, lock,
+    Error, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, Mode, Paths, PhysicalNetwork, Result,
+    RouteOwner, Routes, TUNNEL_MTU, Verified, lock,
 };
 
 pub(super) fn v4(addr: Ipv4Addr) -> SOCKADDR_INET {
@@ -429,27 +429,8 @@ fn table_through(
     dest: IpAddr,
     wanted: u64,
 ) -> Verified {
-    let candidates: Vec<(TableRoute, u64)> = routes
-        .iter()
-        .filter(|route| route.dest.contains(dest))
-        .filter_map(|route| {
-            let interface = interfaces.get(&route.luid)?;
-            Some((*route, u64::from(route.metric) + u64::from(*interface)))
-        })
-        .collect();
-    let Some(longest) = candidates.iter().map(|(r, _)| r.dest.len()).max() else {
-        return Verified::No;
-    };
-    let longest: Vec<_> = candidates
-        .into_iter()
-        .filter(|(route, _)| route.dest.len() == longest)
-        .collect();
-    let Some(lowest) = longest.iter().map(|(_, metric)| *metric).min() else {
-        return Verified::No;
-    };
-    let chosen = longest.iter().filter(|(_, metric)| *metric == lowest);
     let (mut through, mut elsewhere) = (false, false);
-    for (route, _) in chosen {
+    for route in winners(routes, interfaces, dest) {
         match route.luid == wanted {
             true => through = true,
             false => elsewhere = true,
@@ -460,6 +441,67 @@ fn table_through(
         (false, true) => Verified::No,
         _ => Verified::Unknown,
     }
+}
+
+/// The routes of `routes` that Windows' table chooses for `dest`, by the
+/// rule [`table_through`] gives: none when no route matches, several when
+/// they tie.
+fn winners(routes: &[TableRoute], interfaces: &HashMap<u64, u32>, dest: IpAddr) -> Vec<TableRoute> {
+    let candidates: Vec<(TableRoute, u64)> = routes
+        .iter()
+        .filter(|route| route.dest.contains(dest))
+        .filter_map(|route| {
+            let interface = interfaces.get(&route.luid)?;
+            Some((*route, u64::from(route.metric) + u64::from(*interface)))
+        })
+        .collect();
+    let Some(longest) = candidates.iter().map(|(r, _)| r.dest.len()).max() else {
+        return Vec::new();
+    };
+    let longest: Vec<_> = candidates
+        .into_iter()
+        .filter(|(route, _)| route.dest.len() == longest)
+        .collect();
+    let Some(lowest) = longest.iter().map(|(_, metric)| *metric).min() else {
+        return Vec::new();
+    };
+    let chosen = longest.into_iter().filter(|(_, metric)| *metric == lowest);
+    chosen.map(|(route, _)| route).collect()
+}
+
+/// The one interface Windows' table chooses for `dest` in `routes`, by
+/// [`winners`]: `None` when none matches or they are on several.
+fn table_owner(routes: &[TableRoute], interfaces: &HashMap<u64, u32>, dest: IpAddr) -> Option<u64> {
+    let chosen = winners(routes, interfaces, dest);
+    let first = chosen.first()?.luid;
+    chosen
+        .iter()
+        .all(|route| route.luid == first)
+        .then_some(first)
+}
+
+/// [`Routes::route_owner`] from the system's tables.
+fn system_owner(dest: IpAddr) -> Option<RouteOwner> {
+    let family = match dest {
+        IpAddr::V4(_) => AF_INET,
+        IpAddr::V6(_) => AF_INET6,
+    };
+    let table = routes_of(family).ok()?;
+    let interfaces = usable_interfaces(family).ok()?;
+    let routes: Option<Vec<TableRoute>> = table.iter().map(table_route).collect();
+    let luid = table_owner(&routes?, &interfaces, dest)?;
+    // SAFETY: plain data for which all zeroes is valid.
+    let mut row: MIB_IF_ROW2 = unsafe { std::mem::zeroed() };
+    row.InterfaceLuid = net_luid(luid);
+    // SAFETY: the row names the interface and is valid for the call.
+    checked(unsafe { GetIfEntry2(&mut row) }).ok()?;
+    let description = &row.Description;
+    let len = description.iter().position(|unit| *unit == 0);
+    let description = String::from_utf16_lossy(&description[..len.unwrap_or(description.len())]);
+    Some(RouteOwner {
+        interface: alias(luid).ok()?,
+        description,
+    })
 }
 
 /// [`table_through`] over the system's table of `family`, for the
@@ -981,6 +1023,12 @@ impl Routes for WinRoutes {
     fn uses_interface_v6(&self, dest: Ipv6Addr, interface: &str) -> Verified {
         system_through(AF_INET6, IpAddr::V6(dest), interface)
     }
+
+    /// The forwarding table's choice, by [`table_through`]'s rule, with the
+    /// adapter's description.
+    fn route_owner(&self, dest: IpAddr) -> Option<RouteOwner> {
+        system_owner(dest)
+    }
 }
 
 /// Whether `table` (destination, interface, next hop) has a half of full
@@ -1345,6 +1393,27 @@ mod tests {
         let huge = [route("0.0.0.0/0", WIFI, u32::MAX)];
         let interfaces = HashMap::from([(WIFI, u32::MAX)]);
         assert_eq!(table_through(&huge, &interfaces, dest, WIFI), Verified::Yes);
+    }
+
+    // The interface a message names is the one the same rule chooses, and
+    // none when interfaces tie or no route matches.
+    #[test]
+    fn the_route_owner_is_the_one_interface_the_rule_chooses() {
+        let routes = [route("0.0.0.0/0", WIFI, 0), route("0.0.0.0/0", WIRED, 10)];
+        let dest = addr("203.0.113.9");
+        let lower_wired = HashMap::from([(WIFI, 35), (WIRED, 20)]);
+        assert_eq!(table_owner(&routes, &lower_wired, dest), Some(WIRED));
+        let tied = HashMap::from([(WIFI, 40), (WIRED, 30)]);
+        assert_eq!(table_owner(&routes, &tied, dest), None);
+        let same = [route("0.0.0.0/0", WIFI, 0), route("0.0.0.0/0", WIFI, 0)];
+        assert_eq!(table_owner(&same, &tied, dest), Some(WIFI));
+        let half = [routes[0], route("0.0.0.0/1", TUNNEL_LUID, 50)];
+        let all = HashMap::from([(WIFI, 1), (TUNNEL_LUID, 1)]);
+        assert_eq!(
+            table_owner(&half, &all, addr("10.1.2.3")),
+            Some(TUNNEL_LUID)
+        );
+        assert_eq!(table_owner(&half, &all, addr("2001:db8::1")), None);
     }
 
     // Security rule, issue #265: an IPv6 destination follows the same rule
