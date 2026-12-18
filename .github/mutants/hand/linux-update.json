@@ -97,22 +97,6 @@
       "test": "bash packaging/linux/tests/update.sh"
     },
     {
-      "expect": "FAIL: a link to the package: exit",
-      "file": "packaging/linux/update.sh",
-      "find": "    [ -f \"$source\" ] && [ ! -L \"$source\" ] || refuse 5",
-      "id": "linux-update-link-source",
-      "replace": "    [ -f \"$source\" ] || refuse 5",
-      "test": "bash packaging/linux/tests/update.sh"
-    },
-    {
-      "expect": "FAIL: a link to a root-only file swapped in after the check: exit",
-      "file": "packaging/linux/update.sh",
-      "find": "    setpriv --reuid=\"$uid\" --regid=\"$gid\" --clear-groups --no-new-privs \\\n        head",
-      "id": "linux-update-read-as-root",
-      "replace": "    head",
-      "test": "bash packaging/linux/tests/update.sh"
-    },
-    {
       "expect": "FAIL: a shorter file: exit",
       "file": "packaging/linux/update.sh",
       "find": "    [ \"$((got))\" = \"$size\" ] ||",
@@ -153,22 +137,6 @@
       "test": "bash packaging/linux/tests/update.sh"
     },
     {
-      "expect": "FAIL: a .rpm of another package: exit",
-      "file": "packaging/linux/update.sh",
-      "find": "        [ \"$name\" = \"$PACKAGE\" ] || refuse 5 \"$source is not $PACKAGE's package\"\n        # Changes nothing",
-      "id": "linux-update-rpm-name-unchecked",
-      "replace": "        # Changes nothing",
-      "test": "bash packaging/linux/tests/update.sh"
-    },
-    {
-      "expect": "FAIL: an older .rpm: exit",
-      "file": "packaging/linux/update.sh",
-      "find": "        rpm --upgrade --test \"$copy\" 2>&1 | relay ||\n",
-      "id": "linux-update-rpm-untested",
-      "replace": "        true ||\n",
-      "test": "bash packaging/linux/tests/update.sh"
-    },
-    {
       "expect": "FAIL: a .deb of the version installed: exit",
       "file": "packaging/linux/update.sh",
       "find": "        dpkg --compare-versions \"$new\" gt \"$old\" ||",
@@ -193,35 +161,179 @@
       "test": "bash packaging/linux/tests/update.sh"
     },
     {
-      "expect": "FAIL: a newer .deb, once the app has quit: what dpkg or rpm said did not reach the log",
-      "file": "packaging/linux/update.sh",
-      "find": "dpkg --refuse-downgrade --install \"$copy\" 2>&1 | relay; then",
-      "id": "linux-update-dpkg-not-logged",
-      "replace": "dpkg --refuse-downgrade --install \"$copy\"; then",
-      "test": "bash packaging/linux/tests/update.sh"
-    },
-    {
-      "expect": "FAIL: a newer .deb, once the app has quit: what dpkg or rpm warned did not reach the log",
-      "file": "packaging/linux/update.sh",
-      "find": "dpkg --refuse-downgrade --install \"$copy\" 2>&1 | relay; then",
-      "id": "linux-update-dpkg-warnings-lost",
-      "replace": "dpkg --refuse-downgrade --install \"$copy\" | relay; then",
-      "test": "bash packaging/linux/tests/update.sh"
-    },
-    {
-      "expect": "FAIL: a newer .rpm, once the app has quit: what dpkg or rpm said did not reach the log",
-      "file": "packaging/linux/update.sh",
-      "find": "        if ! rpm --upgrade \"$copy\" 2>&1 | relay; then",
-      "id": "linux-update-rpm-not-logged",
-      "replace": "        if ! rpm --upgrade \"$copy\"; then",
-      "test": "bash packaging/linux/tests/update.sh"
-    },
-    {
       "expect": "its error did not reach the log",
       "file": "packaging/linux/update.sh",
       "find": "    logger -t ubc-vpn-update -- \"$*\" 2> /dev/null || true\n",
       "id": "linux-update-errors-not-logged",
       "replace": "",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a link to the package: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "as_user test -f \"$source\" && as_user test ! -L \"$source\" ||",
+      "id": "linux-update-link-source",
+      "replace": "as_user test -f \"$source\" ||",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a link to a root-only file swapped in after the check: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "    as_user head -c",
+      "id": "linux-update-read-as-root",
+      "replace": "    head -c",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "it told a root-only file from a missing one",
+      "file": "packaging/linux/update.sh",
+      "find": "as_user test -f \"$source\" && as_user test ! -L \"$source\"",
+      "id": "linux-update-type-as-root",
+      "replace": "test -f \"$source\" && test ! -L \"$source\"",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a .rpm of another package: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "        [ \"$name\" = \"$PACKAGE\" ] || refuse 5 \"$source is not $PACKAGE's package\"\n        # Changes nothing",
+      "id": "linux-update-rpm-name-unchecked",
+      "replace": "        # Changes nothing",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: an older .rpm: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "        rpm --upgrade --test \"$copy\" 2>&1 | relay rpm ||\n",
+      "id": "linux-update-rpm-untested",
+      "replace": "        true ||\n",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: an older .rpm: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "set -euo pipefail\n",
+      "id": "linux-update-no-pipefail",
+      "replace": "set -eu\n",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "\"Unpacking ubc-vpn over the version installed\" from dpkg did not reach the log",
+      "file": "packaging/linux/update.sh",
+      "find": "            relay dpkg < \"$work/said\"\n",
+      "id": "linux-update-dpkg-not-logged",
+      "replace": "",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "\"Unpacking ubc-vpn over the version installed\" from rpm did not reach the log",
+      "file": "packaging/linux/update.sh",
+      "find": "        relay rpm < \"$work/said\"\n",
+      "id": "linux-update-rpm-not-logged",
+      "replace": "",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "\"warning: a stand-in warning\" from dpkg did not reach the log",
+      "file": "packaging/linux/update.sh",
+      "find": "--unit=\"ubc-vpn-update-$$-$scopes\" -- \"$@\" > \"$work/said\" 2>&1",
+      "id": "linux-update-warnings-lost",
+      "replace": "--unit=\"ubc-vpn-update-$$-$scopes\" -- \"$@\" > \"$work/said\"",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "did not reach the log as dpkg's",
+      "file": "packaging/linux/update.sh",
+      "find": "log \"$1: $line\"",
+      "id": "linux-update-relay-unmarked",
+      "replace": "log \"$line\"",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "\"last words\" from dpkg did not reach the log",
+      "file": "packaging/linux/update.sh",
+      "find": " || [ -n \"$line\" ]; do",
+      "id": "linux-update-last-line-lost",
+      "replace": "; do",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: another update running: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "    flock --nonblock 9 || refuse 7 \"another update is running\"\n",
+      "id": "linux-update-no-lock",
+      "replace": "",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a copy left by a killed run: left",
+      "file": "packaging/linux/update.sh",
+      "find": "    find \"$STATE\" -mindepth 1 -maxdepth 1 -type d -name 'update.??????' -exec rm -rf -- {} +\n",
+      "id": "linux-update-copies-kept",
+      "replace": "",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "it removed more than copies left by killed runs",
+      "file": "packaging/linux/update.sh",
+      "find": "-type d -name 'update.??????'",
+      "id": "linux-update-clears-too-much",
+      "replace": "-type d",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "in scope \"unscoped\", not \"1\"",
+      "file": "packaging/linux/update.sh",
+      "find": "    if [ -d \"$SYSTEMD\" ]; then",
+      "id": "linux-update-in-session",
+      "replace": "    if false; then",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: dpkg's lock taken, then free: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "            if grep -q 'locked by another process' \"$work/said\" && ",
+      "id": "linux-update-no-lock-retry",
+      "replace": "            if false && ",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "times, not 4",
+      "file": "packaging/linux/update.sh",
+      "find": " && [ \"$tries\" -lt \"$LOCK_TRIES\" ]; then",
+      "id": "linux-update-lock-retry-endless",
+      "replace": "; then",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a .deb that needs another package: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "        same_field Depends && same_field Pre-Depends ||\n",
+      "id": "linux-update-depends-unchecked",
+      "replace": "        true ||\n",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a .deb that needs another package first: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "same_field Depends && same_field Pre-Depends",
+      "id": "linux-update-pre-depends-unchecked",
+      "replace": "same_field Depends",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "spaced otherwise: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "[ \"$(tr -d ' \\t\\n' <<< \"$new\")\" = \"$(tr -d ' \\t\\n' <<< \"$old\")\" ]",
+      "id": "linux-update-depends-spacing",
+      "replace": "[ \"$new\" = \"$old\" ]",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: the session ending during the install: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "        trap : HUP INT TERM\n        while :; do",
+      "id": "linux-update-session-end-stops",
+      "replace": "        while :; do",
       "test": "bash packaging/linux/tests/update.sh"
     }
   ],

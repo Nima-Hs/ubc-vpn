@@ -103,8 +103,8 @@ const DEB_RECOMMENDS = ["libappindicator3-1", "pkexec | policykit-1"];
 /** What the .rpm recommends: polkit, for the update's prompt. */
 const RPM_RECOMMENDS = ["polkit"];
 
-/** A file the .rpm requires: setpriv, which the update script runs. */
-const RPM_FILE_REQUIRES = "/usr/bin/setpriv";
+/** Files the .rpm requires: setpriv and flock, which the update script runs. */
+const RPM_FILE_REQUIRES = ["/usr/bin/setpriv", "/usr/bin/flock"];
 
 /** The .rpm's requirements, in the same order, as `rpm --requires` lists them (in any order). */
 const RPM_REQUIRES = [
@@ -302,8 +302,10 @@ function checkRpm(rpm) {
     if (requires.join(", ") !== [...RPM_REQUIRES].sort().join(", ")) {
         problems.push(`the .rpm requires ${requires.join(", ")}, not ${RPM_REQUIRES.join(", ")}`);
     }
-    if (!required.includes(RPM_FILE_REQUIRES)) {
-        problems.push(`the .rpm does not require ${RPM_FILE_REQUIRES}`);
+    for (const file of RPM_FILE_REQUIRES) {
+        if (!required.includes(file)) {
+            problems.push(`the .rpm does not require ${file}`);
+        }
     }
     const recommends = rpmQuery(rpm, "--recommends").trim().split("\n").filter(Boolean);
     if (recommends.join(", ") !== RPM_RECOMMENDS.join(", ")) {

@@ -86,8 +86,8 @@ deb:
   # own package from Debian 12 and Ubuntu 23.04, and in policykit-1 before.
   # Only recommended: some systems leave out pkexec, which is setuid root, on
   # purpose, and the VPN does not need it. Without it Settings says to
-  # install updates by hand. setpriv, which the update script also runs, is
-  # in util-linux, which is Essential.
+  # install updates by hand. setpriv and flock, which the update script also
+  # runs, are in util-linux, which is Essential.
   recommends:
     - libappindicator3-1
     - pkexec | policykit-1
@@ -122,7 +122,7 @@ rpm:
   # dbus-libs (libdbus-1,
   # for the client's keyring), and what libopenconnect.so.5 links. Fedora's
   # zlib is provided by zlib-ng-compat. The update script runs setpriv,
-  # which a minimal system with only util-linux-core lacks.
+  # which a minimal system with only util-linux-core lacks, and flock.
   depends:
     - gtk3
     - libnotify
@@ -140,3 +140,4 @@ rpm:
     - zlib
     - glibc >= 2.34
     - /usr/bin/setpriv
+    - /usr/bin/flock

@@ -267,8 +267,10 @@ case "$command" in
         # The installed root update script, run as pkexec would run it once
         # the prompt is approved: with a copy in the standard user's own
         # folder and a process of that user's that quits. It refuses the
-        # same version and a package of the other kind, then installs a
-        # higher version made from the same .deb, and the service is kept.
+        # same version, a package of the other kind, one that needs another
+        # package, and any run while another holds its lock. Then it installs
+        # a higher version made from the same .deb, through systemd-run, and
+        # clears a copy a killed run left; the service is kept.
         need_arg
         helper=$BIN/update.sh
         drop="/home/$USER_NAME/.cache/ubc-vpn/updates/run-test"
@@ -286,7 +288,7 @@ case "$command" in
             [ "$got" = "$want" ] || fail "$about: exit $got, not $want"
             grep -qF -- "$text" <<< "$said" || fail "$about: it did not say: $text"
             [ "$(head -n 1 <<< "$said")" = approved ] || fail "$about: its first line was not approved"
-            [ -z "$(find /var/lib/ubc-vpn -maxdepth 1 -name 'update.*')" ] ||
+            [ -z "$(find /var/lib/ubc-vpn -mindepth 1 -maxdepth 1 -type d -name 'update.*')" ] ||
                 fail "$about: it left its folder in /var/lib/ubc-vpn"
             echo "ok: $about"
         }
@@ -304,7 +306,21 @@ case "$command" in
         higher="$drop/ubc-vpn_${new}_amd64.deb"
         dpkg-deb --root-owner-group -b "$unpacked/root" "$unpacked/higher.deb" > /dev/null
         install -o "$USER_NAME" -m 644 "$unpacked/higher.deb" "$higher"
+        # And one that also needs a package this system does not have.
+        sed -i "s/^Depends: .*/&, ubc-vpn-test-missing-package/" "$unpacked/root/DEBIAN/control"
+        needy="$drop/ubc-vpn_${new}_amd64-needy.deb"
+        dpkg-deb --root-owner-group -b "$unpacked/root" "$unpacked/needy.deb" > /dev/null
+        install -o "$USER_NAME" -m 644 "$unpacked/needy.deb" "$needy"
         rm -rf "$unpacked"
+        update_with 5 "must be installed by hand" "$needy" "a version that needs another package"
+        # Another update, holding the real lock.
+        flock --no-fork /var/lib/ubc-vpn/update.lock sleep 30 &
+        holder=$!
+        sleep 1
+        update_with 7 "another update is running" "$higher" "another update running"
+        kill "$holder"
+        wait "$holder" 2> /dev/null || true
+        mkdir -m 700 /var/lib/ubc-vpn/update.Zz99Yy
         update_with 0 "installed" "$higher" "a higher version"
         [ "$(dpkg-query -W -f '${Version}' "$PACKAGE")" = "$new" ] || fail "dpkg does not list $new"
         update_with 5 "not newer than the installed $new" "$same" "back to the older version"
