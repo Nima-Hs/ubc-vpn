@@ -36,6 +36,8 @@ describe.skipIf(LIST === undefined)("the release's update list", () => {
         expect(list.files.map((file) => [file.platform, file.name])).toEqual([
             ["windows-x64", `ubc-vpn-setup-${VERSION}-x64.exe`],
             ["macos-arm64", `ubc-vpn-${VERSION}-arm64.pkg`],
+            ["linux-x64-deb", `ubc-vpn_${VERSION}_amd64.deb`],
+            ["linux-x64-rpm", `ubc-vpn-${VERSION}.x86_64.rpm`],
         ]);
         for (const file of list.files) {
             const installer = readFileSync(join(DIR, file.name));

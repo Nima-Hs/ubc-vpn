@@ -5,9 +5,10 @@
 #          packaging/release/sign-list.sh <version> <folder> <list.json>
 #
 # <folder> is assemble.sh's output. The list names the installers the app
-# updates itself with: the Windows setup program (windows-x64) and the macOS
-# package (macos-arm64). Linux is not in it until its updates are built
-# (issue #523; docs/architecture.md, "Updates"). Writes the signed list to <list.json>.
+# updates itself with: the Windows setup program (windows-x64), the macOS
+# package (macos-arm64), and the Linux .deb and .rpm (linux-x64-deb and
+# linux-x64-rpm: the Linux app takes the kind it was installed from, see
+# docs/architecture.md, "Updates"). Writes the signed list to <list.json>.
 #
 # The keys are read from UPDATE_SIGNING_KEYS and given to
 # packaging/update/sign.mjs on its standard input, never as an argument, and
@@ -36,4 +37,6 @@ unset UPDATE_SIGNING_KEYS
 printf '%s\n' "$keys" | node "$here/../update/sign.mjs" --version "$version" \
   --file "windows-x64=$folder/ubc-vpn-setup-$version-x64.exe" \
   --file "macos-arm64=$folder/ubc-vpn-$version-arm64.pkg" \
+  --file "linux-x64-deb=$folder/ubc-vpn_${version}_amd64.deb" \
+  --file "linux-x64-rpm=$folder/ubc-vpn-$version.x86_64.rpm" \
   --out "$out"
