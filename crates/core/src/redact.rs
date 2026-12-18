@@ -166,6 +166,11 @@ pub const GATEWAY_SAID: &str = "The gateway said: ";
 /// caller removes every secret it holds before this, as an engine's log
 /// sink does with the values hidden in it.
 ///
+/// This assumes the gateway never echoes a typed secret altered, such as
+/// escaped (`&amp;`, `%40`) or trimmed. Only the exact text of a secret is
+/// removed, so an altered echo of a password would be kept here, where
+/// [`redact_line`] would have cut it at a marker word.
+///
 /// Every run of white space, a line break included, becomes one space, so
 /// all of it is one line and none of it can start a line of its own.
 pub fn gateway_said(words: &str) -> String {
