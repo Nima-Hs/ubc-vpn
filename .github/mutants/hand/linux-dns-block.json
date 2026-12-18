@@ -3,6 +3,22 @@
   "timeout" : 1800,
   "mutants" : [
     {
+      "expect" : "another VPN's",
+      "file" : "crates/platform/src/linux/dns.rs",
+      "find" : "            .filter(|l| !l.name.starts_with(self.prefix) && !l.software_tunnel())\n",
+      "id" : "linux-claim-takes-other-vpns-domains",
+      "replace" : "            .filter(|l| !l.name.starts_with(self.prefix))\n",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_tests::announced_domains_are_claimed_and_read_back_from_resolved --nocapture"
+    },
+    {
+      "expect" : "~lan in",
+      "file" : "crates/platform/src/linux/dns.rs",
+      "find" : "            .filter(|l| !l.name.starts_with(self.prefix) && !l.software_tunnel())\n",
+      "id" : "linux-claim-reads-only-the-gateways-network",
+      "replace" : "            .filter(|l| l.name == _physical.interface())\n",
+      "test" : "sudo env \"PATH=$PATH\" \"HOME=$HOME\" UBC_VPN_REQUIRE_ROOT=1 cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::dns_tests::announced_domains_are_claimed_and_read_back_from_resolved --nocapture"
+    },
+    {
       "expect" : "forwarded: false, v6: false, tcp: true, port: 53",
       "file" : "crates/platform/src/linux/dns_block.rs",
       "find" : "        for protocol in [UDP, TCP] {",

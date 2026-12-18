@@ -494,8 +494,14 @@ set_tunnel full > full.txt || { cat full.txt; why_not_connected; fail "the switc
 announced=$(resolvectl domain "$network")
 echo "the runner's network: $announced"
 suffix=$(echo "$announced" | awk '{ for (i = 4; i <= NF; i++) if ($i !~ /^~/) { print $i; exit } }')
-local_names=(ubcvpnsingle)
-[ -z "$suffix" ] || local_names+=("announced.$suffix")
+claims=$(resolvectl domain "$link")
+echo "the tunnel: $claims"
+# The domain it announced is claimed on the tunnel, though the gateway is
+# reached by another card (#488). GitHub's runners announce one, so none
+# would mean this checks nothing.
+[ -n "$suffix" ] || fail "the runner's network announced no domain"
+echo "$claims" | grep -qF "~$suffix" || fail "$suffix was not claimed on $link"
+local_names=(ubcvpnsingle "announced.$suffix")
 queries=()
 for name in "${local_names[@]}"; do
     timeout 3 resolvectl query -4 --cache=no "$name" > /dev/null 2>&1 &
