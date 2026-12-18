@@ -10,7 +10,9 @@ use ubc_vpn_platform::Error;
 use ubc_vpn_platform::fake::Op;
 
 use crate::client::Limits;
-use crate::connect::{BUSY, CANCELLED, CHECK_USERNAME, Ended, LOGIN_REFUSED, connect, disconnect};
+use crate::connect::{
+    BUSY, CANCELLED, CHECK_USERNAME, Ended, LOGIN_REFUSED, NO_NETWORKS, connect, disconnect,
+};
 use crate::interrupt::Progress;
 use crate::test_support::{
     CODE, COOKIE, PASSWORD, ROUTES, Rig, Scene, Typist, brief, gateway_script, pin, returning,
@@ -155,8 +157,9 @@ fn a_doomed_connect_asks_nothing_and_sends_nothing() {
     let usual = format!(r#"{{"username":"alice",{ROUTES}}}"#);
     let narrow = r#","allowed_routes":["198.19.0.0/16"]"#;
     let doomed: [(Option<&str>, &str, &str); 5] = [
-        (None, "", "saved routes cannot be used: no subnets"),
-        (Some("{}"), "", "saved routes cannot be used: no subnets"),
+        // No subnets yet, as on a new install: guidance, with the same exit status.
+        (None, "", NO_NETWORKS),
+        (Some("{}"), "", NO_NETWORKS),
         (Some("not json"), "", "settings file cannot be read"),
         (Some(&usual), narrow, "outside the allowed routes"),
         (
@@ -169,6 +172,10 @@ fn a_doomed_connect_asks_nothing_and_sends_nothing() {
         let (code, out, err) = scene.connect(typist);
         assert_eq!((code, out.as_str()), (status, ""), "{why}: {err}");
         assert!(err.contains(why), "{err}");
+        // Guidance is never worded as a fault with the routes.
+        if why == NO_NETWORKS {
+            assert!(!err.contains("cannot be used"), "{err}");
+        }
         assert!(
             typist.asked.is_empty() && !scene.gateway_was_asked(),
             "{why}"

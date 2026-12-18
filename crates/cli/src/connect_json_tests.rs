@@ -277,7 +277,7 @@ fn every_failure_has_its_code() {
     };
 
     let before_asking: [(Option<&str>, &str, &str, &str); 3] = [
-        (None, "", "route_refused", "saved routes cannot be used"),
+        (None, "", "route_refused", "No UBC networks are chosen yet."),
         (
             Some("not json"),
             "",

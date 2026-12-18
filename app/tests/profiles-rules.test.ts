@@ -4,6 +4,8 @@
 // screen sends is checked before anything is started.
 
 import type { LinkState, LoginState } from "@shared/api";
+import { NO_NETWORKS } from "@shared/copy";
+import { needsSubnets } from "@shared/profiles";
 import type { ProfilesView } from "@shared/protocol/ProfilesView";
 import { describeProfileRefusal } from "@shared/settings-copy";
 import { describe, expect, it } from "vitest";
@@ -141,6 +143,23 @@ describe("the tray menu", () => {
         expect(note).toEqual({ label: "Takes effect the next time you connect.", enabled: false });
     });
 
+    it("on a new install, waits for subnets: Connect is off, with the step to take", async () => {
+        const profiles = createDemoProfiles();
+        profiles.setScenario("first-run");
+        const items = trayMenu(disconnected, await view(profiles.list()), actions);
+        const connect = items.findIndex((item) => item.label === "Connect");
+        expect(items[connect]).toMatchObject({ enabled: false });
+        expect(items[connect - 1]).toEqual({ label: NO_NETWORKS.connectHint, enabled: false });
+        // Nothing in it is worded as a failure.
+        expect(JSON.stringify(items)).not.toMatch(/refused|cannot|error|failed/i);
+
+        // Once a subnet is chosen, Connect is there as usual, with no note.
+        profiles.setActiveRoutes({ subnets: ["203.0.113.0/24"], dns_domains: [] });
+        const ready = trayMenu(disconnected, await view(profiles.list()), actions);
+        expect(ready.find((item) => item.label === "Connect")).toMatchObject({ enabled: true });
+        expect(ready.some((item) => item.label === NO_NETWORKS.connectHint)).toBe(false);
+    });
+
     it("switches by the profile's id", async () => {
         const chosen: string[] = [];
         const view = await two();
@@ -272,6 +291,56 @@ describe("a login, bound to its profile", () => {
         report({ phase: "idle" });
         expect(controller.getSnapshot().loginProfile).toBeNull();
         controller.dispose();
+    });
+
+    it("starts none while the profile in use has no subnets, and says no failure", async () => {
+        const profiles = createDemoProfiles();
+        profiles.setScenario("first-run");
+        let latest = await view(profiles.list());
+        expect(needsSubnets(latest)).toBe(true);
+        const started: (string | null | undefined)[] = [];
+        const runner: LoginRunner = {
+            start: (profile) => {
+                started.push(profile);
+                return true;
+            },
+            answer: () => true,
+            cancel: () => {},
+            stop: () => {},
+            windDown: () => null,
+        };
+        const controller = new Controller(createDemoLink(10), () => runner);
+        controller.setProfileForLogin(() => latest.global.active_profile);
+        controller.setConnectWaits(() => needsSubnets(latest));
+        await controller.connect();
+        expect(started).toEqual([]);
+        expect(controller.getSnapshot()).toMatchObject({ notice: null, login: { phase: "idle" } });
+
+        profiles.setActiveRoutes({ subnets: ["203.0.113.0/24"], dns_domains: [] });
+        latest = await view(profiles.list());
+        expect(needsSubnets(latest)).toBe(false);
+        await controller.connect();
+        expect(started).toEqual([latest.global.active_profile]);
+        controller.dispose();
+    });
+
+    it("waits only for the profile in use, and not before the profiles are known", async () => {
+        const profiles = createDemoProfiles();
+        profiles.setScenario("settings-profiles");
+        const two = await view(profiles.list());
+        expect(needsSubnets(two)).toBe(false);
+        expect(needsSubnets(null)).toBe(false);
+        expect(needsSubnets(undefined)).toBe(false);
+        // Another profile with none does not hold back the one in use.
+        const other = {
+            ...two,
+            profiles: two.profiles.map((profile) =>
+                profile.id === two.global.active_profile
+                    ? profile
+                    : { ...profile, routes: { subnets: [], dns_domains: [] } },
+            ),
+        };
+        expect(needsSubnets(other)).toBe(false);
     });
 });
 

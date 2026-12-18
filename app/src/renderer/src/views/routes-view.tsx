@@ -219,8 +219,15 @@ function Editor({ view, onSaved }: { view: SettingsView; onSaved(routes: RouteIn
         dns_domains: new Map(),
     };
     const whole: string[] = [];
+    // An empty list is where a new install starts, not a mistake: it is
+    // said as the step to take, under Save, and never as a problem.
+    let needsSubnet = false;
     if (check.state === "invalid") {
         for (const problem of check.problems) {
+            if (problem.code === "no_subnets") {
+                needsSubnet = true;
+                continue;
+            }
             const text = describeRouteProblem(problem.code, view);
             const id =
                 problem.list === null ? undefined : check.ids[problem.list][problem.index ?? -1];
@@ -238,7 +245,9 @@ function Editor({ view, onSaved }: { view: SettingsView; onSaved(routes: RouteIn
           ? ROUTES.checking
           : justSaved && !changed
             ? ROUTES.saved
-            : null;
+            : needsSubnet && !notInUse
+              ? ROUTES.addToSave
+              : null;
 
     return (
         <>
@@ -356,7 +365,7 @@ function Editor({ view, onSaved }: { view: SettingsView; onSaved(routes: RouteIn
                     line is always there, so the button does not move. */}
                 <div aria-hidden className="flex min-h-5 justify-center">
                     <Text size="label" tone="tertiary">
-                        {changed || justSaved ? status : null}
+                        {changed || justSaved || (needsSubnet && !notInUse) ? status : null}
                     </Text>
                 </div>
                 {/* Read out, politely: checking, saved, and anything that went wrong. */}

@@ -2,7 +2,14 @@
 // it holds in each state can be tested on its own.
 
 import type { LinkState } from "@shared/api";
-import { describe, profileSwitchNote, TRAY_PROFILE, TRAY_PROFILE_DURING_LOGIN } from "@shared/copy";
+import {
+    describe,
+    NO_NETWORKS,
+    profileSwitchNote,
+    TRAY_PROFILE,
+    TRAY_PROFILE_DURING_LOGIN,
+} from "@shared/copy";
+import { needsSubnets } from "@shared/profiles";
 import type { ProfileId } from "@shared/protocol/ProfileId";
 import type { ProfilesView } from "@shared/protocol/ProfilesView";
 import type { TunnelMode } from "@shared/protocol/TunnelMode";
@@ -124,16 +131,19 @@ export function trayMenu(
     };
     const note =
         profiles === null ? null : loggingIn ? TRAY_PROFILE_DURING_LOGIN : profileSwitchNote(state);
+    // Connect waits, as in the window, while no subnets are chosen.
+    const waits = copy.action?.kind === "connect" && needsSubnets(profiles);
     return [
         { label: trayStatus(state, tunnel), enabled: false },
         { type: "separator" },
         { label: "Show UBC VPN", click: actions.showWindow },
+        ...(waits ? [{ label: NO_NETWORKS.connectHint, enabled: false }] : []),
         ...(copy.action === null
             ? []
             : [
                   {
                       label: copy.action.label,
-                      enabled: !copy.working,
+                      enabled: !copy.working && !waits,
                       click: run[copy.action.kind],
                   },
               ]),

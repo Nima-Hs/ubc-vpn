@@ -48,6 +48,8 @@ type Scenario = {
 const SCENARIOS: Record<string, Scenario> = {
     routes: { view: view() },
     "routes-empty": { view: view({}, { subnets: [], dns_domains: [] }) },
+    // A new install, as `first-run` in the demo profiles.
+    "first-run": { view: view({}, { subnets: [], dns_domains: [] }) },
     "routes-problems": {
         view: view(
             {},

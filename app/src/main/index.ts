@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { LinkState } from "@shared/api";
-import { PROFILES_IPC } from "@shared/profiles";
+import { needsSubnets, PROFILES_IPC } from "@shared/profiles";
 import type { ProfilesView } from "@shared/protocol/ProfilesView";
 import { app, type BrowserWindow, clipboard, Menu, protocol, session } from "electron";
 import { bridgeCommand, connectCommand, settingsCommand } from "./channel/cli";
@@ -187,7 +187,21 @@ async function start(): Promise<void> {
     // Split or full: one switch for the window and the tray, made below
     // once the profiles it saves into are there.
     let tunnelSwitch: TunnelSwitch | undefined;
-    registerIpc(window, controller, settings, devServerUrl, (mode) => {
+    // Routes saved change the profile in use: the profiles are read again,
+    // so the window, the tray and Connect all see the subnets now chosen.
+    const routesSaved: SettingsService = {
+        getSettings: () => settings.getSettings(),
+        checkRoutes: (input) => settings.checkRoutes(input),
+        stop: () => settings.stop(),
+        saveRoutes: async (input) => {
+            const result = await settings.saveRoutes(input);
+            if (result.ok && result.value.type === "ok") {
+                void profiles?.list();
+            }
+            return result;
+        },
+    };
+    registerIpc(window, controller, routesSaved, devServerUrl, (mode) => {
         void tunnelSwitch?.request(mode);
     });
     // The log screen: in no production build until its contract is on main.
@@ -274,6 +288,9 @@ async function start(): Promise<void> {
     // The profiles as last seen, for the profile a login is bound to.
     let latestProfiles: ProfilesView | null = null;
     controller.setProfileForLogin(() => latestProfiles?.global.active_profile ?? null);
+    // From the window, the tray or a connect at start: none starts a login
+    // the client would refuse for want of subnets.
+    controller.setConnectWaits(() => needsSubnets(latestProfiles));
     if (__SETTINGS__) {
         const { registerProfiles, watchProfiles } = await import("./profiles/ipc");
         profiles = watchProfiles(
