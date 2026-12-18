@@ -15,6 +15,10 @@ on:
       - cliff.toml
       - CHANGELOG.md
       - packaging/release/**
+      - packaging/update/**
+      - app/src/main/update/list.ts
+      - app/src/main/update/keys.ts
+      - app/tests/release-list.test.ts
       - .github/workflows/release*.yml
   workflow_dispatch:
 
@@ -68,3 +72,18 @@ jobs:
               echo "Nothing would be released now."
             fi
           } >>"$GITHUB_STEP_SUMMARY"
+
+  # Signs an update list as the Release workflow does, with a throwaway pair
+  # of keys made in this job and never kept, and reads it with the app's own
+  # reader (packaging/release/tests/update-list.sh).
+  update-list:
+    name: update list (throwaway keys)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/app-packages
+      - name: Sign and check a list with throwaway keys
+        run: packaging/release/tests/update-list.sh
