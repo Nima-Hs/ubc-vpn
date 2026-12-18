@@ -209,7 +209,7 @@ jobs:
             windows)
               curl -fsSLo "$bin/release.zip" "$url/cargo-mutants-x86_64-pc-windows-msvc.zip"
               echo "$windows *$bin/release.zip" | sha256sum -c -
-              unzip -q "$bin/release.zip" -d "$bin"
+              /c/Windows/System32/tar.exe -xf "$bin/release.zip" -C "$bin"
               echo "$(cygpath -w "$bin")" >> "$GITHUB_PATH"
               PATH=$bin:$PATH
               ;;
@@ -276,7 +276,7 @@ jobs:
           cd "$RUNNER_TEMP"
           curl -fsSLo wintun.zip "$zip_url"
           echo "$digest *wintun.zip" | sha256sum -c -
-          unzip -q wintun.zip
+          /c/Windows/System32/tar.exe -xf wintun.zip
           echo "UBC_VPN_TEST_WINTUN=$(cygpath -w "$RUNNER_TEMP/wintun/bin/amd64/wintun.dll")" >> "$GITHUB_ENV"
       # Linux and macOS. The platform crate's root-only tests run with sudo,
       # as in platform-unix.yml.
