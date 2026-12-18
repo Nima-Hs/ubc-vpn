@@ -33,7 +33,8 @@ cat > "$T/stubs.sh" <<'EOF'
 STATE=$T/state
 WAIT_SECONDS=2
 id() { [ "$*" = -u ] || return 99; echo "${STUB_UID:-0}"; }
-logger() { :; }
+# What reaches the system log, one message a line, with its tag.
+logger() { printf '%s\n' "$*" >> "$T/logged"; }
 only_root_changes() { [ -d "$1" ] && [ "$1" != "${STUB_OPEN:-}" ]; }
 wc() {
     local n
@@ -95,8 +96,13 @@ dpkg-deb() {
 dpkg() {
     case "$1 $#" in
         "--compare-versions 4")
-            [ "$3" = gt ] || return 99
-            [ "$2" != "$4" ] && [ "$(printf '%s\n' "$2" "$4" | sort -V | tail -n 1)" = "$2" ] ;;
+            local newest
+            newest=$(printf '%s\n' "$2" "$4" | sort -V | tail -n 1)
+            case $3 in
+                gt) [ "$2" != "$4" ] && [ "$newest" = "$2" ] ;;
+                ge) [ "$newest" = "$2" ] ;;
+                *) return 99 ;;
+            esac ;;
         "--refuse-downgrade 3")
             [ "$2" = --install ] && [ "${DEBIAN_FRONTEND:-}" = noninteractive ] || return 99
             installed dpkg "$3" ;;
@@ -149,7 +155,7 @@ fail_check() {
 run() {
     local want=$1 about=$2 got=0 approved=approved
     shift 2
-    rm -f "$T/installed" "$T/installed.pkg" "$T/installed-mode" "$T/app-running" "$T/measured"
+    rm -f "$T/installed" "$T/installed.pkg" "$T/installed-mode" "$T/app-running" "$T/measured" "$T/logged"
     bash -c '. "$1"; . "$2"; shift 2; main "$@"' run "$helper" "$T/stubs.sh" "$@" \
         > "$T/out" 2> "$T/err" || got=$?
     [ "${STUB_UID:-0}" = 0 ] || approved=
@@ -163,6 +169,11 @@ run() {
         rm -rf "${T:?}/state/"*
     elif [ "$want" = 0 ] && [ ! -e "$T/installed" ]; then
         fail_check "$about: said it installed, and did not"
+    elif [ -e "$T/installed" ] &&
+        ! grep -qxF -- "-t ubc-vpn-update -- Unpacking ubc-vpn over the version installed" "$T/logged"; then
+        fail_check "$about: what dpkg or rpm said did not reach the log"
+    elif [ "$want" != 0 ] && ! grep -q -- "^-t ubc-vpn-update -- error: " "$T/logged"; then
+        fail_check "$about: its error did not reach the log"
     elif [ "$want" != 0 ] && [ "$want" != 6 ] && [ -e "$T/installed" ]; then
         fail_check "$about: installed"
     elif [ -e "$T/measured" ] && [ "$(cat "$T/measured")" -gt $((size + 1)) ]; then

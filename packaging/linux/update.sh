@@ -26,8 +26,9 @@
 # which only root can change. It reads nothing from the environment: -p on the
 # first line, and pkexec gives it only a fixed, minimal one. Its first line on
 # standard output is "approved", which tells the launcher the prompt was
-# approved; nothing else is written there. Its messages go to the system log,
-# tagged ubc-vpn-update, and to its standard error. Neither ever holds a
+# approved; nothing else is written there. Its messages, and everything
+# dpkg and rpm say, go to the system log, tagged ubc-vpn-update, and to its
+# standard error, so a failed install is explained in the log. Neither ever holds a
 # secret: there is none here.
 #
 # Exits with:
@@ -45,6 +46,8 @@
 set -euo pipefail
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# The shape checks and what the tools print do not depend on the locale.
+export LC_ALL=C
 unset CDPATH
 umask 077
 
@@ -59,6 +62,11 @@ WAIT_SECONDS=30
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 
+# Each line of its standard input, as a message: what dpkg and rpm say.
+relay() {
+    local line
+    while IFS= read -r line; do log "$line"; done
+}
 log() {
     echo "ubc-vpn update: $*" >&2
     logger -t ubc-vpn-update -- "$*" 2> /dev/null || true
@@ -211,8 +219,9 @@ main() {
         dpkg --compare-versions "$new" gt "$old" ||
             refuse 5 "$source is version $new, not newer than the installed $old"
         log "the copy is checked; updating $old to $new with dpkg"
-        if ! DEBIAN_FRONTEND=noninteractive dpkg --refuse-downgrade --install "$copy"; then
-            log "error: dpkg failed. Its messages are above."
+        # With pipefail, the pipe fails when dpkg does.
+        if ! DEBIAN_FRONTEND=noninteractive dpkg --refuse-downgrade --install "$copy" 2>&1 | relay; then
+            log "error: dpkg failed. Its messages are logged above, tagged ubc-vpn-update."
             exit 6
         fi
     else
@@ -220,12 +229,12 @@ main() {
             refuse 5 "$source is not a .rpm rpm can read"
         [ "$name" = "$PACKAGE" ] || refuse 5 "$source is not $PACKAGE's package"
         # Changes nothing: says whether rpm would take it.
-        rpm --upgrade --test "$copy" ||
+        rpm --upgrade --test "$copy" 2>&1 | relay ||
             refuse 5 "rpm would not update to $source: it is not newer than the version" \
                 "installed, or needs a package that is not installed"
         log "the copy is checked; updating with rpm"
-        if ! rpm --upgrade "$copy"; then
-            log "error: rpm failed. Its messages are above."
+        if ! rpm --upgrade "$copy" 2>&1 | relay; then
+            log "error: rpm failed. Its messages are logged above, tagged ubc-vpn-update."
             exit 6
         fi
     fi

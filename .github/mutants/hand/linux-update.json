@@ -171,9 +171,57 @@
     {
       "expect": "FAIL: an older .rpm: exit",
       "file": "packaging/linux/update.sh",
-      "find": "        rpm --upgrade --test \"$copy\" ||\n",
+      "find": "        rpm --upgrade --test \"$copy\" 2>&1 | relay ||\n",
       "id": "linux-update-rpm-untested",
       "replace": "        true ||\n",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a .deb of the version installed: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "        dpkg --compare-versions \"$new\" gt \"$old\" ||",
+      "id": "linux-update-deb-same-version",
+      "replace": "        dpkg --compare-versions \"$new\" ge \"$old\" ||",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a newer .deb, once the app has quit: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "--clear-groups --no-new-privs",
+      "id": "linux-update-keeps-root-groups",
+      "replace": "--keep-groups --no-new-privs",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a wrong hash: left",
+      "file": "packaging/linux/update.sh",
+      "find": "    trap clean_up EXIT\n",
+      "id": "linux-update-copy-left",
+      "replace": "",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a newer .deb, once the app has quit: what dpkg or rpm said did not reach the log",
+      "file": "packaging/linux/update.sh",
+      "find": "dpkg --refuse-downgrade --install \"$copy\" 2>&1 | relay; then",
+      "id": "linux-update-dpkg-not-logged",
+      "replace": "dpkg --refuse-downgrade --install \"$copy\"; then",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a newer .rpm, once the app has quit: what dpkg or rpm said did not reach the log",
+      "file": "packaging/linux/update.sh",
+      "find": "        if ! rpm --upgrade \"$copy\" 2>&1 | relay; then",
+      "id": "linux-update-rpm-not-logged",
+      "replace": "        if ! rpm --upgrade \"$copy\"; then",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "its error did not reach the log",
+      "file": "packaging/linux/update.sh",
+      "find": "    logger -t ubc-vpn-update -- \"$*\" 2> /dev/null || true\n",
+      "id": "linux-update-errors-not-logged",
+      "replace": "",
       "test": "bash packaging/linux/tests/update.sh"
     }
   ],
