@@ -413,6 +413,32 @@ describe("when the app checks", () => {
         expect(github.asked).toEqual([]);
     });
 
+    it("never checks without an administrator prompt, and says why", async () => {
+        github.release("0.2.0", installer);
+        let scheduled = false;
+        const subject = updater({
+            canPrompt: false,
+            schedule: () => {
+                scheduled = true;
+                return () => {};
+            },
+        });
+        subject.start();
+        await subject.check();
+        expect(subject.canUpdate()).toBe(false);
+        expect(subject.view().status).toEqual({ phase: "unavailable", reason: "no_admin_prompt" });
+        expect(scheduled).toBe(false);
+        expect(github.asked).toEqual([]);
+        expect(describeUpdate(subject.view().status)).toBe(
+            "This copy of UBC VPN can't update itself, because this system has no pkexec to ask for an administrator's password. Install new versions from the releases page on GitHub, or install pkexec.",
+        );
+        // Only the prompt: a copy that could not update anyway says no more.
+        expect(updater({ canPrompt: false, packaged: false }).view().status).toEqual({
+            phase: "unavailable",
+        });
+        expect(updater({ canPrompt: true }).canUpdate()).toBe(true);
+    });
+
     it("names this system as update lists do", () => {
         expect(updatePlatform("win32", "x64")).toBe("windows-x64");
         expect(updatePlatform("darwin", "arm64")).toBe("macos-arm64");

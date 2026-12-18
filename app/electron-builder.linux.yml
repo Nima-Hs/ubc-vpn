@@ -81,6 +81,16 @@ deb:
     - libgnutls30 (>= 3.7.3) | libgnutls30t64
     - zlib1g
     - libc6 (>= 2.34)
+  # Setting these replaces electron-builder's own, libappindicator3-1, which
+  # stays first. pkexec raises the update's administrator prompt; it is its
+  # own package from Debian 12 and Ubuntu 23.04, and in policykit-1 before.
+  # Only recommended: some systems leave out pkexec, which is setuid root, on
+  # purpose, and the VPN does not need it. Without it Settings says to
+  # install updates by hand. setpriv, which the update script also runs, is
+  # in util-linux, which is Essential.
+  recommends:
+    - libappindicator3-1
+    - pkexec | policykit-1
 
 # The same package for Fedora, with the same scripts and files. An .rpm's
 # scripts get the number of versions installed instead of a word; the
@@ -98,6 +108,10 @@ rpm:
     # be installed together.
     - --rpm-rpmbuild-define
     - _build_id_links none
+    # pkexec, for the update's administrator prompt: only recommended, as
+    # for the .deb.
+    - --rpm-tag
+    - "Recommends: polkit"
     # Options go before this path: fpm reads everything after it as paths.
     - stage/links/ubc-vpn=/usr/bin/ubc-vpn
     # The prompt pkexec shows for the root update script (stage/polkit).
@@ -107,7 +121,8 @@ rpm:
   # program links), systemd-resolved (a package of its own on Fedora),
   # dbus-libs (libdbus-1,
   # for the client's keyring), and what libopenconnect.so.5 links. Fedora's
-  # zlib is provided by zlib-ng-compat.
+  # zlib is provided by zlib-ng-compat. The update script runs setpriv,
+  # which a minimal system with only util-linux-core lacks.
   depends:
     - gtk3
     - libnotify
@@ -124,3 +139,4 @@ rpm:
     - gnutls >= 3.7.3
     - zlib
     - glibc >= 2.34
+    - /usr/bin/setpriv

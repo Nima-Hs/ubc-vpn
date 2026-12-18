@@ -7,7 +7,7 @@ import type { BrowserWindow } from "electron";
 import { handleFromInterface } from "../ipc";
 import { updatesFolder } from "./download";
 import { TRUSTED_KEYS } from "./keys";
-import { installedPackage } from "./linux";
+import { hasPkexec, installedPackage } from "./linux";
 import { Updater, updatePlatform } from "./updater";
 
 /**
@@ -35,6 +35,8 @@ export function createUpdater(version: string, packaged: boolean): Updater {
         folder: packaged ? updatesFolder(process.platform, process.env, homedir()) : null,
         keys: TRUSTED_KEYS,
         packaged,
+        // On Linux the prompt is pkexec, which the packages only recommend.
+        canPrompt: !(packaged && process.platform === "linux") || hasPkexec(),
         now: () => Date.now(),
         schedule: (run, firstMs, thenMs) => {
             let repeat: NodeJS.Timeout | undefined;

@@ -74,6 +74,12 @@ export interface UpdaterOptions {
     schedule: (run: () => void, firstMs: number, thenMs: number) => () => void;
     /** Limits on how long GitHub may take; the defaults are `TIMEOUTS`. */
     timeouts?: Timeouts;
+    /**
+     * Whether the system can raise the administrator prompt the install
+     * needs; `false` on Linux without pkexec. Then this copy does not check,
+     * and says why. True when left out.
+     */
+    canPrompt?: boolean;
 }
 
 export interface Timeouts {
@@ -118,11 +124,20 @@ export class Updater {
     private stop: (() => void) | null = null;
 
     constructor(private readonly options: UpdaterOptions) {
-        this.status = this.canUpdate() ? { phase: "idle" } : { phase: "unavailable" };
+        this.status = this.canUpdate()
+            ? { phase: "idle" }
+            : this.couldUpdateButForPrompt()
+              ? { phase: "unavailable", reason: "no_admin_prompt" }
+              : { phase: "unavailable" };
     }
 
     /** Whether this copy can update itself at all. Nothing else reaches the network. */
     canUpdate(): boolean {
+        return this.updatable() && this.options.canPrompt !== false;
+    }
+
+    /** Everything an update needs, apart from the administrator prompt. */
+    private updatable(): boolean {
         const { packaged, platform, folder, keys } = this.options;
         return (
             packaged &&
@@ -130,6 +145,11 @@ export class Updater {
             folder !== null &&
             releaseKeyProblems(keys).length === 0
         );
+    }
+
+    /** Whether only the missing administrator prompt stops this copy updating. */
+    private couldUpdateButForPrompt(): boolean {
+        return this.updatable() && this.options.canPrompt === false;
     }
 
     /** Starts checking: once soon, then every few hours. */

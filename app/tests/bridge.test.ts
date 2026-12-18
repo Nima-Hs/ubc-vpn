@@ -826,8 +826,8 @@ describe("where the app keeps its own profile", () => {
     it("leaves the settings file to the client: the app's own code writes no file at all", () => {
         // The app uses the file system in two places: reading its own
         // interface files to serve them, and saving, copying and starting a
-        // downloaded update in a folder of its own (linux.ts only borrows
-        // macos.ts's look at a file's owner). Nothing can create, read or write
+        // downloaded update in a folder of its own (linux.ts only asks
+        // whether pkexec is there). Nothing can create, read or write
         // settings.json, in the profile folder or anywhere else.
         const root = join(__dirname, "..", "src");
         const users = (readdirSync(root, { recursive: true }) as string[])
@@ -840,6 +840,7 @@ describe("where the app keeps its own profile", () => {
             "main/security.ts",
             "main/update/download.ts",
             "main/update/install.ts",
+            "main/update/linux.ts",
             "main/update/macos.ts",
             "main/update/resume.ts",
         ]);

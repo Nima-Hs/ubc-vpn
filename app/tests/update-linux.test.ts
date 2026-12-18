@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { launcherFor } from "../src/main/update/install";
 import {
+    hasPkexec,
     installedPackage,
     LINUX_HELPER,
     launchLinux,
@@ -83,6 +84,17 @@ describe("which package the app asks for", () => {
         ] as [Said, Said][]) {
             expect(installedPackage(asking(deb, rpm)), JSON.stringify([deb, rpm])).toBeNull();
         }
+    });
+
+    it("asks whether pkexec is there to run, by its full path", () => {
+        const access = vi.fn();
+        expect(hasPkexec(access)).toBe(true);
+        expect(access).toHaveBeenCalledWith("/usr/bin/pkexec", 1);
+        expect(
+            hasPkexec(() => {
+                throw new Error("ENOENT");
+            }),
+        ).toBe(false);
     });
 
     it("names the list's entry for that package, and none without one", () => {

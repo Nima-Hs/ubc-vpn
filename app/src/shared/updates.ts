@@ -15,8 +15,12 @@ export type UpdateFailure =
     | "disk";
 
 export type UpdateStatus =
-    /** This copy cannot update itself: a test or development build, or a system not supported yet. */
-    | { phase: "unavailable" }
+    /**
+     * This copy cannot update itself: a test or development build, or a system
+     * not supported yet. `no_admin_prompt`: on Linux, there is no pkexec to
+     * ask for an administrator, so the update could only be installed by hand.
+     */
+    | { phase: "unavailable"; reason?: "no_admin_prompt" }
     /** Not checked yet since the app started. */
     | { phase: "idle" }
     | { phase: "checking" }

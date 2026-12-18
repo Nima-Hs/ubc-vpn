@@ -10,6 +10,7 @@
 // the app again.
 
 import { type SpawnSyncReturns, spawn, spawnSync } from "node:child_process";
+import { accessSync, constants } from "node:fs";
 import { posix } from "node:path";
 import {
     APP_FILE_WAIT_MS,
@@ -74,6 +75,21 @@ export function installedPackage(ask: Ask = spawnSync): LinuxPackage | null {
         return null;
     }
     return isDeb ? "deb" : "rpm";
+}
+
+/**
+ * Whether pkexec is there to raise the administrator prompt. The packages
+ * only recommend it: some systems leave it out on purpose. Without it this
+ * copy does not check, and Settings says how to install an update by hand,
+ * rather than prompting and then failing.
+ */
+export function hasPkexec(access: (path: string, mode: number) => void = accessSync): boolean {
+    try {
+        access(PKEXEC, constants.X_OK);
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /** Whole seconds, for `sleep` and counting, never less than one. */
