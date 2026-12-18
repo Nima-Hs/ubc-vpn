@@ -11,7 +11,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { TRUSTED_KEYS, type TrustedKeyPair } from "../src/main/update/keys";
 import { verifyUpdateList } from "../src/main/update/list";
 import { sha256 } from "./update-harness";
@@ -22,9 +22,13 @@ const VERSION = process.env.UBC_VPN_RELEASE_VERSION ?? "";
 const KEYS = process.env.UBC_VPN_RELEASE_KEYS;
 
 describe.skipIf(LIST === undefined)("the release's update list", () => {
-    const pairs: readonly TrustedKeyPair[] =
-        KEYS === undefined ? TRUSTED_KEYS : [JSON.parse(readFileSync(KEYS, "utf8"))];
-    const bytes = readFileSync(LIST ?? "");
+    // Read in beforeAll: a skipped describe still runs its body when collected.
+    let pairs: readonly TrustedKeyPair[] = [];
+    let bytes = Buffer.alloc(0);
+    beforeAll(() => {
+        pairs = KEYS === undefined ? TRUSTED_KEYS : [JSON.parse(readFileSync(KEYS, "utf8"))];
+        bytes = readFileSync(LIST ?? "");
+    });
 
     it("is signed with a trusted pair and names this version's installers", () => {
         const list = verifyUpdateList(bytes, pairs);

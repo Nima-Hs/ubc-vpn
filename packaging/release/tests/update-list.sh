@@ -58,6 +58,8 @@ UPDATE_SIGNING_KEYS=$(cat "$work/keys.pem") \
 if grep -q 'PRIVATE KEY' "$work/err" "$work/update-list.json"; then bad "a private key was printed or written"; fi
 
 cd "$root/app"
+# Plain text, so the summary line can be matched.
+export NO_COLOR=1
 UBC_VPN_RELEASE_LIST=$work/update-list.json UBC_VPN_RELEASE_DIR=$work/release \
   UBC_VPN_RELEASE_VERSION=$version UBC_VPN_RELEASE_KEYS=$work/public.json \
   pnpm exec vitest run tests/release-list.test.ts >"$work/test.out" 2>&1 ||
