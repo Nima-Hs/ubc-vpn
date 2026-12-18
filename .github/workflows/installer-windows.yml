@@ -30,6 +30,9 @@ on:
     # request runs only what its changes reach, and a filter that was
     # wrong shows here the same day.
   workflow_dispatch:
+  # The Release workflow builds the installers it publishes with this, from
+  # the commit it releases (release-publish.yml).
+  workflow_call:
 
 # `actions: read` is for finding the native library's run and downloading
 # its artifact, and for passing the stage between jobs.
@@ -38,7 +41,9 @@ permissions:
   actions: read
 
 concurrency:
-  group: installer-windows-${{ github.ref }}
+  # With the running workflow's name, so a release never cancels, or is
+  # cancelled by, this workflow's own run on main.
+  group: installer-windows-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -191,6 +196,14 @@ jobs:
       # checked against a checksum this version of it carries.
       - name: Build the setup program
         run: pnpm package:win
+      # Taken as soon as it is built, before any test runs it. The Release
+      # workflow checks the file it publishes against this (assemble.sh).
+      - name: Note the setup program's SHA-256
+        working-directory: app/dist
+        run: |
+          sha256sum ubc-vpn-setup-*-x64.exe | tee ubc-vpn.exe.sha256
+          read -r hash file < ubc-vpn.exe.sha256
+          printf '### %s\n\nSHA-256: `%s`\n\n' "${file#\*}" "$hash" >> "$GITHUB_STEP_SUMMARY"
       - name: The app is fused, licensed and has no updater
         run: pnpm check:package:win
 
@@ -259,7 +272,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ubc-vpn-windows-x64-setup-unsigned
-          path: app/dist/ubc-vpn-setup-*-x64.exe
+          path: |
+            app/dist/ubc-vpn-setup-*-x64.exe
+            app/dist/ubc-vpn.exe.sha256
           if-no-files-found: error
           retention-days: 7
 

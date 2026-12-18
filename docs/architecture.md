@@ -149,7 +149,7 @@ The look is a clean dark theme, and dark is the default. Every colour, size, rad
 
 ### Releases
 
-Status: preparing a release is built; publishing it and signing its update list come next.
+Status: preparing and publishing a release are built; signing its update list comes next. Until then a published release carries no `update-list.json`, so no installed app offers it as an update.
 
 **Preparing.** The maintainer starts Release (prepare) (`.github/workflows/release-prepare.yml`) on `main`. It runs `packaging/release/prepare.sh`, which:
 
@@ -163,7 +163,16 @@ The workflow then commits `chore(release): vX.Y.Z` on a new branch, `chore/relea
 
 Nothing else changes a version or the changelog. `git-cliff` is pinned by version and by the SHA-256 of its release files (`packaging/release/git-cliff.pin`, `install-git-cliff.sh`). It was chosen over release-please, which needs a token that can open pull requests and keeps its own state files, and over semantic-release, which publishes as it computes and brings a tree of npm plugins: `git-cliff` is one program that only reads the history.
 
-**Checked by CI.** Release (check) (`.github/workflows/release-check.yml`) runs on a pull request that changes `cliff.toml`, `CHANGELOG.md`, `packaging/release/` or a release workflow. It runs `packaging/release/tests/version.sh`, which builds small repositories with made-up commits and checks each row of the table, the sections and what `prepare.sh` refuses, then prepares a release from the real history and shows its changelog section. It pushes and builds nothing.
+**Publishing.** Once the release pull request is merged, and before anything else is merged, the maintainer starts Release (`.github/workflows/release-publish.yml`) on `main` with "dry run" off:
+
+1. **plan** (`packaging/release/plan.sh`) checks that the run is on `main`, that `main`'s newest commit is the `chore(release): vX.Y.Z` commit, that `Cargo.toml`, `app/package.json` and `CHANGELOG.md` name that version, that no tag `vX.Y.Z` is at another commit, and that the app trusts a real pair of update keys (`pnpm check:release`'s script), so the release can update itself. It keeps the version's changelog section as the release notes.
+2. The three installer workflows (`installer-windows.yml`, `installer-macos.yml`, `installer-linux.yml`) are called as they are, on that commit: each builds its installers and the source of its LGPL libraries, and runs every install, update and removal test it runs on `main`. They have read access only. Their concurrency group carries the calling workflow's name, so a release and a push to `main` never cancel each other.
+3. **assemble** (`packaging/release/assemble.sh`) takes exactly the expected artifacts, the setup `.exe`, the `.pkg`, the `.deb`, the `.rpm` and the three source bundles, each named for the version and matched against the SHA-256 its build recorded, and writes `SHA256SUMS`. The files go on as the artifact `release-draft`, and the SHA-256 of `SHA256SUMS` as a job output.
+4. **publish** waits for the owner to approve the `release` environment. It checks every file against `SHA256SUMS` and `SHA256SUMS` against assemble's output, records a build attestation for each file (`actions/attest-build-provenance`), and runs `packaging/release/publish.sh`: it makes the tag at the built commit through the API, creates the release as a draft, uploads every file and `SHA256SUMS`, checks the draft holds exactly those files at their sizes, and only then publishes it as the latest release. A run that stopped part way can be started again: it takes up a tag at the same commit and a draft, and refuses a tag at another commit or a release already published. Only this job can write, and only after approval.
+
+A dry run, the default, does steps 1 to 3 on any branch, without the release commit or the keys, and keeps `release-draft` as an unsigned draft to try by hand. It tags and publishes nothing.
+
+**Checked by CI.** Release (check) (`.github/workflows/release-check.yml`) runs on a pull request that changes `cliff.toml`, `CHANGELOG.md`, `packaging/release/` or a release workflow. It runs `packaging/release/tests/version.sh`, which builds small repositories with made-up commits and checks each row of the table, the sections and what `prepare.sh` refuses, and `packaging/release/tests/publish.sh`, which checks what `plan.sh`, `assemble.sh` and `publish.sh` refuse, the last against a stand-in for `gh`. It then prepares a release from the real history and shows its changelog section. It pushes and builds nothing.
 
 ## Updates
 

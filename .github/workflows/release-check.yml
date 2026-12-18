@@ -2,9 +2,12 @@ name: Release (check)
 
 # A dry run of preparing a release, for pull requests that change how
 # releases are made. It checks the version rules and the changelog on
-# made-up histories (packaging/release/tests/version.sh), then prepares the
-# next release from the real history of this pull request's merge commit
-# and shows the result. It builds nothing, pushes nothing and tags nothing.
+# made-up histories (packaging/release/tests/version.sh) and the checks the
+# Release workflow makes before it publishes (tests/publish.sh), then
+# prepares the next release from the real history of this pull request's
+# merge commit and shows the result. It builds nothing, pushes nothing and
+# tags nothing. A dry run of the Release workflow itself, which builds the
+# installers, is started by hand (CONTRIBUTING.md, "Releases").
 
 on:
   pull_request:
@@ -44,6 +47,8 @@ jobs:
         run: echo "GIT_CLIFF=$(packaging/release/install-git-cliff.sh "$RUNNER_TEMP/git-cliff")" >>"$GITHUB_ENV"
       - name: The version rules and the changelog, on made-up histories
         run: packaging/release/tests/version.sh
+      - name: The checks before publishing, on made-up releases
+        run: packaging/release/tests/publish.sh
       - name: Prepare the next release from the real history
         id: prepare
         run: packaging/release/prepare.sh
