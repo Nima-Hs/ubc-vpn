@@ -104,6 +104,30 @@ export function guardInstalledFolder(): void {
 }
 
 /**
+ * Waits until the app's window is on the screen, unless this run keeps it
+ * off. The app shows its window once the page has first been drawn
+ * (`ready-to-show`), which can be seconds after the page has loaded: on a
+ * fresh CI machine, the first launch's first frame is slow. Until then the
+ * page can be driven, but the test driver cannot photograph it.
+ */
+export async function onScreen(electronApp: ElectronApplication): Promise<void> {
+    if (offScreen) {
+        return;
+    }
+    await electronApp.evaluate(
+        ({ BrowserWindow }) =>
+            new Promise<void>((shown) => {
+                const window = BrowserWindow.getAllWindows()[0];
+                if (window === undefined || window.isVisible()) {
+                    shown();
+                } else {
+                    window.once("show", () => shown());
+                }
+            }),
+    );
+}
+
+/**
  * Launches the spec's app before its first test and closes it after its
  * last, then checks that nothing was blocked or broken in its window and
  * that nothing was written in the installed product's folder.
@@ -121,19 +145,6 @@ export function useApp(): void {
             env: { ...launchEnv, UBC_VPN_PROFILE: mainProfile },
         });
         page = await app.firstWindow();
-        // TEMP DIAG
-        console.log("DIAG at firstWindow", JSON.stringify(await diag()));
-        await app.evaluate(({ BrowserWindow }) => {
-            const w = BrowserWindow.getAllWindows()[0];
-            const g = globalThis as unknown as Record<string, unknown>;
-            g.diagEvents = [];
-            const ev = g.diagEvents as string[];
-            const t0 = Date.now();
-            for (const name of ["show", "hide", "ready-to-show", "move", "resize", "minimize", "restore", "focus", "blur"] as const) {
-                w?.on(name as "show", () => ev.push(`${name}@${Date.now() - t0}`));
-            }
-            w?.webContents.on("did-finish-load", () => ev.push(`load@${Date.now() - t0}`));
-        });
         // The real mouse pointer hovers whatever is under it. Put the window
         // somewhere the pointer is not, so no screenshot shows a stray hover.
         await app.evaluate(({ BrowserWindow, screen }) => {
@@ -159,6 +170,7 @@ export function useApp(): void {
         page.on("pageerror", (error) => problems.push(error.message));
         await page.waitForLoadState("domcontentloaded");
         await page.evaluate(() => document.fonts.ready);
+        await onScreen(app);
     });
     test.afterAll(async () => {
         const seen = [...problems];
@@ -178,40 +190,7 @@ export function useApp(): void {
 export async function shoot(name: string): Promise<void> {
     // Let transitions finish, so the picture is of the state and not of the way into it.
     await page.waitForTimeout(700);
-    console.log("DIAG before", name, JSON.stringify(await diag()));
-    try {
-        await page.screenshot({ path: join(screenshotDir, `${name}.png`) });
-    } catch (error) {
-        console.log("DIAG FAILED", name, JSON.stringify(await diag()));
-        const viaElectron = await app.evaluate(async ({ BrowserWindow }) => {
-            const image = await BrowserWindow.getAllWindows()[0]?.webContents.capturePage();
-            return image?.getSize();
-        });
-        console.log("DIAG capturePage", JSON.stringify(viaElectron));
-        throw error;
-    }
-}
-
-async function diag() {
-    const main = await app.evaluate(({ BrowserWindow, screen }) => {
-        const w = BrowserWindow.getAllWindows()[0];
-        return {
-            visible: w?.isVisible(),
-            minimized: w?.isMinimized(),
-            focused: w?.isFocused(),
-            bounds: w?.getBounds(),
-            content: w?.getContentBounds(),
-            painting: w?.webContents.isPainting(),
-            displays: screen.getAllDisplays().map((d) => d.bounds),
-            events: (globalThis as unknown as { diagEvents?: string[] }).diagEvents,
-        };
-    });
-    const renderer = await page.evaluate(() => ({
-        visibility: document.visibilityState,
-        hasFocus: document.hasFocus(),
-        inner: [window.innerWidth, window.innerHeight],
-    }));
-    return { main, renderer };
+    await page.screenshot({ path: join(screenshotDir, `${name}.png`) });
 }
 
 export async function scenario(name: string): Promise<void> {

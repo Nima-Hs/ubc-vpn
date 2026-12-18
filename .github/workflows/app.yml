@@ -31,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
-        replica: [1, 2, 3, 4, 5, 6] # TEMP DIAG
+        replica: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] # TEMP DIAG
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
