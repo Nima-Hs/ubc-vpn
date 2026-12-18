@@ -33,12 +33,17 @@ on:
     # request runs only what its changes reach, and a filter that was
     # wrong shows here the same day.
   workflow_dispatch:
+  # The Release workflow builds the installers it publishes with this, from
+  # the commit it releases (release-publish.yml).
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: installer-linux-${{ github.ref }}
+  # With the running workflow's name, so a release never cancels, or is
+  # cancelled by, this workflow's own run on main.
+  group: installer-linux-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
