@@ -41,6 +41,22 @@
       "id" : "foreign-name-keeps-a-long-tail",
       "replace" : "    let mut kept: String = safe.clone().collect();\n",
       "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- foreign_name::tests"
+    },
+    {
+      "expect" : "Made Up Person",
+      "file" : "crates/platform/src/foreign_name.rs",
+      "find" : "    if names_a_profile(&text[start..last]) {\n",
+      "id" : "foreign-name-keeps-a-users-own-folder",
+      "replace" : "    if false && names_a_profile(&text[start..last]) {\n",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- foreign_name::tests::a_users_own_folder_below_a_profile_root_is_never_kept"
+    },
+    {
+      "expect" : "a??b?c",
+      "file" : "crates/platform/src/foreign_name.rs",
+      "find" : "                | '\\u{E0000}'..='\\u{E007F}'\n",
+      "id" : "foreign-name-keeps-tag-characters",
+      "replace" : "",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- foreign_name::tests"
     }
   ]
 }
