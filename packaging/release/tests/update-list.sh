@@ -44,6 +44,18 @@ node -e '
 mkdir "$work/release"
 echo "a stand-in for the setup program" >"$work/release/ubc-vpn-setup-$version-x64.exe"
 echo "a stand-in for the macOS package" >"$work/release/ubc-vpn-$version-arm64.pkg"
+echo "a stand-in for the .deb" >"$work/release/ubc-vpn_${version}_amd64.deb"
+echo "a stand-in for the .rpm" >"$work/release/ubc-vpn-$version.x86_64.rpm"
+
+# A release without one of the Linux packages is not signed.
+mkdir "$work/no-rpm"
+cp "$work/release/"* "$work/no-rpm/"
+rm "$work/no-rpm/ubc-vpn-$version.x86_64.rpm"
+if UPDATE_SIGNING_KEYS=$(cat "$work/keys.pem") \
+  bash "$root/packaging/release/sign-list.sh" "$version" "$work/no-rpm" "$work/no-rpm.json" 2>"$work/err"; then
+  bad "sign-list.sh signed a list without the .rpm"
+fi
+if grep -q 'PRIVATE KEY' "$work/err"; then bad "a private key was printed"; fi
 
 if UPDATE_SIGNING_KEYS= bash "$root/packaging/release/sign-list.sh" "$version" "$work/release" "$work/none.json" \
   2>"$work/err"; then
@@ -75,6 +87,18 @@ if UBC_VPN_RELEASE_LIST=$work/update-list.json UBC_VPN_RELEASE_DIR=$work/release
   bad "the check passed an installer that is not the one signed"
 fi
 mv "$work/pkg" "$work/release/ubc-vpn-$version-arm64.pkg"
+
+# The same, for each Linux package.
+for linux in "ubc-vpn_${version}_amd64.deb" "ubc-vpn-$version.x86_64.rpm"; do
+  cp "$work/release/$linux" "$work/kept"
+  echo "something else" >"$work/release/$linux"
+  if UBC_VPN_RELEASE_LIST=$work/update-list.json UBC_VPN_RELEASE_DIR=$work/release \
+    UBC_VPN_RELEASE_VERSION=$version UBC_VPN_RELEASE_KEYS=$work/public.json \
+    pnpm exec vitest run tests/release-list.test.ts >"$work/test.out" 2>&1; then
+    bad "the check passed a $linux that is not the one signed"
+  fi
+  mv "$work/kept" "$work/release/$linux"
+done
 
 # Another version than the one released.
 if UBC_VPN_RELEASE_LIST=$work/update-list.json UBC_VPN_RELEASE_DIR=$work/release \
