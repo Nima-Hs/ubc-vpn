@@ -107,11 +107,14 @@ pub(crate) fn pin_matches(gateway: &Gateway, hash: &str) -> bool {
 
 /// The starts of the lines the library logs as errors on Windows each time
 /// it opens a Wintun device, which are notices: which device it uses, and
-/// that its Wintun support is new. A failure with Wintun is worded
-/// otherwise and stays an error.
-const WINTUN_NOTICES: [&str; 2] = [
+/// that its Wintun support is new, which goes on for two more lines. The
+/// wording is openconnect 9.21's, in `tun-win32.c`. A failure with Wintun is
+/// worded otherwise and stays an error.
+const WINTUN_NOTICES: [&str; 4] = [
     "Using Wintun device '",
     "WARNING: Support for Wintun is experimental",
+    "  encounter problems, install the TAP-Windows driver instead. See",
+    "  https://www.infradead.org/openconnect/building.html",
 ];
 
 /// Passes one of the library's lines to the sink, with the level it has
@@ -572,7 +575,9 @@ mod tests {
         });
         let notices = [
             c"Using Wintun device 'made-up', index 7\n",
-            c"WARNING: Support for Wintun is experimental and may be unstable.\n",
+            c"WARNING: Support for Wintun is experimental and may be unstable. If you\n",
+            c"  encounter problems, install the TAP-Windows driver instead. See\n",
+            c"  https://www.infradead.org/openconnect/building.html\n",
         ];
         let errors = [
             c"Could not open Wintun adapter 'made-up': made-up reason\n",
