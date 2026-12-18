@@ -1,0 +1,14 @@
+{
+  "os" : ["linux"],
+  "timeout" : 1800,
+  "mutants" : [
+    {
+      "expect" : "made-up-person",
+      "file" : "crates/platform/src/linux/routes.rs",
+      "find" : "    let shown = kind == AdapterKind::Tunnel && is_default_name(&link.name);\n",
+      "id" : "linux-route-owner-shows-a-chosen-name",
+      "replace" : "    let shown = kind == AdapterKind::Tunnel;\n",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- os::routes_tests::only_a_tunnels_default_name_is_shown"
+    }
+  ]
+}
