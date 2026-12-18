@@ -96,6 +96,17 @@ repo 0.1.0 "chore(release): v0.1.0 (#12)" 0.1.0
 (cd "$work/repo" && git commit --quiet --allow-empty -m "feat(app)!: drop a setting (#13)")
 refuses "a breaking change merged after the release commit" plan false
 
+repo 0.1.0 "chore(release): v0.1.0 (#12)" 0.1.0
+(cd "$work/repo" && git commit --quiet --allow-empty -m "revert: add a screen (#13)")
+refuses "a revert merged after the release commit" plan false
+repo 0.1.0 "chore(release): v0.1.0 (#12)" 0.1.0
+(cd "$work/repo" && git commit --quiet --allow-empty -m 'Revert "feat: add a screen"')
+refuses "a revert as git writes it, merged after the release commit" plan false
+
+repo 0.1.0 "chore(release): v0.1.0 (#12)" 0.1.0
+(cd "$work/repo" && echo "- added by hand" >>CHANGELOG.md && git commit --quiet -am "docs: touch the changelog (#13)")
+refuses "CHANGELOG.md changed after the release commit" plan false
+
 repo 0.1.0 "chore(release): v0.1.1" 0.1.0
 refuses "the release commit names another version" plan false
 

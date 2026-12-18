@@ -228,6 +228,31 @@ expect 0.2.0
 has "- stop a leak"
 lacks "## [0.1.1]"
 
+start "unpublished, then a revert: prepared again without the reverted change" 0.1.0
+commit "fix: stop a leak"
+commit "feat: add a screen (#3)"
+reverted=$(git rev-parse HEAD)
+expect 0.1.1
+merge_release 0.1.1
+has "- add a screen ([#3](https://github.com/Nima-Hs/ubc-vpn/pull/3))"
+commit $'revert: add a screen (#4)\n\nThis reverts commit '"$reverted"'.'
+expect 0.1.1
+lacks "add a screen"
+has "- stop a leak"
+
+start "a revert of an older release's change leaves that release as it was" 0.1.0
+commit "feat: add a screen (#3)"
+reverted=$(git rev-parse HEAD)
+git tag v0.1.1
+sed -i.bak 's/^version = "0.1.0"$/version = "0.1.1"/' Cargo.toml && rm Cargo.toml.bak
+sed -i.bak 's/^  "version": "0.1.0",$/  "version": "0.1.1",/' app/package.json && rm app/package.json.bak
+cargo update --workspace --quiet
+git commit --quiet -am "chore(release): v0.1.1"
+commit $'revert: add a screen (#4)\n\nThis reverts commit '"$reverted"'.'
+commit "fix: stop a leak"
+expect 0.1.2
+has "- add a screen ([#3](https://github.com/Nima-Hs/ubc-vpn/pull/3))"
+
 start "unpublished first release, then a feature" none
 commit "feat: connect"
 expect 0.1.0
