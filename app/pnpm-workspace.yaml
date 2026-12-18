@@ -6,9 +6,6 @@ packages:
 # Electron needs none: it fetches its binary, and checks it against the
 # checksums in its package, the first time it is run.
 allowBuilds:
-  # Pulled in by electron-builder for its Squirrel target, which is not used.
-  # Its install script only picks a 7-Zip binary for that target.
-  electron-winstaller: false
   # Checks that its platform binary is in place. A build tool, not shipped.
   esbuild: true
 
@@ -19,6 +16,23 @@ allowBuilds:
 # https://github.com/electron-userland/electron-builder/issues/10683
 overrides:
   tar: 8.0.5
+  # glob before 14.0.6 (GHSA-c6wh-w8c3-cv3g) and minimatch from 7 to 11.0.7
+  # (GHSA-c859-jr93-m5j4, GHSA-g3hv-75wg-m249) have advisories, and
+  # electron-builder 26.18.0 pins @electron/asar 3, which asks for glob 7.
+  # These are build tools only: none of them ships in the app.
+  # - @electron/asar 4 asks for glob 14 and minimatch 11 and has the same API
+  #   (createPackageFromStreams, statFile, createPackage). It is ESM only,
+  #   which Node 22.12 and later load with require(), and we need Node 24.8.
+  # - minimatch 11 keeps the minimatch and Minimatch exports that
+  #   app-builder-lib (asks ^10) and @electron/universal (asks ^9) use.
+  # - electron-builder-squirrel-windows is removed: it is only for the Squirrel
+  #   target, which is not used, and its electron-winstaller brings glob 7
+  #   through temp and rimraf 2.
+  # Remove these once electron-builder asks for @electron/asar 4 and minimatch
+  # 11.0.8 or later itself.
+  "@electron/asar": 4.3.4
+  "minimatch@>=7.0.0 <11.0.8": 11.0.13
+  electron-builder-squirrel-windows: "-"
 
 # cross-spawn 7.1.2, needed for its security advisories, breaks the quoted
 # arguments electron-builder passes to NSIS through makensis.cmd. The patch is
