@@ -105,20 +105,33 @@ pub(crate) fn pin_matches(gateway: &Gateway, hash: &str) -> bool {
         && Pin::try_from(hash.to_string()).is_ok_and(|pin| gateway.accepts(&pin))
 }
 
+/// The starts of the lines the library logs as errors on Windows each time
+/// it opens a Wintun device, which are notices: which device it uses, and
+/// that its Wintun support is new. A failure with Wintun is worded
+/// otherwise and stays an error.
+const WINTUN_NOTICES: [&str; 2] = [
+    "Using Wintun device '",
+    "WARNING: Support for Wintun is experimental",
+];
+
 /// Passes one of the library's lines to the sink, with the level it has
-/// there. A line that was cut, or that failed to format, is dropped whole:
-/// part of a secret in it would match nothing the sink was told to hide.
+/// there, except that [`WINTUN_NOTICES`] are information. A line that was
+/// cut, or that failed to format, is dropped whole: part of a secret in it
+/// would match nothing the sink was told to hide.
 pub(crate) fn deliver(logs: &LogSink, level: c_int, line: &CStr, state: LineState) {
     if state != LineState::Whole {
         return;
     }
+    let line = line.to_string_lossy();
+    let is_notice = WINTUN_NOTICES.iter().any(|start| line.starts_with(start));
     // The library's PRG_ERR, PRG_INFO, then PRG_DEBUG and PRG_TRACE.
     let level = match level {
+        0 if is_notice => LogLevel::Info,
         0 => LogLevel::Error,
         1 => LogLevel::Info,
         _ => LogLevel::Debug,
     };
-    logs.log(level, &line.to_string_lossy());
+    logs.log(level, &line);
 }
 
 /// Passes one of the library's lines from a login to the sink, at most at
@@ -546,6 +559,34 @@ mod tests {
         // The sink itself drops the library's detail where a build has none.
         let expected = [LogLevel::Error, LogLevel::Info, LogLevel::Debug];
         assert_eq!(levels, expected[..if crate::DEBUG_LINES { 3 } else { 2 }]);
+    }
+
+    // The library's notices on opening a Wintun device are information; its
+    // Wintun failures, and lines that only mention Wintun, stay errors.
+    #[test]
+    fn the_wintun_notices_are_information_and_failures_stay_errors() {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        let logs = LogSink::new(LogLevel::Debug, move |level, line: &str| {
+            seen.lock().unwrap().push((level, line.to_string()));
+        });
+        let notices = [
+            c"Using Wintun device 'made-up', index 7\n",
+            c"WARNING: Support for Wintun is experimental and may be unstable.\n",
+        ];
+        let errors = [
+            c"Could not open Wintun adapter 'made-up': made-up reason\n",
+            c"Failed to create Wintun session: made-up reason\n",
+            c"Using TAP-Windows device 'made-up', index 7\n",
+            c"Neither Windows-TAP nor Wintun adapters were found. Is the driver installed?\n",
+        ];
+        for line in notices.iter().chain(&errors) {
+            deliver(&logs, 0, line, LineState::Whole);
+        }
+        let levels: Vec<LogLevel> = lines.lock().unwrap().iter().map(|line| line.0).collect();
+        let mut expected = vec![LogLevel::Info; notices.len()];
+        expected.extend([LogLevel::Error; 4]);
+        assert_eq!(levels, expected);
     }
 
     // Security rule: a success the pin check did not accept on this
