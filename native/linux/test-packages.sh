@@ -21,28 +21,34 @@
 #   and packages between runs; otherwise they are kept in <folder>.
 set -euo pipefail
 
-# Everything comes from this dated snapshot, the one native/linux/build.sh
-# uses, and each package at exactly the version pinned for the runner's
-# release. libdbus-1-dev needs the system's libdbus-1-3 at its own version:
-# if the runner's image has another, apt stops, and the snapshot and these
-# pins are moved together.
-APT_SNAPSHOT=20261011T000000Z
+# Everything comes from a dated snapshot, one per Ubuntu release, and each
+# package at exactly the version pinned for the runner's release.
+# libdbus-1-dev needs the system's libdbus-1-3 at its own version: if the
+# runner's image has another, apt stops, and that release's snapshot and
+# pins are moved together. The images of the two releases take security
+# updates on different days, so each release has its own date. Ubuntu
+# 22.04's image took libdbus-1-3 1.12.20-2ubuntu4.3 (a security update) in
+# December 2026; 24.04's still has 1.14.10-4ubuntu4.1.
+declare -A APT_SNAPSHOT_FOR=(
+    [jammy]=20261213T000000Z
+    [noble]=20261011T000000Z
+)
 declare -A PINNED_jammy=(
     [ocserv]=1.1.3-1
     [pkg-config]=0.29.2-1ubuntu3
-    [libdbus-1-dev]=1.12.20-2ubuntu4.1
+    [libdbus-1-dev]=1.12.20-2ubuntu4.3
     [rpm]=4.17.0+dfsg1-4build1
     # The packaging tools, below.
-    [binutils]=2.38-4ubuntu2.12
-    [binutils-common]=2.38-4ubuntu2.12
-    [binutils-x86-64-linux-gnu]=2.38-4ubuntu2.12
-    [libbinutils]=2.38-4ubuntu2.12
-    [libctf0]=2.38-4ubuntu2.12
-    [libctf-nobfd0]=2.38-4ubuntu2.12
-    [tar]=1.34+dfsg-1ubuntu0.1.22.04.6
-    [xz-utils]=5.2.5-2ubuntu1.1
-    [liblzma5]=5.2.5-2ubuntu1.1
-    [liblzma-dev]=5.2.5-2ubuntu1.1
+    [binutils]=2.38-4ubuntu2.14
+    [binutils-common]=2.38-4ubuntu2.14
+    [binutils-x86-64-linux-gnu]=2.38-4ubuntu2.14
+    [libbinutils]=2.38-4ubuntu2.14
+    [libctf0]=2.38-4ubuntu2.14
+    [libctf-nobfd0]=2.38-4ubuntu2.14
+    [tar]=1.34+dfsg-1ubuntu0.1.22.04.7
+    [xz-utils]=5.2.5-2ubuntu1.2
+    [liblzma5]=5.2.5-2ubuntu1.2
+    [liblzma-dev]=5.2.5-2ubuntu1.2
 )
 declare -A PINNED_noble=(
     [pkg-config]=1.8.1-2build1
@@ -66,8 +72,8 @@ declare -A PACKAGING_TOOLS=(
 # genuine, signed lists from another date are refused too.
 declare -A RELEASE_SHA256=(
     [jammy]=c14060cd8c6d625874dfcb9523a35a395bf4865c28b6b6a82569ef326fe92dc6
-    [jammy-updates]=f7ec53a0cc04bcdd0f6cad7108e764f58511d026cd6723a9730bdc69c68a6223
-    [jammy-security]=70ca8de91b135a4e84d6c1d25e4d33659206400ef5c573720963b34e3483fbcd
+    [jammy-updates]=1327553a4d165753554f336313a682811902aa5e3461c431bca049369c61d0d6
+    [jammy-security]=dcdc38470b65c1b19b58e40170a0b61b727a98c67c971c58a85d64d6504f495b
     [noble]=cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0
     [noble-updates]=e90154c79048da9dce495b64850efa9a549500fe24caf5278f286b508f4d08fe
     [noble-security]=e9f1574afc6e08e0f5cdce41515bcede1907fa1c92194d54f79e356905ce2d43
@@ -117,7 +123,7 @@ fi
 # snapshot's lists must be signed by the Ubuntu archive key.
 keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
 [ -r "$keyring" ] || fail "$keyring is missing"
-snapshot_url="https://snapshot.ubuntu.com/ubuntu/$APT_SNAPSHOT"
+snapshot_url="https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT_FOR[$codename]}"
 suites=("$codename" "$codename-updates" "$codename-security")
 sources="$dir/snapshot.list"
 for suite in "${suites[@]}"; do
