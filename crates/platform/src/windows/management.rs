@@ -551,7 +551,7 @@ pub(super) unsafe fn texts(data: *const *mut u16, size: u32) -> Vec<String> {
 /// # Safety
 ///
 /// `pointer` must be null or a live NUL-terminated string.
-unsafe fn text(pointer: *const u16) -> String {
+pub(super) unsafe fn text(pointer: *const u16) -> String {
     if pointer.is_null() {
         return String::new();
     }

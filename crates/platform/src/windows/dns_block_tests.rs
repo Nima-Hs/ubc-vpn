@@ -812,3 +812,123 @@ fn a_session_is_opened_on_a_github_runner_only() {
         assert!(windows.open().is_err());
     }
 }
+
+/// What a check of `block` for `tunnel` answers, and the reason it gives.
+/// The reason must come with the verdict `matches` gives, and only when the
+/// answer is not "yes".
+fn reason(block: &Block<Fake>, tunnel: &str) -> (Verified, String) {
+    let (verified, miss) = block.judge(tunnel);
+    assert_eq!(verified, block.matches(tunnel), "{miss:?}");
+    assert_eq!(verified == Verified::Yes, miss.is_none(), "{miss:?}");
+    (
+        verified,
+        miss.map(|miss| miss.to_string()).unwrap_or_default(),
+    )
+}
+
+// The log says which part of the check failed. The reason is for the log
+// only: the verdict beside it is the one the check gives without it.
+#[test]
+fn each_reason_the_block_is_not_in_effect_is_named() {
+    let no = |text: &str| (Verified::No, text.to_string());
+    let none = Block::new(fake());
+    assert_eq!(reason(&none, "tunnel"), no("this process holds no block"));
+
+    let (fake, block) = blocked();
+    assert_eq!(reason(&block, "tunnel"), (Verified::Yes, String::new()));
+    assert_eq!(
+        reason(&block, "second"),
+        no("the block is for another tunnel")
+    );
+    assert_eq!(
+        reason(&block, "gone"),
+        no("it could not be read: not found")
+    );
+    for fails in ["read", "interfaces"] {
+        fake.with(|machine| machine.fails = fails);
+        let unknown = (
+            Verified::Unknown,
+            "it could not be read: closed".to_string(),
+        );
+        assert_eq!(reason(&block, "tunnel"), unknown, "{fails}");
+    }
+
+    let (fake, block) = blocked();
+    fake.end_session(1001);
+    assert_eq!(
+        reason(&block, "tunnel"),
+        no("the block's session has ended")
+    );
+
+    let (fake, block) = blocked();
+    fake.with(|machine| {
+        machine.found.filters.remove(0);
+        let mut theirs = hard(&[]);
+        theirs.sublayer = SUBLAYER;
+        machine.found.filters.push(theirs);
+    });
+    assert_eq!(
+        reason(&block, "tunnel"),
+        no(
+            "the block's filters are not as added: 1 missing or changed, 1 of \
+            somebody else's under our identifiers; the provider and sublayer \
+            are as added"
+        )
+    );
+    let (fake, block) = blocked();
+    fake.with(|machine| machine.found.has_provider = false);
+    assert_eq!(
+        reason(&block, "tunnel"),
+        no(
+            "the block's filters are not as added: 0 missing or changed, 0 of \
+            somebody else's under our identifiers; the provider and sublayer \
+            are not as added"
+        )
+    );
+
+    let (fake, block) = blocked();
+    fake.with(|machine| machine.interfaces[2] = interface(SECOND, 6, 0));
+    assert_eq!(
+        reason(&block, "tunnel"),
+        no("interfaces the block lets through that are no longer tunnels: 1")
+    );
+}
+
+// An overruling filter is named by the display names and the condition
+// fields, never by a condition's value, which can be a path with a user's
+// name in it.
+#[test]
+fn an_overruling_filter_is_named_without_its_values() {
+    let (fake, block) = blocked();
+    fake.with(|machine| {
+        let names = &mut machine.found.names;
+        names
+            .sublayers
+            .push((THEIR_LAYER, "Made-up guard".to_string()));
+        names.filters.push((9, "Made-up permit".to_string()));
+        machine.found.filters.push(hard(&[
+            (PORT, 0, Value::U16(53)),
+            (OTHER_FIELD, 0, Value::Other),
+            (PROTOCOL, 0, Value::U8(17)),
+        ]));
+    });
+    let expected = "a hard permit overrules it: sublayer \"Made-up guard\", filter \
+                    \"Made-up permit\", layer OUTBOUND_TRANSPORT_V4, conditions \
+                    [IP_REMOTE_PORT (0), d78e1e8786444ea59437d809ecefc971 (0), \
+                    IP_PROTOCOL (0)]";
+    assert_eq!(
+        reason(&block, "tunnel"),
+        (Verified::No, expected.to_string())
+    );
+
+    let (fake, block) = blocked();
+    let mut v6 = hard(&[]);
+    v6.filter.layer = LAYERS[3];
+    fake.with(|machine| machine.found.filters.push(v6));
+    let expected = "a hard permit overrules it: sublayer \"\", filter \"\", layer \
+                    OUTBOUND_TRANSPORT_V6, conditions []";
+    assert_eq!(
+        reason(&block, "tunnel"),
+        (Verified::No, expected.to_string())
+    );
+}

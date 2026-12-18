@@ -198,6 +198,8 @@ struct State {
     foreign_block: bool,
     /// Whether somebody changed the block in effect.
     dns_block_tampered: bool,
+    /// Why the last check of the block did not answer yes, until taken.
+    dns_block_miss: Option<String>,
     /// How often a block in effect was removed.
     dns_block_gaps: usize,
     /// Networks the machine is on through an adapter other than the
@@ -257,6 +259,7 @@ impl Default for State {
             software_tunnels: HashSet::new(),
             foreign_block: false,
             dns_block_tampered: false,
+            dns_block_miss: None,
             dns_block_gaps: 0,
             adapters: Vec::new(),
             lost: HashSet::new(),

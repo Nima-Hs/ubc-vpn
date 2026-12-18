@@ -34,10 +34,16 @@ use windows_sys::Win32::NetworkManagement::Ndis::{
 };
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_CONDITION_FLAG_IS_LOOPBACK, FWP_MATCH_EQUAL,
-    FWP_MATCH_FLAGS_ALL_SET, FWP_MATCH_RANGE, FWPM_CONDITION_FLAGS,
-    FWPM_CONDITION_IP_LOCAL_INTERFACE, FWPM_CONDITION_IP_NEXTHOP_INTERFACE,
-    FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT,
-    FWPM_FILTER_FLAG_INDEXED, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+    FWP_MATCH_FLAGS_ALL_SET, FWP_MATCH_RANGE, FWPM_CONDITION_COMPARTMENT_ID,
+    FWPM_CONDITION_CURRENT_PROFILE_ID, FWPM_CONDITION_FLAGS, FWPM_CONDITION_INTERFACE_INDEX,
+    FWPM_CONDITION_INTERFACE_TYPE, FWPM_CONDITION_IP_DESTINATION_ADDRESS_TYPE,
+    FWPM_CONDITION_IP_LOCAL_ADDRESS, FWPM_CONDITION_IP_LOCAL_ADDRESS_TYPE,
+    FWPM_CONDITION_IP_LOCAL_INTERFACE, FWPM_CONDITION_IP_LOCAL_PORT,
+    FWPM_CONDITION_IP_NEXTHOP_INTERFACE, FWPM_CONDITION_IP_PROTOCOL,
+    FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT,
+    FWPM_CONDITION_IPSEC_SECURITY_REALM_ID, FWPM_CONDITION_SUB_INTERFACE_INDEX,
+    FWPM_CONDITION_TUNNEL_TYPE, FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT, FWPM_FILTER_FLAG_INDEXED,
+    FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
     FWPM_LAYER_OUTBOUND_TRANSPORT_V4, FWPM_LAYER_OUTBOUND_TRANSPORT_V6,
 };
 use windows_sys::Win32::Networking::WinSock::{IPPROTO_TCP, IPPROTO_UDP};
@@ -194,6 +200,168 @@ pub(super) struct Found {
     pub(super) sublayers: Vec<FoundSublayer>,
     /// Every filter.
     pub(super) filters: Vec<FoundFilter>,
+    /// Their display names, for the log only.
+    pub(super) names: Names,
+}
+
+/// The display names of the sublayers, by key, and of the filters, by id.
+/// Only the log reads them: no verdict depends on a name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Names {
+    pub(super) sublayers: Vec<(u128, String)>,
+    pub(super) filters: Vec<(u64, String)>,
+}
+
+impl Names {
+    fn sublayer(&self, key: u128) -> &str {
+        let one = self.sublayers.iter().find(|(one, _)| *one == key);
+        one.map_or("", |(_, name)| name)
+    }
+
+    fn filter(&self, id: u64) -> &str {
+        let one = self.filters.iter().find(|(one, _)| *one == id);
+        one.map_or("", |(_, name)| name)
+    }
+}
+
+/// Why the block is not in effect, for the log. Only
+/// [`Block::judge`] makes one, beside a verdict it does not change.
+#[derive(Debug)]
+pub(super) enum Miss {
+    /// This process holds no block.
+    NoBlock,
+    /// Windows ended the block's session, and its filters with it.
+    SessionEnded,
+    /// The block lets another tunnel through.
+    OtherTunnel,
+    /// The filters under our identifiers are not exactly the ones added.
+    NotExactly {
+        /// Ours that are gone or changed.
+        missing: usize,
+        /// Under our identifiers, and not ours.
+        extra: usize,
+        /// Whether our provider and sublayer are there as added, and no
+        /// other sublayer has either identifier.
+        frame: bool,
+    },
+    /// So many interfaces the block lets through are no longer tunnels.
+    NotTunnels(usize),
+    /// A hard permit of somebody else's lets DNS out.
+    Overruled(Overruling),
+    /// Something could not be read: the interface, the interfaces or the
+    /// filtering platform.
+    Unreadable(Error),
+}
+
+/// The filter that overrules the block, as far as the log names it: the
+/// display names and the condition fields, never a condition's value, which
+/// could be a path with a user's name in it.
+#[derive(Debug)]
+pub(super) struct Overruling {
+    pub(super) sublayer: String,
+    pub(super) filter: String,
+    pub(super) layer: &'static str,
+    /// Each condition's field, and its match type in brackets.
+    pub(super) fields: Vec<String>,
+}
+
+impl std::fmt::Display for Miss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoBlock => write!(f, "this process holds no block"),
+            Self::SessionEnded => write!(f, "the block's session has ended"),
+            Self::OtherTunnel => write!(f, "the block is for another tunnel"),
+            Self::NotExactly {
+                missing,
+                extra,
+                frame,
+            } => {
+                let frame = if *frame { "as added" } else { "not as added" };
+                write!(
+                    f,
+                    "the block's filters are not as added: {missing} missing or \
+                     changed, {extra} of somebody else's under our identifiers; \
+                     the provider and sublayer are {frame}"
+                )
+            }
+            Self::NotTunnels(count) => write!(
+                f,
+                "interfaces the block lets through that are no longer tunnels: {count}"
+            ),
+            Self::Overruled(one) => write!(
+                f,
+                "a hard permit overrules it: sublayer \"{}\", filter \"{}\", \
+                 layer {}, conditions [{}]",
+                one.sublayer,
+                one.filter,
+                one.layer,
+                one.fields.join(", ")
+            ),
+            Self::Unreadable(error) => write!(f, "it could not be read: {error}"),
+        }
+    }
+}
+
+/// The names of the condition fields the transport layers have, as the
+/// Windows headers spell them without `FWPM_CONDITION_`.
+const FIELD_NAMES: [(u128, &str); 16] = [
+    (FLAGS, "FLAGS"),
+    (number(&FWPM_CONDITION_INTERFACE_INDEX), "INTERFACE_INDEX"),
+    (number(&FWPM_CONDITION_INTERFACE_TYPE), "INTERFACE_TYPE"),
+    (
+        number(&FWPM_CONDITION_IP_DESTINATION_ADDRESS_TYPE),
+        "IP_DESTINATION_ADDRESS_TYPE",
+    ),
+    (number(&FWPM_CONDITION_IP_LOCAL_ADDRESS), "IP_LOCAL_ADDRESS"),
+    (
+        number(&FWPM_CONDITION_IP_LOCAL_ADDRESS_TYPE),
+        "IP_LOCAL_ADDRESS_TYPE",
+    ),
+    (LOCAL_INTERFACE, "IP_LOCAL_INTERFACE"),
+    (number(&FWPM_CONDITION_IP_LOCAL_PORT), "IP_LOCAL_PORT"),
+    (PROTOCOL, "IP_PROTOCOL"),
+    (
+        number(&FWPM_CONDITION_IP_REMOTE_ADDRESS),
+        "IP_REMOTE_ADDRESS",
+    ),
+    (REMOTE_PORT, "IP_REMOTE_PORT"),
+    (
+        number(&FWPM_CONDITION_SUB_INTERFACE_INDEX),
+        "SUB_INTERFACE_INDEX",
+    ),
+    (number(&FWPM_CONDITION_TUNNEL_TYPE), "TUNNEL_TYPE"),
+    (
+        number(&FWPM_CONDITION_CURRENT_PROFILE_ID),
+        "CURRENT_PROFILE_ID",
+    ),
+    (
+        number(&FWPM_CONDITION_IPSEC_SECURITY_REALM_ID),
+        "IPSEC_SECURITY_REALM_ID",
+    ),
+    (number(&FWPM_CONDITION_COMPARTMENT_ID), "COMPARTMENT_ID"),
+];
+
+/// `found`, as the log names it.
+fn overruling(found: &FoundFilter, names: &Names) -> Overruling {
+    let field = |one: &Condition| {
+        let known = FIELD_NAMES.iter().find(|(field, _)| *field == one.field);
+        let name = known.map_or_else(
+            || format!("{:032x}", one.field),
+            |(_, name)| name.to_string(),
+        );
+        format!("{name} ({})", one.matching)
+    };
+    let layer = match TRANSPORT.iter().position(|one| *one == found.filter.layer) {
+        Some(0) => "OUTBOUND_TRANSPORT_V4",
+        Some(_) => "OUTBOUND_TRANSPORT_V6",
+        None => "another",
+    };
+    Overruling {
+        sublayer: names.sublayer(found.sublayer).to_string(),
+        filter: names.filter(found.id).to_string(),
+        layer,
+        fields: found.filter.conditions.iter().map(field).collect(),
+    }
 }
 
 impl Found {
@@ -240,17 +408,47 @@ impl Found {
             && !self.holds_others(held)
     }
 
-    /// Whether a filter that is not ours overrules the block for an interface
-    /// that is not in `free`.
+    /// What `held` differs from: how many of its filters are missing or
+    /// changed, how many filters under our identifiers are not its, and
+    /// whether our provider and sublayer are as added. For the log only:
+    /// [`Found::is_exactly`] is the verdict.
+    fn differences(&self, held: &[(u64, Filter)]) -> Miss {
+        let is_there = |(id, filter): &&(u64, Filter)| {
+            self.under_ours().any(|one| {
+                one.id == *id
+                    && one.provider == Some(PROVIDER)
+                    && one.sublayer == SUBLAYER
+                    && one.filter.normal() == filter.normal()
+            })
+        };
+        let is_held = |one: &&FoundFilter| held.iter().any(|(id, _)| *id == one.id);
+        let sublayer = FoundSublayer {
+            key: SUBLAYER,
+            provider: Some(PROVIDER),
+            weight: SUBLAYER_WEIGHT,
+        };
+        let is_theirs =
+            |one: &FoundSublayer| (one.key == SUBLAYER) != (one.provider == Some(PROVIDER));
+        Miss::NotExactly {
+            missing: held.iter().filter(|one| !is_there(one)).count(),
+            extra: self.under_ours().filter(|one| !is_held(one)).count(),
+            frame: self.has_provider
+                && self.sublayers.contains(&sublayer)
+                && !self.sublayers.iter().any(is_theirs),
+        }
+    }
+
+    /// A filter that is not ours and overrules the block for an interface
+    /// that is not in `free`, if there is one.
     ///
     /// Windows does not say which of two sublayers of one weight is judged
     /// first, so one as heavy as ours counts.
-    fn is_overruled(&self, free: &[u64]) -> bool {
+    fn overruling(&self, free: &[u64]) -> Option<&FoundFilter> {
         let is_as_heavy = |key: u128| {
             let mut layers = self.sublayers.iter();
             layers.any(|one| one.key == key && one.weight == SUBLAYER_WEIGHT)
         };
-        self.filters.iter().any(|one| {
+        self.filters.iter().find(|one| {
             one.sublayer != SUBLAYER && is_as_heavy(one.sublayer) && lets_dns_out(&one.filter, free)
         })
     }
@@ -538,19 +736,28 @@ impl<S: System> Block<S> {
     }
 
     /// Does what [`crate::Dns::dns_block_matches`] says.
+    #[cfg(test)]
     pub(super) fn matches(&self, tunnel: &str) -> Verified {
+        self.judge(tunnel).0
+    }
+
+    /// Does what [`crate::Dns::dns_block_matches`] says, and says why for
+    /// anything but [`Verified::Yes`].
+    pub(super) fn judge(&self, tunnel: &str) -> (Verified, Option<Miss>) {
         let held = lock(&self.held);
         let Some(held) = held.as_ref() else {
-            return Verified::No;
+            return (Verified::No, Some(Miss::NoBlock));
         };
-        match self.is_in_effect(held, tunnel) {
-            Ok(true) => Verified::Yes,
-            Ok(false) | Err(Error::NotFound) => Verified::No,
-            Err(_) => Verified::Unknown,
+        match self.miss(held, tunnel) {
+            Ok(None) => (Verified::Yes, None),
+            Ok(Some(miss)) => (Verified::No, Some(miss)),
+            Err(Error::NotFound) => (Verified::No, Some(Miss::Unreadable(Error::NotFound))),
+            Err(error) => (Verified::Unknown, Some(Miss::Unreadable(error))),
         }
     }
 
-    fn is_in_effect(&self, held: &Held, tunnel: &str) -> Result<bool> {
+    /// Why the block is not in effect, or `None` when it is.
+    fn miss(&self, held: &Held, tunnel: &str) -> Result<Option<Miss>> {
         let tunnel = self.system.luid(tunnel)?;
         let interfaces = self.system.interfaces()?;
         let found = self.system.read()?;
@@ -558,16 +765,29 @@ impl<S: System> Block<S> {
         free.push(tunnel);
         // An interface that has gone passes nothing. One that is there and
         // not a tunnel any more would.
-        let is_safe = |luid: u64| {
-            let is_gone = interfaces.iter().all(|one| one.luid != luid);
-            free.contains(&luid) || is_gone
+        let is_safe = |luid: &u64| {
+            let is_gone = interfaces.iter().all(|one| one.luid != *luid);
+            free.contains(luid) || is_gone
         };
-        let mut permitted = held.filters.iter().filter_map(|(_, one)| one.interface());
-        Ok(held.is_open(&found)
-            && held.tunnel() == Some(tunnel)
-            && found.is_exactly(&held.filters)
-            && permitted.all(is_safe)
-            && !found.is_overruled(&free))
+        let permitted = held.filters.iter().filter_map(|(_, one)| one.interface());
+        let mut not_tunnels: Vec<u64> = permitted.filter(|luid| !is_safe(luid)).collect();
+        not_tunnels.sort_unstable();
+        not_tunnels.dedup();
+        let not_tunnels = not_tunnels.len();
+        let miss = if !held.is_open(&found) {
+            Miss::SessionEnded
+        } else if held.tunnel() != Some(tunnel) {
+            Miss::OtherTunnel
+        } else if !found.is_exactly(&held.filters) {
+            found.differences(&held.filters)
+        } else if not_tunnels > 0 {
+            Miss::NotTunnels(not_tunnels)
+        } else if let Some(one) = found.overruling(&free) {
+            Miss::Overruled(overruling(one, &found.names))
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(miss))
     }
 
     /// Whether this process's block is there, for some tunnel.

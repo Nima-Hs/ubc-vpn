@@ -234,9 +234,14 @@ impl Machine {
             return None;
         }
         let tunnel = &self.applied.tunnel.as_ref()?.assigned().interface;
+        // Only this check's reason is logged.
+        self.dns.take_dns_block_miss();
         let held = may_block(self.dns.dns_block_possible()).is_ok()
             && self.dns.refresh_dns_block(tunnel).is_ok()
             && self.dns.dns_block_matches(tunnel) == Verified::Yes;
+        if !held {
+            self.say_block_miss();
+        }
         (!held).then(|| BLOCK_LOST.to_string())
     }
 

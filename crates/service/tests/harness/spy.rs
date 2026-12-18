@@ -421,6 +421,10 @@ impl Dns for Faulty {
         self.fake.dns_block_matches(tunnel)
     }
 
+    fn take_dns_block_miss(&self) -> Option<String> {
+        self.fake.take_dns_block_miss()
+    }
+
     fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
         self.reached(Op::ClaimAnnounced);
         self.fake.claim_announced(physical)

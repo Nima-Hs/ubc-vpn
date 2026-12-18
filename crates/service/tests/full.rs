@@ -1328,6 +1328,36 @@ fn a_block_that_stops_holding_closes_full_mode() {
     }
 }
 
+// The log says why the block stopped holding, where the system says, and
+// only for the check that failed: a check that never read the block back
+// logs no reason of an earlier one.
+#[test]
+fn the_log_says_why_the_block_stopped_holding() {
+    let said = |rig: &Rig| {
+        let about = "the check of the block of DNS outside the tunnel failed: ";
+        let lines = rig.logs().into_iter().filter(|line| line.contains(about));
+        lines.collect::<Vec<_>>()
+    };
+    for (at, why) in [
+        (0, Some("the fake's block is not whole")),
+        (3, Some("the fake could not read its block")),
+        (4, None),
+    ] {
+        let (case, spoil) = BLOCK_LOST[at];
+        let (rig, mut alice) = full_looking_every(50);
+        spoil(&rig);
+        closed_for_the_block(&rig, &mut alice, case);
+        let lines = said(&rig);
+        match why {
+            Some(why) => assert!(
+                !lines.is_empty() && lines.iter().all(|line| line.contains(why)),
+                "{case}: {lines:?}"
+            ),
+            None => assert_eq!(lines, Vec::<String>::new(), "{case}"),
+        }
+    }
+}
+
 // Security rule: the same at once on a change of the network, without
 // waiting for the timer, which here would not come for an hour.
 #[test]

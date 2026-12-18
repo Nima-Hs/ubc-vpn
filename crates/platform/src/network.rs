@@ -793,6 +793,17 @@ pub trait Dns: Send + Sync {
     /// [`Verified::Unobservable`].
     fn dns_block_matches(&self, tunnel: &str) -> Verified;
 
+    /// Why the last [`Dns::dns_block_matches`] did not answer
+    /// [`Verified::Yes`], for the log, and forgets it. `None` when it did,
+    /// or when the OS does not say: only Windows does yet.
+    ///
+    /// The text names the part of the check that failed, and other
+    /// programs' objects by their display names. It never holds an address,
+    /// a condition's value or a path.
+    fn take_dns_block_miss(&self) -> Option<String> {
+        None
+    }
+
     /// Sends names under the domains `physical`'s network announced to the
     /// tunnel's resolvers too.
     ///
