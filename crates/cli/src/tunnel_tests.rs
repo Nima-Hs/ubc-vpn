@@ -72,9 +72,13 @@ fn switches_asked(scene: &Scene) -> usize {
     assert_eq!(status, 0, "{err}");
     out.lines()
         .filter(|line| {
-            ["tunnel mode change admitted", "tunnel mode change refused"]
-                .iter()
-                .any(|said| line.contains(said))
+            [
+                "tunnel mode change admitted",
+                "tunnel mode change refused",
+                "tunnel mode change not applied",
+            ]
+            .iter()
+            .any(|said| line.contains(said))
         })
         .count()
 }
@@ -152,6 +156,31 @@ fn a_mode_saved_while_not_connected_is_for_the_next_connect() {
         !client.owner_claimed(),
         "saving the mode claimed the service"
     );
+}
+
+// The owner's case: a mode chosen after disconnecting is saved for the next
+// connect. Nothing about it is a fault: the reply says the next connect,
+// and the service's log says so at info, with no warning.
+#[test]
+fn a_mode_chosen_after_disconnecting_is_no_warning() {
+    let scene = Scene::usual();
+    connect(&scene);
+    assert_eq!(scene.rig.run(&["disconnect"]).0, 0);
+    for (typed, mode) in [(FULL, TunnelMode::Full), (SPLIT, TunnelMode::Split)] {
+        let next = TunnelReply::Ok {
+            tunnel: mode,
+            live: LiveRoutes::NextConnect,
+        };
+        assert_eq!(reply(&scene, typed), next);
+    }
+    let (status, out, err) = scene.rig.run(&["logs"]);
+    assert_eq!(status, 0, "{err}");
+    let line = "tunnel mode change not applied: not connected; used at the next connect";
+    let said: Vec<&str> = out.lines().filter(|l| l.contains(line)).collect();
+    assert_eq!(said.len(), 2, "{out}");
+    assert!(said.iter().all(|l| l.contains("  info ")), "{out}");
+    let warned = |l: &&str| l.contains("  warn ") && l.contains("tunnel mode");
+    assert_eq!(out.lines().filter(warned).count(), 0, "{out}");
 }
 
 // Security rule: full mode the policy forbids is never saved: the reply

@@ -405,13 +405,26 @@ impl Session {
         );
         let admitted = self.admit_update(routes, &carries);
         if let Err(refusal) = &admitted {
+            self.log_refusal("route change", refusal);
+        }
+        admitted
+    }
+
+    /// Logs a change to the live connection that was not made. With no
+    /// connection there is nothing to change: the client saved the change
+    /// for the next connect, which is the usual case and no fault, so it is
+    /// said as such at info. Every other refusal is a warning.
+    fn log_refusal(&self, what: &str, refusal: &ErrorInfo) {
+        if refusal.code == ErrorCode::NotConnected {
+            let line = format!("{what} not applied: not connected; used at the next connect");
+            self.logs.about_requests(LogLevel::Info, &line);
+        } else {
             let line = format!(
-                "route change refused: {}; the connection is as it was",
+                "{what} refused: {}; the connection is as it was",
                 word!(refusal.code)
             );
             self.logs.about_requests(LogLevel::Warn, &line);
         }
-        admitted
     }
 
     /// Switches the live tunnel between split and full, which the worker
@@ -425,11 +438,7 @@ impl Session {
     pub(crate) fn set_tunnel(&self, mode: TunnelMode) -> Result<Admitted, ErrorInfo> {
         let admitted = self.admit_set_tunnel(mode);
         if let Err(refusal) = &admitted {
-            let line = format!(
-                "tunnel mode change refused: {}; the connection is as it was",
-                word!(refusal.code)
-            );
-            self.logs.about_requests(LogLevel::Warn, &line);
+            self.log_refusal("tunnel mode change", refusal);
         }
         admitted
     }

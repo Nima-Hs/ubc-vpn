@@ -223,6 +223,15 @@ fn a_change_needs_a_connection() {
     let change = || update(&["10.255.0.0/24"], &[]);
     assert_eq!(alice.ask(change()), Err(ErrorCode::NotConnected));
     assert!(rig.fake.applied() == Default::default());
+    // Routes saved while disconnected are no fault: said at info, no warning.
+    let log = alice.whole_log();
+    let line = "route change not applied: not connected; used at the next connect";
+    assert!(
+        log.iter()
+            .any(|l| l.text.as_str() == line && l.level == LogLevel::Info),
+        "{log:?}"
+    );
+    assert!(log.iter().all(|l| l.level != LogLevel::Warn), "{log:?}");
     // During a disconnect it is busy.
     let mut alice = connected(&rig);
     assert_eq!(alice.ask(RequestBody::Disconnect), ACCEPTED);
