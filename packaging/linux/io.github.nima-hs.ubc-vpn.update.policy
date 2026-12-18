@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  The administrator prompt for an update, which the packages install in
+  /usr/share/polkit-1/actions. pkexec takes this action for the root update
+  script, and only for it: the path below must be exactly the one the app
+  runs. Every run asks again (auth_admin, not auth_admin_keep), whoever is
+  signed in. See docs/architecture.md, "Updates".
+-->
+<policyconfig>
+  <vendor>UBC VPN</vendor>
+  <vendor_url>https://github.com/Nima-Hs/ubc-vpn</vendor_url>
+  <action id="io.github.nima-hs.ubc-vpn.update">
+    <description>Install an update of UBC VPN</description>
+    <message>UBC VPN wants to install an update.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/UBC VPN/resources/bin/update.sh</annotate>
+  </action>
+</policyconfig>

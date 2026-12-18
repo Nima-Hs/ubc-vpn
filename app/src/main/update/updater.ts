@@ -22,6 +22,7 @@ import {
     Stalled,
 } from "./github";
 import { releaseKeyProblems, type TrustedKeyPair } from "./keys";
+import type { LinuxPackage } from "./linux";
 import {
     chooseUpdate,
     MAX_LIST_BYTES,
@@ -35,16 +36,26 @@ export const FIRST_CHECK_MS = 30_000;
 /** How often the app checks after that. */
 export const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
-/** The platform name an update list gives this system, or `null` for none yet. */
-export function updatePlatform(platform: NodeJS.Platform, arch: string): string | null {
+/**
+ * The platform name an update list gives this system, or `null` for none. On
+ * Linux it names the kind of package UBC VPN was installed from
+ * (`installedPackage`): without one, this copy never checks, and Settings
+ * says it cannot update itself.
+ */
+export function updatePlatform(
+    platform: NodeJS.Platform,
+    arch: string,
+    linux: LinuxPackage | null = null,
+): string | null {
     if (platform === "win32" && arch === "x64") {
         return "windows-x64";
     }
     if (platform === "darwin" && arch === "arm64") {
         return "macos-arm64";
     }
-    // Linux follows once the app can install its packages (issue #330); until
-    // then it never checks, and Settings says so.
+    if (platform === "linux" && arch === "x64" && linux !== null) {
+        return `linux-x64-${linux}`;
+    }
     return null;
 }
 

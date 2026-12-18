@@ -1,0 +1,195 @@
+{
+  "mutants": [
+    {
+      "expect": "FAIL: not root: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "[ \"$(id -u)\" = 0 ] || refuse 1 \"not run as root\"",
+      "id": "linux-update-not-root",
+      "replace": ":",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "on its standard output, not",
+      "file": "packaging/linux/update.sh",
+      "find": "    echo approved\n    exec >&2\n",
+      "id": "linux-update-stdout-kept",
+      "replace": "    echo approved\n",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: an uppercase hash: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "[[ $sha =~ ^[0-9a-f]{64}$ ]]",
+      "id": "linux-update-sha-any-case",
+      "replace": "[[ $sha =~ ^[0-9a-fA-F]{64}$ ]]",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a path through ..: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "*[[:cntrl:]]* | */./* | */../*)",
+      "id": "linux-update-dotdot-path",
+      "replace": "*[[:cntrl:]]* | */./*)",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a process over the largest: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "[[ $pid =~ ^[1-9][0-9]{0,6}$ ]] && [ \"$pid\" -le \"$MAX_PID\" ]",
+      "id": "linux-update-pid-unbounded",
+      "replace": "[[ $pid =~ ^[1-9][0-9]{0,6}$ ]]",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: its own folder open: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "    only_root_changes_up \"$here\" ||\n",
+      "id": "linux-update-own-folder-unchecked",
+      "replace": "    true ||\n",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: the state folder open: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "    only_root_changes_up \"$STATE\" ||\n",
+      "id": "linux-update-state-unchecked",
+      "replace": "    true ||\n",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a folder of the user's: 0, not 1",
+      "file": "packaging/linux/update.sh",
+      "find": "    [ \"$owner\" = 0 ] || return 1\n",
+      "id": "linux-update-owner-unchecked",
+      "replace": "",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a folder root owns that others can change: 0, not 1",
+      "file": "packaging/linux/update.sh",
+      "find": "    [ $((0$mode & 022)) = 0 ]\n",
+      "id": "linux-update-mode-unchecked",
+      "replace": "    true\n",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a link to a folder root owns: 0, not 1",
+      "file": "packaging/linux/update.sh",
+      "find": "    [ -d \"$1\" ] && [ ! -L \"$1\" ] || return 1\n",
+      "id": "linux-update-link-folder",
+      "replace": "    [ -d \"$1\" ] || return 1\n",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a .rpm where UBC VPN came from a .deb: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "    [ \"$kind\" = \"$installed\" ] ||\n",
+      "id": "linux-update-kind-mismatch",
+      "replace": "    true ||\n",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a system where both databases hold UBC VPN: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "    if [ -n \"$deb\" ] && [ -z \"$rpm\" ]; then",
+      "id": "linux-update-both-databases",
+      "replace": "    if [ -n \"$deb\" ]; then",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: an app run by root: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "[[ $uid =~ ^[1-9][0-9]{0,9}$ ]]",
+      "id": "linux-update-app-as-root",
+      "replace": "[[ $uid =~ ^[0-9]{1,10}$ ]]",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: an app that never quits: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "    while kill -0 \"$pid\" 2> /dev/null; do",
+      "id": "linux-update-no-wait",
+      "replace": "    while false; do",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a link to the package: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "    [ -f \"$source\" ] && [ ! -L \"$source\" ] || refuse 5",
+      "id": "linux-update-link-source",
+      "replace": "    [ -f \"$source\" ] || refuse 5",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a link to a root-only file swapped in after the check: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "    setpriv --reuid=\"$uid\" --regid=\"$gid\" --clear-groups --no-new-privs \\\n        head",
+      "id": "linux-update-read-as-root",
+      "replace": "    head",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a shorter file: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "    [ \"$((got))\" = \"$size\" ] ||",
+      "id": "linux-update-size-unchecked",
+      "replace": "    true ||",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a wrong hash: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "    [ \"${got%% *}\" = \"$sha\" ] ||",
+      "id": "linux-update-sha-unchecked",
+      "replace": "    true ||",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a .deb of another package: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "        [ \"$name\" = \"$PACKAGE\" ] || refuse 5 \"$source is not $PACKAGE's package\"\n        local new old",
+      "id": "linux-update-deb-name-unchecked",
+      "replace": "        local new old",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: an older .deb: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "        dpkg --compare-versions \"$new\" gt \"$old\" ||\n",
+      "id": "linux-update-deb-downgrade",
+      "replace": "        true ||\n",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a newer .deb, once the app has quit: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "dpkg --refuse-downgrade --install",
+      "id": "linux-update-dpkg-may-downgrade",
+      "replace": "dpkg --install",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a .rpm of another package: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "        [ \"$name\" = \"$PACKAGE\" ] || refuse 5 \"$source is not $PACKAGE's package\"\n        # Changes nothing",
+      "id": "linux-update-rpm-name-unchecked",
+      "replace": "        # Changes nothing",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: an older .rpm: exit",
+      "file": "packaging/linux/update.sh",
+      "find": "        rpm --upgrade --test \"$copy\" ||\n",
+      "id": "linux-update-rpm-untested",
+      "replace": "        true ||\n",
+      "test": "bash packaging/linux/tests/update.sh"
+    }
+  ],
+  "os": [
+    "linux"
+  ],
+  "paths": [
+    "packaging/linux/update.sh",
+    "packaging/linux/tests/update.sh"
+  ]
+}

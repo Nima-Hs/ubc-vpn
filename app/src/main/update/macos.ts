@@ -152,7 +152,7 @@ export interface MacosLauncher {
     helper?: string;
 }
 
-const SHA256 = /^[0-9a-f]{64}$/;
+export const SHA256 = /^[0-9a-f]{64}$/;
 /** A plain version number, as the list gives it: no quotes, spaces or other characters. */
 const VERSION = /^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(?:-[0-9A-Za-z.-]{1,64})?$/;
 
@@ -165,7 +165,7 @@ function hasControl(text: string): boolean {
 }
 
 /** Whether `path` is an absolute path in its plainest form, with no control characters. */
-function plainPath(path: string): boolean {
+export function plainPath(path: string): boolean {
     return (
         posix.isAbsolute(path) &&
         posix.normalize(path) === path &&

@@ -18,7 +18,8 @@ linux:
   # No e-mail address: the package's issues page is where to write.
   maintainer: UBC VPN <https://github.com/Nima-Hs/ubc-vpn/issues>
   vendor: Nima Hashemi
-  # What packaging/linux/stage.sh gathers: the service and the command-line
+  # What packaging/linux/stage.sh gathers: the service, the root update
+  # script and the command-line
   # client with libopenconnect.so.5, the file itself, in one folder
   # (resources/bin), their licence texts, and the policy the service
   # installs. Copied as they are; check-package and the installer workflow
@@ -49,6 +50,8 @@ deb:
     - ../packaging/linux/before-remove.sh
     # /usr/bin/ubc-vpn, a link to the client (stage/links).
     - stage/links/ubc-vpn=/usr/bin/ubc-vpn
+    # The prompt pkexec shows for the root update script (stage/polkit).
+    - stage/polkit/io.github.nima-hs.ubc-vpn.update.policy=/usr/share/polkit-1/actions/io.github.nima-hs.ubc-vpn.update.policy
   # Setting these replaces electron-builder's own list, so the first line
   # is that list for Electron, as electron-builder 26.18.0 has it. The rest
   # is ours:
@@ -97,6 +100,8 @@ rpm:
     - _build_id_links none
     # Options go before this path: fpm reads everything after it as paths.
     - stage/links/ubc-vpn=/usr/bin/ubc-vpn
+    # The prompt pkexec shows for the root update script (stage/polkit).
+    - stage/polkit/io.github.nima-hs.ubc-vpn.update.policy=/usr/share/polkit-1/actions/io.github.nima-hs.ubc-vpn.update.policy
   # As for the .deb: electron-builder's own list for Electron first, then
   # mesa-libgbm and alsa-lib (libgbm and libasound, which the Electron
   # program links), systemd-resolved (a package of its own on Fedora),

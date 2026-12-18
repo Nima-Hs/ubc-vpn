@@ -257,7 +257,7 @@ async function start(): Promise<void> {
                     ),
                 disconnect: () =>
                     disconnectAndWait({ ...linkDown, disconnect: () => link.disconnect() }),
-                // Windows and macOS can install; on Linux no update is ever ready.
+                // The installer, with each system's own admin prompt.
                 launch: launcherFor(process.platform, {
                     systemRoot: process.env.SystemRoot ?? "C:\\Windows",
                     app: process.execPath,

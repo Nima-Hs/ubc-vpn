@@ -53,6 +53,8 @@ export const REQUIRED_FILES = [
     "resources/bin/ubc-vpn",
     "resources/bin/ubc-vpn-service",
     "resources/bin/libopenconnect.so.5",
+    // The root update script (packaging/linux/update.sh).
+    "resources/bin/update.sh",
     "resources/licenses/SOURCES.txt",
     "resources/licenses/native/openconnect/COPYING.LGPL",
     "resources/licenses/native/json-parser/LICENSE",
@@ -123,6 +125,10 @@ const CLIENT = "/opt/UBC VPN/resources/bin/ubc-vpn";
 
 /** The library, as the folder check requires it: a file, never a link. */
 const LIBRARY = "/opt/UBC VPN/resources/bin/libopenconnect.so.5";
+
+/** The root update script and the polkit action pkexec takes for it. */
+const UPDATE_SCRIPT = "/opt/UBC VPN/resources/bin/update.sh";
+const UPDATE_ACTION = "/usr/share/polkit-1/actions/io.github.nima-hs.ubc-vpn.update.policy";
 
 /**
  * electron-builder's own install script `name` (after-install or
@@ -249,6 +255,13 @@ function checkFiles(kind, files) {
     }
     if (!files.get(LIBRARY)?.mode.startsWith("-")) {
         problems.push(`${LIBRARY} in the ${kind} is not a file`);
+    }
+    // The update's root script, a program, and the prompt pkexec shows for it.
+    if (!/^-rwxr-xr-x/.test(files.get(UPDATE_SCRIPT)?.mode ?? "")) {
+        problems.push(`${UPDATE_SCRIPT} in the ${kind} is not a program (-rwxr-xr-x)`);
+    }
+    if (!/^-rw-r--r--/.test(files.get(UPDATE_ACTION)?.mode ?? "")) {
+        problems.push(`${UPDATE_ACTION} in the ${kind} is not a file (-rw-r--r--)`);
     }
     return problems;
 }
