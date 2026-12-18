@@ -791,6 +791,45 @@ fn a_hidden_value_that_spans_a_line_break_is_scrubbed() {
     assert!(text.contains("before") && text.contains("after"));
 }
 
+// The gateway's words on its login form are kept whole, marker words and
+// all, as one error line. Security rule: every hidden value, the typed
+// password and the cookie among them, is still removed from them, and a Duo
+// passcode is still masked. All values are made up.
+#[test]
+fn the_gateway_s_words_are_kept_but_secrets_are_not() {
+    let (sink, lines) = capture(LogLevel::Error);
+    sink.hide(&Secret::new(COOKIE));
+    sink.hide(&Secret::new("NOT-A-REAL-PASSWORD"));
+    sink.gateway_said(&format!(
+        "Login failed: Bad password NOT-A-REAL-PASSWORD\nfor user.dept@123456 {COOKIE}"
+    ));
+    sink.gateway_said("This VPN uses MFA. Type \"@app\" after your username.");
+    let seen = lines.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        [
+            (
+                LogLevel::Error,
+                "The gateway said: Login failed: Bad password [redacted] for user.dept@[redacted] \
+                 [redacted]"
+                    .to_string()
+            ),
+            (
+                LogLevel::Error,
+                "The gateway said: This VPN uses MFA. Type \"@app\" after your username."
+                    .to_string()
+            ),
+        ]
+    );
+    // The same words through `log` are cut at the first marker, as the
+    // library's lines are.
+    sink.log(LogLevel::Error, "The gateway said: Bad password");
+    assert_eq!(
+        lines.lock().unwrap()[2].1,
+        "The gateway said: Bad [redacted]"
+    );
+}
+
 // Security rule: errors and events cannot carry a secret. A `Copy + 'static`
 // type cannot own or borrow run-time text.
 #[test]
@@ -885,7 +924,7 @@ fn guard_files_hold_only_the_guard_with_private_fields() {
             "accepts",
         ],
         vec!["new", "ask", "asked"],
-        vec!["new", "none", "hide", "log"],
+        vec!["new", "none", "hide", "log", "gateway_said"],
     ];
     for ((name, source), allowed) in files.iter().zip(allowed) {
         let found: Vec<&str> = source

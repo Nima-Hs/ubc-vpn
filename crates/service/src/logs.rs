@@ -55,7 +55,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ubc_vpn_core::protocol::{
     KEPT_ADDED_LOG_LINES, LogCursor, LogLevel, LogLine, LogPage, LogSource, LogText,
 };
-use ubc_vpn_core::redact::{REDACTED, Secret, redact_line};
+use ubc_vpn_core::redact::{REDACTED, Secret, redact_line, redact_login_line};
 use ubc_vpn_core::settings_cli::misleads;
 use ubc_vpn_engine::{LogSink, MIN_HIDDEN_LEN};
 
@@ -194,10 +194,13 @@ fn new_run() -> u64 {
 ///    too long is not kept: half a line can hold half a secret.
 /// 2. Every secret in `hidden` is removed. This comes after step 1, so that
 ///    a secret cannot be put together by the removal of what split it.
-/// 3. Everything from a word that marks a secret onward is removed.
+/// 3. Everything from a word that marks a secret onward is removed. In a
+///    line a login handed over (`source` [`LogSource::Login`]) that carries
+///    the gateway's own words, only Duo passcodes are: see
+///    [`redact_login_line`].
 ///
 /// A line that fails any step is replaced whole by the marker.
-fn safe(text: &str, hidden: &[Hidden]) -> LogText {
+fn safe(text: &str, source: LogSource, hidden: &[Hidden]) -> LogText {
     let Ok(plain) = LogText::cleaned(text) else {
         return LogText::left_out();
     };
@@ -210,7 +213,11 @@ fn safe(text: &str, hidden: &[Hidden]) -> LogText {
             line = line.replace(&shown, REDACTED);
         }
     }
-    LogText::new(&redact_line(&line)).unwrap_or_else(|_| LogText::left_out())
+    let line = match source {
+        LogSource::Login => redact_login_line(&line),
+        _ => redact_line(&line),
+    };
+    LogText::new(&line).unwrap_or_else(|_| LogText::left_out())
 }
 
 /// The level a line from the engine is kept at, if it is kept. A line of
@@ -341,7 +348,7 @@ impl Logs {
         let mut inner = lock(&self.0.inner);
         let inner = &mut *inner;
         inner.wipe((self.0.clock)());
-        let text = safe(text, &inner.hidden);
+        let text = safe(text, source, &inner.hidden);
         if let Some(what) = what {
             // A repeat is passed over only while the line it repeats is
             // still held: the log has one copy of it at most, and never
@@ -418,7 +425,7 @@ impl Logs {
     pub(crate) fn shown(&self, text: &str) -> LogText {
         let mut inner = lock(&self.0.inner);
         inner.wipe((self.0.clock)());
-        safe(text, &inner.hidden)
+        safe(text, LogSource::Service, &inner.hidden)
     }
 
     /// The lines after `after`, oldest first, as many as fit in one answer.

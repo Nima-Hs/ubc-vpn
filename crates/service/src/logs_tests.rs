@@ -49,6 +49,36 @@ fn a_line_of_protocol_detail_is_never_kept() {
     assert_eq!(texts(&logs), ["progress"]);
 }
 
+// A login's line with the gateway's own words keeps them, marker words and
+// all. Security rule: the cookie held is still removed from it and a Duo
+// passcode still masked, and the same words from the service or its engine,
+// or in any other line a login hands over, are cut at the marker as before.
+#[test]
+fn the_gateway_s_words_from_a_login_are_kept_but_not_its_secrets() {
+    let logs = Logs::default();
+    let _cookie = logs.hold(&Secret::new(COOKIE));
+    let add = |text: &str| logs.add(LogLevel::Error, &LogText::new(text).unwrap());
+    add("The gateway said: Login failed: Bad password");
+    add(&format!(
+        "The gateway said: Bad password for user.dept@123456 {COOKIE}"
+    ));
+    add("Got password=LEAK from the gateway");
+    logs.error("The gateway said: Bad password");
+    let sink = logs.sink(&Secret::new(COOKIE));
+    sink.log(
+        ubc_vpn_engine::LogLevel::Error,
+        "The gateway said: Bad password",
+    );
+    let expected = [
+        "The gateway said: Login failed: Bad password",
+        "The gateway said: Bad password for user.dept@[redacted] [redacted]",
+        "Got [redacted]",
+        "The gateway said: Bad [redacted]",
+        "The gateway said: Bad [redacted]",
+    ];
+    assert_eq!(texts(&logs), expected);
+}
+
 // Security rule: every line goes through the same cleaning, the service's
 // own and a client's included: each secret held at the time is removed
 // exactly, and so is everything after a word that marks a secret.
