@@ -7,6 +7,10 @@ import { action, heading, page, said, scenario, shoot, tab, useApp } from "./fix
 
 useApp();
 
+/** Chooses a mode as a pointer does: on its visible label. The radio itself is hidden. */
+const chooseTunnel = (name: "Split tunnel" | "Full tunnel") =>
+    page.getByRole("radiogroup", { name: "Tunnel" }).locator("label", { hasText: name }).click();
+
 /** Nothing on the screen is styled or marked as a problem or a warning. */
 async function noFailureShown(): Promise<void> {
     await expect(page.locator("main .bg-danger-subtle, main .bg-attention-subtle")).toHaveCount(0);
@@ -33,12 +37,12 @@ test("first run: the main screen says to add networks, and Connect waits for the
     await noFailureShown();
 
     // Full tunnel carries everything and needs no subnets: Connect is ready.
-    await page.getByRole("radio", { name: "Full tunnel" }).click();
+    await chooseTunnel("Full tunnel");
     await expect(heading()).toHaveText("Not connected");
     await expect(action()).not.toHaveAttribute("aria-disabled");
     await expect(said("Add UBC networks to connect.")).toHaveCount(0);
     // Back in split, it waits again.
-    await page.getByRole("radio", { name: "Split tunnel" }).click();
+    await chooseTunnel("Split tunnel");
     await expect(heading()).toHaveText("Choose your UBC networks");
     await expect(action()).toHaveAttribute("aria-disabled", "true");
 
