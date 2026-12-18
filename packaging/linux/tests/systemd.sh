@@ -494,6 +494,11 @@ set_tunnel full > full.txt || { cat full.txt; why_not_connected; fail "the switc
 announced=$(resolvectl domain "$network")
 echo "the runner's network: $announced"
 suffix=$(echo "$announced" | awk '{ for (i = 4; i <= NF; i++) if ($i !~ /^~/) { print $i; exit } }')
+claims=$(resolvectl domain "$link")
+echo "the tunnel: $claims"
+# The domain it announced is claimed on the tunnel, though the gateway is
+# reached by another card (#488).
+[ -z "$suffix" ] || echo "$claims" | grep -qF "~$suffix" || fail "$suffix was not claimed on $link"
 local_names=(ubcvpnsingle)
 [ -z "$suffix" ] || local_names+=("announced.$suffix")
 queries=()

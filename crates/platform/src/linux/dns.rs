@@ -109,20 +109,27 @@ impl LinuxDns {
 }
 
 impl LinuxDns {
-    /// Claims what `physical`'s network announced, beside the catch-all.
-    pub(super) fn claim(&self, physical: &PhysicalNetwork) -> Result<()> {
+    /// Claims, beside the catch-all, the domains every other link announced
+    /// but another software tunnel: what resolved would send to that link
+    /// before `~.`. Not only the link the gateway is reached by, which need
+    /// not be the one that announced them, as when the gateway is reached by
+    /// a second network card or a virtual one. Another VPN keeps its names:
+    /// the block lets them through to it.
+    pub(super) fn claim(&self) -> Result<()> {
         let (link, state) = self.target()?;
         if !state.takes_all() {
             return Err(Error::NotFound);
         }
         let links = netlink::links().map_err(|error| Error::Failed(error.to_string()))?;
-        let Some(wire) = links.iter().find(|l| l.name == physical.interface()) else {
-            return Ok(());
-        };
+        let announcing: Vec<u32> = links
+            .iter()
+            .filter(|l| !l.name.starts_with(self.prefix) && !l.software_tunnel())
+            .map(|l| l.index)
+            .collect();
         let names = state.names();
         let mut claimed: Vec<String> = resolved::every_domain()?
             .into_iter()
-            .filter(|(index, name)| *index == wire.index && resolved::is_claimable(name))
+            .filter(|(index, name)| announcing.contains(index) && resolved::is_claimable(name))
             .map(|(_, name)| name)
             .filter(|name| !names.contains(name))
             .collect();
@@ -386,11 +393,11 @@ impl Dns for LinuxDns {
         self.block.matches(tunnel)
     }
 
-    fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
+    fn claim_announced(&self, _physical: &PhysicalNetwork) -> Result<()> {
         if !self.block.is_there()? {
             return Err(Error::NotFound);
         }
-        self.claim(physical)
+        self.claim()
     }
 }
 

@@ -34,6 +34,10 @@ use crate::{
 pub(super) const PREFIX: &str = "uvt-";
 /// The outsider's device: a name that is not the tests' either.
 const FOREIGN: &str = "uvf-other0";
+/// Another outsider: the network card the gateway is reached by.
+const GATEWAY_WAY: &str = "uvf-gw0";
+/// Another outsider: another VPN's tunnel.
+const OTHER_VPN: &str = "uvf-vpn0";
 const RESOLVED: &str = "systemd-resolved.service";
 const RESOLV_CONF: &str = "/etc/resolv.conf";
 /// resolved's own `resolv.conf` for its stub, as `/etc/resolv.conf` links
@@ -523,36 +527,44 @@ fn the_catch_all_alone_goes_on_the_one_tunnel() {
 // What the network announced is claimed after the catch-all, read back from
 // resolved, and never counted among the split domains. Unblocking is refused
 // meanwhile. Setting or clearing drops it, and it goes with the tunnel.
+//
+// The network that announced them need not be the one the gateway is reached
+// by, as on CI, where the gateway is behind a virtual card of its own (#488):
+// every network's are claimed, but another VPN's, which keeps its own.
 #[test]
 fn announced_domains_are_claimed_and_read_back_from_resolved() {
     let test = "announced_domains_are_claimed_and_read_back_from_resolved";
     as_root("dns claim", test, || {
         let _stub = stub_mode();
         let tun = tunnel("uvt-clm0", 24);
-        let other = Tun::open(FOREIGN);
+        let other = Tun::open_ethernet(FOREIGN);
+        let to_gateway = Tun::open_ethernet(GATEWAY_WAY);
+        let vpn = Tun::open(OTHER_VPN);
         resolvectl(&["domain", &other.name, "lan", "~home.example"]);
+        resolvectl(&["domain", &vpn.name, "corp.example"]);
         let dns = LinuxDns::new(PREFIX);
         let setting = split([192, 0, 2, 53], &["suite.example"]);
         let resolvers = &setting.resolvers;
         let physical = PhysicalNetwork {
-            interface: other.name.clone(),
+            interface: to_gateway.name.clone(),
             next_hop: None,
             own_addresses: Vec::new(),
             on_link: Vec::new(),
             dns_servers: None,
         };
         dns.set_split_dns(&tun.name, &setting).expect("split");
-        assert_eq!(dns.claim(&physical), Err(Error::NotFound), "no catch-all");
+        assert_eq!(dns.claim(), Err(Error::NotFound), "no catch-all");
         dns.set_catch_all_dns(resolvers).expect("the catch-all");
         assert_eq!(dns.claim_announced(&physical), Err(Error::NotFound));
         assert_eq!(dns.unblock_dns(), Ok(()), "nothing claimed");
 
         let claim = || {
-            dns.claim(&physical).expect("claim");
+            dns.claim().expect("claim");
             let names = shown("domain", &tun.name);
             for name in ["~suite.example", "~.", "~lan", "~home.example"] {
                 assert!(names.split(' ').any(|n| n == name), "{name} in {names}");
             }
+            assert!(!names.contains("corp.example"), "another VPN's: {names}");
             assert_eq!(dns.split_dns_matches(&setting), Verified::Yes);
             assert_eq!(dns.catch_all_dns_matches(resolvers), Verified::Yes);
             assert_eq!(dns.unblock_dns(), Err(Error::InvalidInput));
@@ -574,6 +586,7 @@ fn announced_domains_are_claimed_and_read_back_from_resolved() {
         drop(tun);
         assert_eq!(dns.unblock_dns(), Ok(()), "the tunnel is gone");
         resolvectl(&["revert", &other.name]);
+        resolvectl(&["revert", &vpn.name]);
     });
 }
 

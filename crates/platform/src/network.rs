@@ -796,6 +796,11 @@ pub trait Dns: Send + Sync {
     /// Sends names under the domains `physical`'s network announced to the
     /// tunnel's resolvers too.
     ///
+    /// An OS that tells each network's domains apart may take those of every
+    /// network the machine is on but other tunnels, since the network the
+    /// gateway is reached by need not be the one that announced them. Linux
+    /// does.
+    ///
     /// Some systems would otherwise ask only the network's resolver, which
     /// the block rejects. It is a convenience, not a protection: a domain it
     /// cannot take stays blocked. Setting or clearing the split DNS or the
