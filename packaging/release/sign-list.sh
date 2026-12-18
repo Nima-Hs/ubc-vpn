@@ -7,7 +7,7 @@
 # <folder> is assemble.sh's output. The list names the installers the app
 # updates itself with: the Windows setup program (windows-x64) and the macOS
 # package (macos-arm64). Linux is not in it until its updates are built
-# (docs/architecture.md, "Updates"). Writes the signed list to <list.json>.
+# (issue #523; docs/architecture.md, "Updates"). Writes the signed list to <list.json>.
 #
 # The keys are read from UPDATE_SIGNING_KEYS and given to
 # packaging/update/sign.mjs on its standard input, never as an argument, and

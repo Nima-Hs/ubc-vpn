@@ -8,7 +8,8 @@
 //
 // Writes the Ed25519 and the ML-DSA-87 private key, each in PKCS#8 PEM, one
 // after the other, to <private-keys.pem>, which must not exist yet, readable
-// by its owner only where the system has such modes. That file's whole text
+// by its owner only on macOS and Linux; Windows ignores the mode, so write it
+// into a folder only you can read and no cloud service syncs. Its whole text
 // is the release environment's UPDATE_SIGNING_KEYS secret, and what
 // packaging/update/sign.mjs reads. Then prints, for
 // app/src/main/update/keys.ts, the pair's public keys as a TrustedKeyPair,

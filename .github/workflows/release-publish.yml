@@ -136,7 +136,7 @@ jobs:
   # and v-tags can use. It can write nothing to the repository.
   sign:
     needs: [plan, assemble]
-    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    if: ${{ inputs.dry_run == false && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
@@ -177,6 +177,8 @@ jobs:
   # release's app trusts, before anything is published. No secret here.
   check-list:
     needs: [plan, assemble, sign]
+    # A second guard: sign already runs only on main without dry_run.
+    if: ${{ inputs.dry_run == false && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -211,6 +213,9 @@ jobs:
   # It has no secret.
   publish:
     needs: [plan, assemble, check-list]
+    # A second guard: check-list, and so sign, already runs only on main
+    # without dry_run.
+    if: ${{ inputs.dry_run == false && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
