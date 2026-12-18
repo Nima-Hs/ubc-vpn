@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import type { ActionResult, LinkState } from "@shared/api";
 import type { ProfileId } from "@shared/protocol/ProfileId";
 import type { InstallNotice } from "@shared/updates";
+import { launchLinux } from "./linux";
 import { checkInstaller, type UpdateFile, UpdateRefused } from "./list";
 import { launchMacos } from "./macos";
 import { clearNote, leaveNote } from "./resume";
@@ -386,7 +387,7 @@ export function untilStarted(child: ReturnType<typeof spawn>): Promise<Launched>
     });
 }
 
-/** How the setup program is started on this system. Linux cannot install yet. */
+/** How the installer is started on this system. */
 export function launcherFor(
     platform: NodeJS.Platform,
     launcher: WindowsLauncher,
@@ -397,6 +398,9 @@ export function launcherFor(
     }
     if (platform === "darwin") {
         return launchMacos({ app: launcher.app, pid: launcher.pid, env: launcher.env }, start);
+    }
+    if (platform === "linux") {
+        return launchLinux({ app: launcher.app, pid: launcher.pid, env: launcher.env }, start);
     }
     return async () => "failed";
 }

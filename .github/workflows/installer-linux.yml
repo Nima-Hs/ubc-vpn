@@ -56,6 +56,21 @@ jobs:
   changes:
     uses: ./.github/workflows/changes.yml
 
+  # The root update script's rules, with stand-ins for dpkg, rpm, setpriv
+  # and the rest, so they need no install. The install job below runs the
+  # installed script for real.
+  update-script:
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
+    name: The root update script's rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash packaging/linux/tests/update.sh
+
   # The same build as the Native library (Linux) workflow's: native/linux/
   # build.sh in the same pinned image. The two digests below must stay the
   # ones in native-linux.yml. Built here, so the source the packages point
@@ -344,6 +359,15 @@ jobs:
       - name: The scripts are safe to run twice
         run: |
           sudo UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash "$CHECK" scripts-twice
+          sudo UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash "$CHECK" state-kept "$RUNNER_TEMP/state.sha256"
+      # The root update script as pkexec runs it once the prompt is approved:
+      # it refuses the same version and the other kind of package, and
+      # installs a higher one with dpkg, which keeps the service and its data.
+      - name: The root update script
+        run: |
+          sudo UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash "$CHECK" update "$DEB"
+          sudo UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash "$CHECK" who-can-change
+          sudo UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash "$CHECK" service
           sudo UBC_VPN_TEST_THROWAWAY_MACHINE=1 bash "$CHECK" state-kept "$RUNNER_TEMP/state.sha256"
       - name: Remove
         run: |

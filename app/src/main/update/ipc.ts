@@ -7,6 +7,7 @@ import type { BrowserWindow } from "electron";
 import { handleFromInterface } from "../ipc";
 import { updatesFolder } from "./download";
 import { TRUSTED_KEYS } from "./keys";
+import { hasPkexec, installedPackage } from "./linux";
 import { Updater, updatePlatform } from "./updater";
 
 /**
@@ -23,11 +24,19 @@ export function createUpdater(version: string, packaged: boolean): Updater {
     return new Updater({
         fetch: (url, init) => fetch(url, init),
         version,
-        platform: updatePlatform(process.platform, process.arch),
+        // On Linux, which package database holds UBC VPN: asked only of an
+        // installed app, as nothing else may update.
+        platform: updatePlatform(
+            process.platform,
+            process.arch,
+            packaged && process.platform === "linux" ? installedPackage() : null,
+        ),
         // Worked out only for an installed app: no other run touches the folder.
         folder: packaged ? updatesFolder(process.platform, process.env, homedir()) : null,
         keys: TRUSTED_KEYS,
         packaged,
+        // On Linux the prompt is pkexec, which the packages only recommend.
+        canPrompt: !(packaged && process.platform === "linux") || hasPkexec(),
         now: () => Date.now(),
         schedule: (run, firstMs, thenMs) => {
             let repeat: NodeJS.Timeout | undefined;

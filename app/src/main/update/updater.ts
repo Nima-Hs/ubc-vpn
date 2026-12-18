@@ -22,6 +22,7 @@ import {
     Stalled,
 } from "./github";
 import { releaseKeyProblems, type TrustedKeyPair } from "./keys";
+import type { LinuxPackage } from "./linux";
 import {
     chooseUpdate,
     MAX_LIST_BYTES,
@@ -35,16 +36,26 @@ export const FIRST_CHECK_MS = 30_000;
 /** How often the app checks after that. */
 export const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
-/** The platform name an update list gives this system, or `null` for none yet. */
-export function updatePlatform(platform: NodeJS.Platform, arch: string): string | null {
+/**
+ * The platform name an update list gives this system, or `null` for none. On
+ * Linux it names the kind of package UBC VPN was installed from
+ * (`installedPackage`): without one, this copy never checks, and Settings
+ * says it cannot update itself.
+ */
+export function updatePlatform(
+    platform: NodeJS.Platform,
+    arch: string,
+    linux: LinuxPackage | null = null,
+): string | null {
     if (platform === "win32" && arch === "x64") {
         return "windows-x64";
     }
     if (platform === "darwin" && arch === "arm64") {
         return "macos-arm64";
     }
-    // Linux follows once the app can install its packages (issue #330); until
-    // then it never checks, and Settings says so.
+    if (platform === "linux" && arch === "x64" && linux !== null) {
+        return `linux-x64-${linux}`;
+    }
     return null;
 }
 
@@ -63,6 +74,12 @@ export interface UpdaterOptions {
     schedule: (run: () => void, firstMs: number, thenMs: number) => () => void;
     /** Limits on how long GitHub may take; the defaults are `TIMEOUTS`. */
     timeouts?: Timeouts;
+    /**
+     * Whether the system can raise the administrator prompt the install
+     * needs; `false` on Linux without pkexec. Then this copy does not check,
+     * and says why. True when left out.
+     */
+    canPrompt?: boolean;
 }
 
 export interface Timeouts {
@@ -107,11 +124,20 @@ export class Updater {
     private stop: (() => void) | null = null;
 
     constructor(private readonly options: UpdaterOptions) {
-        this.status = this.canUpdate() ? { phase: "idle" } : { phase: "unavailable" };
+        this.status = this.canUpdate()
+            ? { phase: "idle" }
+            : this.couldUpdateButForPrompt()
+              ? { phase: "unavailable", reason: "no_admin_prompt" }
+              : { phase: "unavailable" };
     }
 
     /** Whether this copy can update itself at all. Nothing else reaches the network. */
     canUpdate(): boolean {
+        return this.updatable() && this.options.canPrompt !== false;
+    }
+
+    /** Everything an update needs, apart from the administrator prompt. */
+    private updatable(): boolean {
         const { packaged, platform, folder, keys } = this.options;
         return (
             packaged &&
@@ -119,6 +145,11 @@ export class Updater {
             folder !== null &&
             releaseKeyProblems(keys).length === 0
         );
+    }
+
+    /** Whether only the missing administrator prompt stops this copy updating. */
+    private couldUpdateButForPrompt(): boolean {
+        return this.updatable() && this.options.canPrompt === false;
     }
 
     /** Starts checking: once soon, then every few hours. */

@@ -53,6 +53,8 @@ export const REQUIRED_FILES = [
     "resources/bin/ubc-vpn",
     "resources/bin/ubc-vpn-service",
     "resources/bin/libopenconnect.so.5",
+    // The root update script (packaging/linux/update.sh).
+    "resources/bin/update.sh",
     "resources/licenses/SOURCES.txt",
     "resources/licenses/native/openconnect/COPYING.LGPL",
     "resources/licenses/native/json-parser/LICENSE",
@@ -98,6 +100,15 @@ const DEB_DEPENDS = [
     "libc6 (>= 2.34)",
 ];
 
+/** What the .deb recommends: electron-builder's own, then pkexec for the update's prompt. */
+const DEB_RECOMMENDS = ["libappindicator3-1", "pkexec | policykit-1"];
+
+/** What the .rpm recommends: polkit, for the update's prompt. */
+const RPM_RECOMMENDS = ["polkit"];
+
+/** A file the .rpm requires: setpriv, which the update script runs. */
+const RPM_FILE_REQUIRES = "/usr/bin/setpriv";
+
 /** The .rpm's requirements, in the same order, as `rpm --requires` lists them (in any order). */
 const RPM_REQUIRES = [
     "gtk3",
@@ -126,6 +137,10 @@ const CLIENT = "/opt/UBC VPN/resources/bin/ubc-vpn";
 
 /** The library, as the folder check requires it: a file, never a link. */
 const LIBRARY = "/opt/UBC VPN/resources/bin/libopenconnect.so.5";
+
+/** The root update script and the polkit action pkexec takes for it. */
+const UPDATE_SCRIPT = "/opt/UBC VPN/resources/bin/update.sh";
+const UPDATE_ACTION = "/usr/share/polkit-1/actions/io.github.nima-hs.ubc-vpn.update.policy";
 
 /**
  * electron-builder's own install script `name` (after-install or
@@ -192,6 +207,11 @@ function checkDeb(deb) {
         if (fields.Depends !== DEB_DEPENDS.join(", ")) {
             problems.push(`the .deb depends on ${fields.Depends}, not ${DEB_DEPENDS.join(", ")}`);
         }
+        if (fields.Recommends !== DEB_RECOMMENDS.join(", ")) {
+            problems.push(
+                `the .deb recommends ${fields.Recommends}, not ${DEB_RECOMMENDS.join(", ")}`,
+            );
+        }
         // policy.json is copied to /etc/ubc-vpn by `install`; no file of the
         // package is dpkg's to keep or ask about on an update.
         if (scripts.has("conffiles")) {
@@ -253,6 +273,13 @@ function checkFiles(kind, files) {
     if (!files.get(LIBRARY)?.mode.startsWith("-")) {
         problems.push(`${LIBRARY} in the ${kind} is not a file`);
     }
+    // The update's root script, a program, and the prompt pkexec shows for it.
+    if (!/^-rwxr-xr-x/.test(files.get(UPDATE_SCRIPT)?.mode ?? "")) {
+        problems.push(`${UPDATE_SCRIPT} in the ${kind} is not a program (-rwxr-xr-x)`);
+    }
+    if (!/^-rw-r--r--/.test(files.get(UPDATE_ACTION)?.mode ?? "")) {
+        problems.push(`${UPDATE_ACTION} in the ${kind} is not a file (-rw-r--r--)`);
+    }
     return problems;
 }
 
@@ -269,13 +296,23 @@ function checkRpm(rpm) {
     }
     // rpm adds requirements of its own (rpmlib, the scripts' shell), so
     // ours must all be there and nothing else of a package's.
-    const requires = rpmQuery(rpm, "--requires")
+    const required = rpmQuery(rpm, "--requires")
         .split("\n")
-        .map((line) => line.trim())
+        .map((line) => line.trim());
+    const requires = required
         .filter((line) => line && !line.startsWith("rpmlib(") && !line.startsWith("/"))
         .sort();
     if (requires.join(", ") !== [...RPM_REQUIRES].sort().join(", ")) {
         problems.push(`the .rpm requires ${requires.join(", ")}, not ${RPM_REQUIRES.join(", ")}`);
+    }
+    if (!required.includes(RPM_FILE_REQUIRES)) {
+        problems.push(`the .rpm does not require ${RPM_FILE_REQUIRES}`);
+    }
+    const recommends = rpmQuery(rpm, "--recommends").trim().split("\n").filter(Boolean);
+    if (recommends.join(", ") !== RPM_RECOMMENDS.join(", ")) {
+        problems.push(
+            `the .rpm recommends ${recommends.join(", ")}, not ${RPM_RECOMMENDS.join(", ")}`,
+        );
     }
     const configs = rpmQuery(rpm, "--configfiles").trim();
     if (configs !== "") {

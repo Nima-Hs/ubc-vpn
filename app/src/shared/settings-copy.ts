@@ -69,7 +69,9 @@ export const UPDATES = {
 export function describeUpdate(status: UpdateStatus): string | null {
     switch (status.phase) {
         case "unavailable":
-            return "This copy of UBC VPN can't update itself. Install new versions from the releases page on GitHub.";
+            return status.reason === "no_admin_prompt"
+                ? "This copy of UBC VPN can't update itself, because this system has no pkexec to ask for an administrator's password. Install new versions from the releases page on GitHub, or install pkexec."
+                : "This copy of UBC VPN can't update itself. Install new versions from the releases page on GitHub.";
         case "idle":
             return null;
         case "checking":

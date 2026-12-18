@@ -25,6 +25,9 @@
 #   installer.sh state-kept <file>          state.json is unchanged since then
 #   installer.sh links                      /usr/bin/ubc-vpn and /usr/bin/ubc-vpn-app are
 #                                           links to the client and the app
+#   installer.sh update <deb>               the installed root update script refuses the
+#                                           same version and a .rpm, and installs a
+#                                           higher version made from <deb>
 #   installer.sh no-conffiles               dpkg keeps no file of the package as its own
 #   installer.sh scripts-twice              the install and removal scripts run twice
 #                                           on an update leave the service running
@@ -76,6 +79,7 @@ STATE=/var/lib/ubc-vpn/state.json
 SOCKET=/run/ubc-vpn/service.sock
 # A made-up standard user, and the app's profile in that user's home, which
 # no removal may touch.
+POLKIT_NAME=io.github.nima-hs.ubc-vpn.update.policy
 USER_NAME=uvt-user
 PROFILE="/home/$USER_NAME/.config/UBC VPN"
 
@@ -158,9 +162,10 @@ case "$command" in
     as-staged)
         need_arg
         stage=$(cd "$arg" && pwd)
-        for name in ubc-vpn-service ubc-vpn libopenconnect.so.5; do
+        for name in ubc-vpn-service ubc-vpn libopenconnect.so.5 update.sh; do
             cmp "$stage/bin/$name" "$BIN/$name"
         done
+        cmp "$stage/polkit/$POLKIT_NAME" "/usr/share/polkit-1/actions/$POLKIT_NAME"
         [ "$(ls -A "$BIN")" = "$(ls -A "$stage/bin")" ] || fail "$BIN holds other files than the stage"
         cmp "$stage/policy.json" "$APP/resources/policy.json"
         (cd "$stage/licenses" && find . -type f -print0) | while IFS= read -r -d '' file; do
@@ -257,6 +262,64 @@ case "$command" in
         need_arg
         [ -f "$STATE" ] || fail "$STATE is gone"
         sha256sum --check "$arg" || fail "$STATE changed"
+        ;;
+    update)
+        # The installed root update script, run as pkexec would run it once
+        # the prompt is approved: with a copy in the standard user's own
+        # folder and a process of that user's that quits. It refuses the
+        # same version and a package of the other kind, then installs a
+        # higher version made from the same .deb, and the service is kept.
+        need_arg
+        helper=$BIN/update.sh
+        drop="/home/$USER_NAME/.cache/ubc-vpn/updates/run-test"
+        sudo -u "$USER_NAME" mkdir -p "$drop"
+        old=$(dpkg-query -W -f '${Version}' "$PACKAGE")
+        # <status> <text> <file> <about>: runs it on <file>, which the user
+        # owns, and requires that exit status and that text in what it says.
+        update_with() {
+            local want=$1 text=$2 file=$3 about=$4 size sha got=0 said
+            size=$(stat -c %s "$file")
+            sha=$(sha256sum "$file" | cut -d ' ' -f 1)
+            app=$(sudo -u "$USER_NAME" sh -c 'sleep 2 > /dev/null 2>&1 & echo $!')
+            said=$(env -i PATH=/usr/bin:/bin "$helper" "$file" "$size" "$sha" "$app" 2>&1) || got=$?
+            echo "$said" | sed 's/^/    /'
+            [ "$got" = "$want" ] || fail "$about: exit $got, not $want"
+            grep -qF -- "$text" <<< "$said" || fail "$about: it did not say: $text"
+            [ "$(head -n 1 <<< "$said")" = approved ] || fail "$about: its first line was not approved"
+            [ -z "$(find /var/lib/ubc-vpn -maxdepth 1 -name 'update.*')" ] ||
+                fail "$about: it left its folder in /var/lib/ubc-vpn"
+            echo "ok: $about"
+        }
+        same="$drop/ubc-vpn_${old}_amd64.deb"
+        install -o "$USER_NAME" -m 644 "$arg" "$same"
+        update_with 5 "not newer than the installed $old" "$same" "the same version"
+        other="$drop/ubc-vpn-$old.x86_64.rpm"
+        install -o "$USER_NAME" -m 644 "$arg" "$other"
+        update_with 5 "is a .rpm, but this system installed $PACKAGE with a .deb" "$other" "a .rpm"
+        # The same .deb with a higher version: only its control file changes.
+        unpacked=$(mktemp -d)
+        dpkg-deb -R "$arg" "$unpacked/root"
+        new="$old.1"
+        sed -i "s/^Version: .*/Version: $new/" "$unpacked/root/DEBIAN/control"
+        higher="$drop/ubc-vpn_${new}_amd64.deb"
+        dpkg-deb --root-owner-group -b "$unpacked/root" "$unpacked/higher.deb" > /dev/null
+        install -o "$USER_NAME" -m 644 "$unpacked/higher.deb" "$higher"
+        rm -rf "$unpacked"
+        update_with 0 "installed" "$higher" "a higher version"
+        [ "$(dpkg-query -W -f '${Version}' "$PACKAGE")" = "$new" ] || fail "dpkg does not list $new"
+        update_with 5 "not newer than the installed $new" "$same" "back to the older version"
+        rm -rf "$drop"
+        # polkit reads the prompt's action, where the runner has polkit.
+        if command -v pkaction > /dev/null; then
+            action=$(pkaction --action-id io.github.nima-hs.ubc-vpn.update --verbose) ||
+                fail "polkit does not know the update's action"
+            echo "$action"
+            grep -qF "org.freedesktop.policykit.exec.path -> $helper" <<< "$action" ||
+                fail "the update's action is not for $helper"
+        else
+            echo "no pkaction here: polkit's reading of the action is not checked"
+        fi
+        echo "the root update script refuses what it must and installs a higher version"
         ;;
     no-conffiles)
         # policy.json goes to /etc/ubc-vpn through `install`; were a file a

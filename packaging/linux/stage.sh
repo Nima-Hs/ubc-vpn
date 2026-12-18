@@ -18,6 +18,8 @@
 #   licenses/     the library's licence texts (native/), and SOURCES.txt
 #   policy.json   the policy `ubc-vpn-service install` copies to /etc/ubc-vpn
 #   links/        ubc-vpn, the link the packages install as /usr/bin/ubc-vpn
+#   polkit/       the prompt for an update, which the packages install in
+#                 /usr/share/polkit-1/actions
 #
 # It stops if the library differs from the SHA-256 its manifest records.
 set -euo pipefail
@@ -43,7 +45,7 @@ have=$(sha256sum "$library" | cut -d ' ' -f 1)
 }
 
 rm -rf "$stage"
-mkdir -p "$stage/bin" "$stage/licenses/native" "$stage/links"
+mkdir -p "$stage/bin" "$stage/licenses/native" "$stage/links" "$stage/polkit"
 
 # The two programs, each built by itself with -p and the real engine only,
 # as packaging/windows/stage.sh builds them: built together, the service
@@ -60,6 +62,11 @@ cp -L "$library" "$stage/bin/libopenconnect.so.5"
 
 cp -R "$native/licenses/." "$stage/licenses/native/"
 cp "$root/packaging/windows/policy.json" "$stage/policy.json"
+# The root update script, beside the service, and the prompt pkexec shows
+# for it, installed in /usr/share/polkit-1/actions (docs/architecture.md,
+# "Updates").
+cp "$root/packaging/linux/update.sh" "$stage/bin/update.sh"
+cp "$root/packaging/linux/io.github.nima-hs.ubc-vpn.update.policy" "$stage/polkit/"
 # /usr/bin/ubc-vpn: the client by its own command name (decision G19). The
 # client finds its own folder through the link.
 ln -s "/opt/UBC VPN/resources/bin/ubc-vpn" "$stage/links/ubc-vpn"
@@ -88,7 +95,7 @@ tar -czf "$sources" -C "$native" source licenses manifest.json native-build.txt
 # packages install them as they are here.
 find "$stage" -type d -exec chmod 755 {} +
 find "$stage" -type f -exec chmod 644 {} +
-chmod 755 "$stage/bin/ubc-vpn-service" "$stage/bin/ubc-vpn"
+chmod 755 "$stage/bin/ubc-vpn-service" "$stage/bin/ubc-vpn" "$stage/bin/update.sh"
 
 echo "Staged in $stage:"
 (cd "$stage" && find . ! -type d | sort)
