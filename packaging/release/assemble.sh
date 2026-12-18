@@ -30,7 +30,7 @@ fail() {
 
 # artifact folder -> the release file in it, and its own checksum file if any.
 files=(
-  "ubc-vpn-windows-x64-setup-unsigned ubc-vpn-setup-$version-x64.exe -"
+  "ubc-vpn-windows-x64-setup-unsigned ubc-vpn-setup-$version-x64.exe ubc-vpn.exe.sha256"
   "ubc-vpn-macos-arm64-pkg-unsigned ubc-vpn-$version-arm64.pkg ubc-vpn.pkg.sha256"
   "ubc-vpn-linux-x64-deb-unsigned ubc-vpn_${version}_amd64.deb ubc-vpn.deb.sha256"
   "ubc-vpn-linux-x64-rpm-unsigned ubc-vpn-$version.x86_64.rpm ubc-vpn.rpm.sha256"

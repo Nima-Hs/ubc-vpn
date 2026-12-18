@@ -99,6 +99,7 @@ built() {
   mkdir -p "$b"/{ubc-vpn-windows-x64-setup-unsigned,ubc-vpn-macos-arm64-pkg-unsigned,ubc-vpn-linux-x64-deb-unsigned,ubc-vpn-linux-x64-rpm-unsigned}
   mkdir -p "$b"/{ubc-vpn-windows-x64-sources,ubc-vpn-macos-arm64-sources,ubc-vpn-linux-x64-sources,notes}
   echo exe >"$b/ubc-vpn-windows-x64-setup-unsigned/ubc-vpn-setup-$v-x64.exe"
+  (cd "$b/ubc-vpn-windows-x64-setup-unsigned" && sha256sum --binary "ubc-vpn-setup-$v-x64.exe" >ubc-vpn.exe.sha256)
   echo pkg >"$b/ubc-vpn-macos-arm64-pkg-unsigned/ubc-vpn-$v-arm64.pkg"
   (cd "$b/ubc-vpn-macos-arm64-pkg-unsigned" && sha256sum "ubc-vpn-$v-arm64.pkg" >ubc-vpn.pkg.sha256 && cp ubc-vpn.pkg.sha256 SHA256SUMS)
   echo deb >"$b/ubc-vpn-linux-x64-deb-unsigned/ubc-vpn_${v}_amd64.deb"
@@ -133,6 +134,10 @@ refuses "an artifact that is not expected" assemble "$v"
 built
 echo changed >"$work/built/ubc-vpn-linux-x64-deb-unsigned/ubc-vpn_${v}_amd64.deb"
 refuses "an installer that does not match its build's SHA-256" assemble "$v"
+
+built
+echo changed >"$work/built/ubc-vpn-windows-x64-setup-unsigned/ubc-vpn-setup-$v-x64.exe"
+refuses "a setup program that does not match its build's SHA-256" assemble "$v"
 
 built
 mkdir "$work/out"

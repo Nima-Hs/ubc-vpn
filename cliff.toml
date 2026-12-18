@@ -1,6 +1,6 @@
 # git-cliff's settings: how CHANGELOG.md and the next version are worked out
 # from the commits on main. The rules are in .claude/rules/workflow.md,
-# "Versions and changelog"; packaging/release/README.md says how a release
+# "Versions and changelog"; CONTRIBUTING.md, "Releases", says how a release
 # is made. Never edit CHANGELOG.md by hand: `packaging/release/prepare.sh`
 # writes the whole file again from the history each time.
 #

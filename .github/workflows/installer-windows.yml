@@ -196,6 +196,14 @@ jobs:
       # checked against a checksum this version of it carries.
       - name: Build the setup program
         run: pnpm package:win
+      # Taken as soon as it is built, before any test runs it. The Release
+      # workflow checks the file it publishes against this (assemble.sh).
+      - name: Note the setup program's SHA-256
+        working-directory: app/dist
+        run: |
+          sha256sum ubc-vpn-setup-*-x64.exe | tee ubc-vpn.exe.sha256
+          read -r hash file < ubc-vpn.exe.sha256
+          printf '### %s\n\nSHA-256: `%s`\n\n' "${file#\*}" "$hash" >> "$GITHUB_STEP_SUMMARY"
       - name: The app is fused, licensed and has no updater
         run: pnpm check:package:win
 
@@ -264,7 +272,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ubc-vpn-windows-x64-setup-unsigned
-          path: app/dist/ubc-vpn-setup-*-x64.exe
+          path: |
+            app/dist/ubc-vpn-setup-*-x64.exe
+            app/dist/ubc-vpn.exe.sha256
           if-no-files-found: error
           retention-days: 7
 
