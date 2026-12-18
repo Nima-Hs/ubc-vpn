@@ -373,6 +373,8 @@ describe.runIf(process.platform !== "win32")("the Linux launcher script, run for
         return false;
     }
 
+    // The launcher looks for pkexec's answer once a second, so each run takes
+    // a second or more: these tests get longer than vitest's 5 seconds.
     it("says cancelled for a dismissed prompt, and failed for any other end", () => {
         expect(launch("exit 126").result.status).toBe(2);
         expect(launch("exit 126").result.stdout).toBe("");
@@ -383,7 +385,7 @@ describe.runIf(process.platform !== "win32")("the Linux launcher script, run for
         // Nothing was started, and the copy is still there for the app to remove.
         expect(existsSync(join(root, "restarted"))).toBe(false);
         expect(existsSync(copy)).toBe(true);
-    });
+    }, 30_000);
 
     it("passes the values intact, starts the app again and removes its copy", async () => {
         const { result, stand } = launch("echo approved; exit 0");
@@ -398,25 +400,25 @@ describe.runIf(process.platform !== "win32")("the Linux launcher script, run for
         // No value was ever read as shell.
         expect(existsSync(join(root, "pwned"))).toBe(false);
         expect(existsSync(join(root, "pwned2"))).toBe(false);
-    });
+    }, 30_000);
 
     it("starts the app again even when the install failed", async () => {
         const { result } = launch("echo approved; exit 6");
         expect(result.status).toBe(0);
         expect(await restarted()).toBe(true);
         expect(existsSync(run)).toBe(false);
-    });
+    }, 30_000);
 
     it("keeps its copy while the root script has not ended", async () => {
         const { result } = launch("echo approved; sleep 8");
         expect(result.status).toBe(0);
         expect(await restarted()).toBe(true);
         expect(existsSync(copy)).toBe(true);
-    });
+    }, 30_000);
 
     it("tells the user if the app cannot be started", () => {
         const { result } = launch("echo approved; exit 0", join(root, "gone", "ubc-vpn-app"));
         expect(result.status).toBe(0);
         expect(readFileSync(join(root, "told"), "utf8")).toBe("told");
-    });
+    }, 30_000);
 });
