@@ -132,8 +132,9 @@ export function linuxScript(change: {
         "while :; do",
         '  case $(cat "$said") in',
         "  approved*) break ;;",
-        `  "ended ${PKEXEC_DISMISSED}"*) exit 2 ;;`,
-        '  "ended "*) exit 1 ;;',
+        // pkexec may have said something else first: "ended" is always the last line.
+        `  *"ended ${PKEXEC_DISMISSED}") exit 2 ;;`,
+        '  *"ended "*) exit 1 ;;',
         "  esac",
         "  sleep 1",
         "done",

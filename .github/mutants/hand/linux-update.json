@@ -73,14 +73,6 @@
       "test": "bash packaging/linux/tests/update.sh"
     },
     {
-      "expect": "FAIL: a link to a folder root owns: 0, not 1",
-      "file": "packaging/linux/update.sh",
-      "find": "    [ -d \"$1\" ] && [ ! -L \"$1\" ] || return 1\n",
-      "id": "linux-update-link-folder",
-      "replace": "    [ -d \"$1\" ] || return 1\n",
-      "test": "bash packaging/linux/tests/update.sh"
-    },
-    {
       "expect": "FAIL: a .rpm where UBC VPN came from a .deb: exit",
       "file": "packaging/linux/update.sh",
       "find": "    [ \"$kind\" = \"$installed\" ] ||\n",

@@ -74,7 +74,8 @@ refuse() {
 # Whether $1 is a real folder, root's, and changeable by root alone: no group
 # or other write. An access list's named entries are capped by its mask, which
 # Linux shows as the group's bits, so they are covered too. Anything that
-# cannot be told, such as a stat that fails, is a no.
+# cannot be told, such as a stat that fails, is a no. stat does not follow a
+# link, and a link's mode is 777, so the link check only says so first.
 only_root_changes() {
     local owner mode
     [ -d "$1" ] && [ ! -L "$1" ] || return 1
