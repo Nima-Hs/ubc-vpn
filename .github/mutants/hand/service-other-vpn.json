@@ -13,7 +13,7 @@
     {
       "expect" : "Another VPN (other0 adapter) is connected.: IPv6 is not blocked",
       "file" : "crates/service/src/verify.rs",
-      "find" : "                    return Err(other_vpn(routes, addr.into(), expected).unwrap_or_else(why));\n",
+      "find" : "                    return Err(other_adapter(routes, addr.into(), expected).unwrap_or_else(why));\n",
       "id" : "service-other-vpn-not-named-for-ipv6",
       "replace" : "                    return Err(why());\n",
       "test" : "cargo test --locked -p ubc-vpn-service --lib -- verify::tests::every_full_mode_check_must_answer_as_required"

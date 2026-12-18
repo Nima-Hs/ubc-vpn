@@ -25,8 +25,8 @@ use ubc_vpn_core::routes::Ipv4Net;
 
 use crate::on_link::{AddressRow, DadState};
 use crate::{
-    Connection, DNS_PORTS, Error, Ipv6Block, NetworkEvent, Paths, PhysicalNetwork, Platform,
-    Result, SplitDns, UserId, Verified, lock,
+    AdapterKind, Connection, DNS_PORTS, Error, Ipv6Block, NetworkEvent, Paths, PhysicalNetwork,
+    Platform, Result, SplitDns, UserId, Verified, lock,
 };
 #[cfg(doc)]
 use crate::{Dns, Listener, NetworkEvents, Routes, Subscription, Transport};
@@ -227,6 +227,9 @@ struct State {
     links_down: HashSet<String>,
     /// Interfaces somebody turned IPv6 off for.
     ipv6_off: HashSet<String>,
+    /// How [`Routes::route_owner`] describes an interface, where a test set
+    /// it: otherwise as "<name> adapter", of a VPN's kind.
+    described: HashMap<String, (String, AdapterKind)>,
 }
 
 impl Default for State {
@@ -270,6 +273,7 @@ impl Default for State {
             addresses_v6: Vec::new(),
             links_down: HashSet::new(),
             ipv6_off: HashSet::new(),
+            described: HashMap::new(),
         }
     }
 }
@@ -387,6 +391,13 @@ impl Fake {
     /// changed, so a test can show each one is refused on its own.
     pub fn cannot_observe_route_to(&self, dest: Ipv4Addr) {
         self.state().unobservable_routes.insert(dest);
+    }
+
+    /// Makes [`Routes::route_owner`] describe `interface` as `description`,
+    /// of `kind`.
+    pub fn set_adapter(&self, interface: &str, description: &str, kind: AdapterKind) {
+        let adapter = (description.to_string(), kind);
+        self.state().described.insert(interface.to_string(), adapter);
     }
 
     /// Every [`Routes::configure_tunnel`] call so far with its arguments, in

@@ -1,0 +1,30 @@
+{
+  "os" : ["linux"],
+  "timeout" : 1800,
+  "mutants" : [
+    {
+      "expect" : "Made Up",
+      "file" : "crates/service/src/verify.rs",
+      "find" : "    let name = foreign_name(owner.description.trim());\n",
+      "id" : "service-other-adapter-name-not-made-safe",
+      "replace" : "    let name = owner.description.trim().to_string();\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --lib -- verify::tests::another_adapter_is_named_by_its_kind_and_its_safe_description"
+    },
+    {
+      "expect" : "Example Wired Card",
+      "file" : "crates/service/src/verify.rs",
+      "find" : "    Some(match owner.kind {\n",
+      "id" : "service-other-adapter-always-a-vpn",
+      "replace" : "    Some(match AdapterKind::Tunnel {\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --lib -- verify::tests::another_adapter_is_named_by_its_kind_and_its_safe_description"
+    },
+    {
+      "expect" : "renamed",
+      "file" : "crates/service/src/verify.rs",
+      "find" : "    let name = foreign_name(owner.description.trim());\n",
+      "id" : "service-other-adapter-named-by-its-alias",
+      "replace" : "    let name = foreign_name(owner.interface.trim());\n",
+      "test" : "cargo test --locked -p ubc-vpn-service --lib -- verify::tests::another_adapter_is_named_by_its_kind_and_its_safe_description"
+    }
+  ]
+}

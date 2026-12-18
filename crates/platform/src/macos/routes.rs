@@ -108,8 +108,8 @@ use crate::journal::{Boot, Journal, Prefix, Row, Store};
 use crate::network::{Zoned, known_servers};
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::{
-    Error, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, Mode, Paths, PhysicalNetwork, Result,
-    RouteOwner, Routes, TUNNEL_MTU, Verified, lock, resolv_conf,
+    AdapterKind, Error, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, Mode, Paths, PhysicalNetwork,
+    Result, RouteOwner, Routes, TUNNEL_MTU, Verified, lock, resolv_conf,
 };
 
 /// The route flag that marks a route this product added.
@@ -259,7 +259,22 @@ pub(super) fn owner<D: Copy + Into<Prefix>, A>(
     names.iter().all(|name| *name == first).then(|| RouteOwner {
         interface: first.to_string(),
         description: first.to_string(),
+        kind: adapter_kind(first),
     })
+}
+
+/// What kind of adapter the interface named `name` is. On macOS the kernel
+/// names each interface for its driver's family and a number, and nobody
+/// can rename one, so the family says the kind: `utun`, `ipsec`, `ppp`,
+/// `tun`, `tap` and `gif` are a VPN's kind.
+pub(super) fn adapter_kind(name: &str) -> AdapterKind {
+    const TUNNELS: [&str; 6] = ["utun", "ipsec", "ppp", "tun", "tap", "gif"];
+    let family = name.trim_end_matches(|one: char| one.is_ascii_digit());
+    if TUNNELS.contains(&family) {
+        AdapterKind::Tunnel
+    } else {
+        AdapterKind::Other
+    }
 }
 
 fn read() -> Tables {

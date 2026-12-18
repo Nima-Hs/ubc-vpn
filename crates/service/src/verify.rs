@@ -8,7 +8,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ubc_vpn_core::routes::{Ipv4Net, probe_address};
 use ubc_vpn_platform::{
-    Dns, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, PhysicalNetwork, Routes, SplitDns, Verified,
+    AdapterKind, Dns, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block, PhysicalNetwork, Routes, SplitDns,
+    Verified, foreign_name,
 };
 
 /// What must be true before a connection is reported as connected.
@@ -309,22 +310,31 @@ fn half_probes(expected: &Expected) -> Result<Vec<(Ipv4Net, Ipv4Addr)>, String> 
 }
 
 /// What to tell the user when a half of full mode does not go to the
-/// tunnel because another VPN holds it: the route to `addr` goes out of an
-/// interface that is neither the tunnel nor the physical network's. `None`
-/// otherwise, or when the system cannot say, for the usual message.
-fn other_vpn(routes: &dyn Routes, addr: IpAddr, expected: &Expected) -> Option<String> {
+/// tunnel because another adapter holds it: the route to `addr` goes out of
+/// an interface that is neither the tunnel nor the physical network's.
+/// Another VPN when the adapter is a VPN's kind, and otherwise just another
+/// adapter. `None` otherwise, or when the system cannot say, for the usual
+/// message.
+///
+/// The adapter is named by its description, made safe to show, and never
+/// by a name the user could have given it.
+fn other_adapter(routes: &dyn Routes, addr: IpAddr, expected: &Expected) -> Option<String> {
     let owner = routes.route_owner(addr)?;
     let ours = [expected.tunnel, expected.physical.interface()];
     if ours.contains(&owner.interface.as_str()) {
         return None;
     }
-    let name = match owner.description.trim() {
-        "" => owner.interface.as_str(),
-        description => description,
+    let name = foreign_name(owner.description.trim());
+    let named = match name.as_str() {
+        "" => String::new(),
+        name => format!(" ({name})"),
     };
-    Some(format!(
-        "Another VPN ({name}) is connected. Disconnect it, then connect again."
-    ))
+    Some(match owner.kind {
+        AdapterKind::Tunnel => {
+            format!("Another VPN{named} is connected. Disconnect it, then connect again.")
+        }
+        AdapterKind::Other => format!("Another network adapter{named} carries this traffic."),
+    })
 }
 
 /// Checks full mode, beside what [`verify`] checks, for the tunnel in
@@ -356,7 +366,7 @@ pub(crate) fn verify_full(
     for (half, addr) in half_probes(expected)? {
         if !through(addr) {
             let why = || format!("{half} is not routed through the tunnel.");
-            return Err(other_vpn(routes, addr.into(), expected).unwrap_or_else(why));
+            return Err(other_adapter(routes, addr.into(), expected).unwrap_or_else(why));
         }
     }
     match ipv6 {
@@ -364,7 +374,7 @@ pub(crate) fn verify_full(
             for (half, addr) in FULL_TUNNEL_V6.iter().zip(PROBES_V6) {
                 if routes.uses_interface_v6(addr, tunnel) != Verified::Yes {
                     let why = || format!("IPv6 is not blocked: {half} does not go to the tunnel.");
-                    return Err(other_vpn(routes, addr.into(), expected).unwrap_or_else(why));
+                    return Err(other_adapter(routes, addr.into(), expected).unwrap_or_else(why));
                 }
             }
         }
@@ -1247,6 +1257,42 @@ mod tests {
         // The one exception, said as such so that the caller can log it.
         let unobservable = check_full(|fake| fake.cannot_observe(Op::VerifyCatchAllDns, true));
         assert_eq!(unobservable, Ok(Confirmed::DnsUnobservable));
+    }
+
+    // A half held by another adapter names another VPN only when the
+    // adapter is a VPN's kind, and names an adapter only by its description,
+    // made safe to show: never by a name the user gave it, never with a
+    // folder or a line break of another program's.
+    #[test]
+    fn another_adapter_is_named_by_its_kind_and_its_safe_description() {
+        let said = |description: &str, kind| {
+            let spoil = |fake: &Fake| {
+                fake.add_foreign_route("Made-up renamed", net("1.0.0.0/8"));
+                fake.set_adapter("Made-up renamed", description, kind);
+            };
+            check_full(spoil).unwrap_err()
+        };
+        let vpn = said("Example VPN Adapter", AdapterKind::Tunnel);
+        assert!(
+            vpn.starts_with("Another VPN (Example VPN Adapter) is connected."),
+            "{vpn}"
+        );
+        let card = said("Example Wired Card", AdapterKind::Other);
+        let expected = "Another network adapter (Example Wired Card) carries this traffic.";
+        assert_eq!(card, expected);
+        let nameless = said(" ", AdapterKind::Tunnel);
+        assert!(
+            nameless.starts_with("Another VPN is connected."),
+            "{nameless}"
+        );
+        let unsafe_text = said("C:\\Users\\Made Up\\x.sys\nforged", AdapterKind::Other);
+        assert!(
+            !unsafe_text.contains("Made Up") && !unsafe_text.contains('\n'),
+            "{unsafe_text}"
+        );
+        for message in [vpn, card, nameless, unsafe_text] {
+            assert!(!message.contains("renamed"), "{message}");
+        }
     }
 
     // Security rule: with nothing to block, the check asks again, and an

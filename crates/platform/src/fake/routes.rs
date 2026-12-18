@@ -8,7 +8,8 @@ use ubc_vpn_core::routes::Ipv4Net;
 use super::{Fake, FullTunnel, Op, PHYSICAL_INTERFACE, State};
 use crate::on_link::{AddressRow, DadState, usable_networks};
 use crate::{
-    Error, FULL_TUNNEL_V4, Ipv6Block, PhysicalNetwork, Result, RouteOwner, Routes, Verified,
+    AdapterKind, Error, FULL_TUNNEL_V4, Ipv6Block, PhysicalNetwork, Result, RouteOwner, Routes,
+    Verified,
 };
 
 /// What is already there for one destination.
@@ -433,8 +434,9 @@ impl Routes for Fake {
         }
     }
 
-    /// The interface the same picks choose, described as "<name> adapter",
-    /// as Windows describes one by more than its name.
+    /// The interface the same picks choose, described as
+    /// [`Fake::set_adapter`] set, or else as "<name> adapter" of a VPN's
+    /// kind, as Windows describes one by more than its name.
     fn route_owner(&self, dest: IpAddr) -> Option<RouteOwner> {
         let state = self.state();
         let interface = match dest {
@@ -445,10 +447,13 @@ impl Routes for Fake {
                 winners.iter().all(|one| *one == first).then_some(first)?
             }
         };
-        let description = format!("{interface} adapter");
+        let set = state.described.get(&interface).cloned();
+        let (description, kind) =
+            set.unwrap_or_else(|| (format!("{interface} adapter"), AdapterKind::Tunnel));
         Some(RouteOwner {
             interface,
             description,
+            kind,
         })
     }
 }
