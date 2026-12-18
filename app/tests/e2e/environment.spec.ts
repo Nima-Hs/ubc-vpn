@@ -9,6 +9,7 @@ import {
     launchEnv,
     launchOptions,
     newProfile,
+    onScreen,
     screenshotDir,
 } from "./fixture";
 import { launchApp } from "./launch";
@@ -45,6 +46,7 @@ test("says on every screen that it is in development mode, when it is", async ()
         const window = await other.firstWindow();
         await window.waitForLoadState("domcontentloaded");
         await window.evaluate(() => document.fonts.ready);
+        await onScreen(other);
         const mark = window.getByText("Development mode. This is not the real VPN.");
         await expect(mark).toBeInViewport({ ratio: 1 });
         // Directly under the title bar, above the row of screens.

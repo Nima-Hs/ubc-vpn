@@ -104,6 +104,30 @@ export function guardInstalledFolder(): void {
 }
 
 /**
+ * Waits until the app's window is on the screen, unless this run keeps it
+ * off. The app shows its window once the page has first been drawn
+ * (`ready-to-show`), which can be seconds after the page has loaded: on a
+ * fresh CI machine, the first launch's first frame is slow. Until then the
+ * page can be driven, but the test driver cannot photograph it.
+ */
+export async function onScreen(electronApp: ElectronApplication): Promise<void> {
+    if (offScreen) {
+        return;
+    }
+    await electronApp.evaluate(
+        ({ BrowserWindow }) =>
+            new Promise<void>((shown) => {
+                const window = BrowserWindow.getAllWindows()[0];
+                if (window === undefined || window.isVisible()) {
+                    shown();
+                } else {
+                    window.once("show", () => shown());
+                }
+            }),
+    );
+}
+
+/**
  * Launches the spec's app before its first test and closes it after its
  * last, then checks that nothing was blocked or broken in its window and
  * that nothing was written in the installed product's folder.
@@ -146,6 +170,7 @@ export function useApp(): void {
         page.on("pageerror", (error) => problems.push(error.message));
         await page.waitForLoadState("domcontentloaded");
         await page.evaluate(() => document.fonts.ready);
+        await onScreen(app);
     });
     test.afterAll(async () => {
         const seen = [...problems];
