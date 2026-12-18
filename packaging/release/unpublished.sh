@@ -6,8 +6,8 @@
 #
 # Run it from the top of a checkout with its whole history and tags. Prints
 # "<commit> <count>": the release commit, and how many commits merged after
-# it release something under cliff.toml's rules. Exit code 1 if there is no
-# such commit, 2 on a wrong command line. Changes nothing.
+# it release something under cliff.toml's rules or are reverts. Exit code 1
+# if there is no such commit, 2 on a wrong command line. Changes nothing.
 #
 # prepare.sh uses it to prepare such a release again when more was merged
 # after it, and plan.sh to publish one after which only commits that release
@@ -40,4 +40,8 @@ fi
 
 count=$("$cliff" "$commit..HEAD" --context 2>/dev/null |
   node -e 'const r = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(r.reduce((n, release) => n + release.commits.length, 0))')
-echo "$commit $count"
+# A revert releases nothing by itself, but the change it takes back may be
+# in the prepared changelog. Counting it means the release is prepared
+# again, and prepare.sh leaves reverted changes out.
+reverts=$(git log --first-parent --format=%s "$commit..HEAD" | grep -cE '^(revert(\([^)]*\))?!?: |Revert ")' || true)
+echo "$commit $((count + reverts))"

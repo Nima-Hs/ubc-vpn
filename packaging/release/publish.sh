@@ -13,9 +13,9 @@
 #
 # The release is made as a draft, given every file, checked, and only then
 # published, so the app never sees a release with files missing. A run that
-# stopped part way can be started again: it takes up a tag at the same
-# commit and a draft, and refuses a tag at another commit or a release that
-# is already published.
+# stopped part way is resumed with "Re-run failed jobs" on the same run: it
+# takes up a tag at the same commit and a draft, and refuses a tag at
+# another commit or a release that is already published.
 set -euo pipefail
 
 if [ $# -ne 3 ]; then
