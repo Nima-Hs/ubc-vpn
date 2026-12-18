@@ -69,8 +69,10 @@ mktemp() {
     command mktemp "$@"
 }
 installed() {
-    # dpkg and rpm talk on standard output; none of it may reach the launcher.
+    # dpkg and rpm talk on both outputs; all of it must reach the log, and
+    # none of it the launcher.
     echo "Unpacking ubc-vpn over the version installed"
+    echo "dpkg: warning: a stand-in warning" >&2
     echo "$1 $2" > "$T/installed"
     cp "$2" "$T/installed.pkg"
     ls -ld "$(dirname "$2")" | cut -c1-10 > "$T/installed-mode"
@@ -172,6 +174,9 @@ run() {
     elif [ -e "$T/installed" ] &&
         ! grep -qxF -- "-t ubc-vpn-update -- Unpacking ubc-vpn over the version installed" "$T/logged"; then
         fail_check "$about: what dpkg or rpm said did not reach the log"
+    elif [ -e "$T/installed" ] &&
+        ! grep -qxF -- "-t ubc-vpn-update -- dpkg: warning: a stand-in warning" "$T/logged"; then
+        fail_check "$about: what dpkg or rpm warned did not reach the log"
     elif [ "$want" != 0 ] && ! grep -q -- "^-t ubc-vpn-update -- error: " "$T/logged"; then
         fail_check "$about: its error did not reach the log"
     elif [ "$want" != 0 ] && [ "$want" != 6 ] && [ -e "$T/installed" ]; then

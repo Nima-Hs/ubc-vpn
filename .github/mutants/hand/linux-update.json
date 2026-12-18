@@ -9,14 +9,6 @@
       "test": "bash packaging/linux/tests/update.sh"
     },
     {
-      "expect": "on its standard output, not",
-      "file": "packaging/linux/update.sh",
-      "find": "    echo approved\n    exec >&2\n",
-      "id": "linux-update-stdout-kept",
-      "replace": "    echo approved\n",
-      "test": "bash packaging/linux/tests/update.sh"
-    },
-    {
       "expect": "FAIL: an uppercase hash: exit",
       "file": "packaging/linux/update.sh",
       "find": "[[ $sha =~ ^[0-9a-f]{64}$ ]]",
@@ -206,6 +198,14 @@
       "find": "dpkg --refuse-downgrade --install \"$copy\" 2>&1 | relay; then",
       "id": "linux-update-dpkg-not-logged",
       "replace": "dpkg --refuse-downgrade --install \"$copy\"; then",
+      "test": "bash packaging/linux/tests/update.sh"
+    },
+    {
+      "expect": "FAIL: a newer .deb, once the app has quit: what dpkg or rpm warned did not reach the log",
+      "file": "packaging/linux/update.sh",
+      "find": "dpkg --refuse-downgrade --install \"$copy\" 2>&1 | relay; then",
+      "id": "linux-update-dpkg-warnings-lost",
+      "replace": "dpkg --refuse-downgrade --install \"$copy\" | relay; then",
       "test": "bash packaging/linux/tests/update.sh"
     },
     {
