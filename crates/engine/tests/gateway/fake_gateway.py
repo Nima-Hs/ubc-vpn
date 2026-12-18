@@ -44,6 +44,11 @@ Scenarios, by what the gateway does after showing the login form:
             texts passcodes instead; one ending in "@" and 6 to 8 digits is
             taken; anything else is refused with "Login failed."
 
+In every scenario, as UBC's gateway does since December 2026, the main
+listener answers a login request (any POST or GET) with 404 and an empty body
+unless its User-Agent starts with "AnyConnect". The log records each
+request's User-Agent as "agent".
+
 Never run a client against "sso" that may have the external-browser login:
 such a client starts a browser on the machine it runs on.
 
@@ -266,6 +271,7 @@ class Gateway(http.server.BaseHTTPRequestHandler):
             "method": method or self.command,
             "path": self.path,
             "body": body.decode("utf-8", "replace"),
+            "agent": self.headers.get("User-Agent", ""),
         }
         entry.update(extra)
         log_line(entry)
@@ -294,6 +300,9 @@ class Gateway(http.server.BaseHTTPRequestHandler):
             # Whatever reaches the other listener is answered like a gateway
             # that accepts, so that a client that follows is seen to succeed.
             self.reply(SUCCESS, COOKIE)
+        elif not self.headers.get("User-Agent", "").startswith("AnyConnect"):
+            # As UBC's gateway: no login for a client that is not AnyConnect.
+            self.reply(b"", status=404)
         elif self.path.startswith("/code"):
             if scenario == "codeagain":
                 self.reply(form("/code", CODE, message="Enter the code.", error="Wrong code."))

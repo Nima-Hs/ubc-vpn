@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use gateway::Gateway;
 use ubc_vpn_core::redact::Secret;
 use ubc_vpn_engine::ffi::{
-    Callbacks, Field, FieldKind, Fill, Form, FormAnswer, Handle, Judge, Library,
+    Callbacks, Field, FieldKind, Fill, Form, FormAnswer, Handle, Judge, Library, USER_AGENT,
 };
 use ubc_vpn_engine::{Role, prepare_environment};
 
@@ -209,6 +209,15 @@ fn an_accepted_certificate_and_a_filled_form_give_a_cookie() {
         requests
             .iter()
             .all(|request| request.contains(r#""listener": "main""#))
+    );
+    // The gateway refuses a login from a user agent that does not start with
+    // "AnyConnect", as UBC's does: every request carried ours. The library
+    // adds its own version after it, such as " v9.21".
+    let agent = format!(r#""agent": "{} v"#, USER_AGENT.to_str().unwrap());
+    assert!(
+        agent.starts_with(r#""agent": "AnyConnect "#)
+            && requests.iter().all(|request| request.contains(&agent)),
+        "{requests:?}"
     );
     ubc_vpn_test_lines::whole_line!("RAN: handle logs in");
 }

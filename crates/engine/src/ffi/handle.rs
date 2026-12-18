@@ -32,6 +32,23 @@ unsafe extern "C" {
     fn ubc_vpn_progress(privdata: *mut c_void, level: c_int, fmt: *const c_char, ...);
 }
 
+/// The user agent the library sends in every request to the gateway, with
+/// its own version added after it (" v9.21"). One value, the same on every
+/// system.
+///
+/// It must start with `AnyConnect`. Since about 2026-12-16 UBC's gateway
+/// answers the AnyConnect XML login with 404 unless the user agent starts
+/// with `AnyConnect`. The library then falls back to the older HTML login,
+/// which refuses an `@` in the username, so a Duo suffix such as `@app`
+/// fails with "Invalid character in User-Name". See "User agent" in
+/// `docs/architecture.md`.
+pub const USER_AGENT: &CStr = match CStr::from_bytes_with_nul(
+    concat!("AnyConnect UBC VPN ", env!("CARGO_PKG_VERSION"), "\0").as_bytes(),
+) {
+    Ok(agent) => agent,
+    Err(_) => panic!("the user agent has one NUL, at its end"),
+};
+
 /// Whether a log line is all of what the library logged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineState {
@@ -505,7 +522,7 @@ impl<'a> Handle<'a> {
         // stays valid until `drop` has freed the handle.
         let raw = unsafe {
             (library.vpninfo_new)(
-                c"UBC VPN".as_ptr(),
+                USER_AGENT.as_ptr(),
                 Some(validate_peer_cert),
                 None,
                 Some(process_auth_form),
@@ -770,6 +787,19 @@ impl CommandPipe {
 
 #[cfg(test)]
 mod tests {
+    // UBC's gateway answers the XML login with 404 unless the user agent
+    // starts with "AnyConnect". The stand-in gateway does the same, so the
+    // tests that log in through the library fail too if this changes.
+    #[test]
+    fn the_user_agent_starts_with_anyconnect() {
+        let agent = super::USER_AGENT.to_str().expect("the user agent is text");
+        assert!(agent.starts_with("AnyConnect "), "{agent}");
+        assert_eq!(
+            agent,
+            concat!("AnyConnect UBC VPN ", env!("CARGO_PKG_VERSION"))
+        );
+    }
+
     // Security rule: the copy of an answer made to hand it to the library
     // does not stay in memory. This shows that `wipe` zeroes what it is
     // given. It cannot show that a compiler may not remove the writes, since
