@@ -438,8 +438,9 @@ fn table_through(
     }
     match (through, elsewhere) {
         (true, false) => Verified::Yes,
-        (false, true) => Verified::No,
-        _ => Verified::Unknown,
+        // No route at all is `No` too.
+        (false, _) => Verified::No,
+        (true, true) => Verified::Unknown,
     }
 }
 
