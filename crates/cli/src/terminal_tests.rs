@@ -129,6 +129,37 @@ fn a_question_is_written_without_control_characters() {
     assert_eq!(*asked.borrow(), [(false, question)]);
 }
 
+// A gateway's label may end in a colon of its own, as "Password:" does. The
+// question ends in exactly one colon and a space whatever the label ends
+// with, never "Password::".
+#[test]
+fn a_question_ends_in_one_colon() {
+    let labels = [
+        "Made-up label",
+        "Made-up label:",
+        "Made-up label: ",
+        "Made-up label::",
+        "Made-up label :",
+        "Made-up label\u{ff1a}",
+    ];
+    let answers: Vec<_> = labels.iter().map(|_| Ok(CODE)).collect();
+    let (mut at, asked) = terminal(true, &answers);
+    for label in labels {
+        let prompt = Prompt {
+            kind: PromptKind::Password,
+            label: label.to_string(),
+            message: None,
+        };
+        assert!(at.ask(&prompt).is_some(), "{label:?}");
+    }
+    let asked = asked.borrow();
+    assert_eq!(asked.len(), labels.len());
+    for (hidden, question) in asked.iter() {
+        assert!(*hidden);
+        assert_eq!(question, "Made-up label: ");
+    }
+}
+
 // Security rule: a question of a kind this program does not know may have
 // a secret for its answer, so that answer is not shown either.
 #[test]

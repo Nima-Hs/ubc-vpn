@@ -76,6 +76,12 @@ impl Ask for Terminal {
         // The wording is the gateway's, so it is cleaned and cut like any
         // text that is not this program's own.
         let label = worded(&prompt.label, MAX_LABEL);
+        // The question ends in exactly one colon and a space, whether or not
+        // the gateway's label has its own, such as "Password:".
+        let label = label
+            .trim_end()
+            .trim_end_matches([':', '\u{ff1a}'])
+            .trim_end();
         let question = match &prompt.message {
             Some(message) => format!("{}\n{label}: ", worded(message, MAX_MESSAGE)),
             None => format!("{label}: "),
