@@ -187,6 +187,55 @@ has "[0.1.1]: https://github.com/Nima-Hs/ubc-vpn/releases/tag/v0.1.1"
 lacks "more tests"
 lacks "- v0.1.1"
 
+# --- A release prepared, merged, and not published --------------------------
+
+# Merges what prepare.sh wrote, as the release pull request's squash merge.
+merge_release() {
+  git add -A
+  git commit --quiet -m "chore(release): v$1 (#9)"
+}
+# The changelog's own section for <version>, without its date.
+section() {
+  awk -v head="## [$1] - " 'index($0, head) == 1 { on = 1; next } on && /^(## |\[)/ { exit } on' CHANGELOG.md
+}
+
+start "unpublished, then only types that release nothing" 0.1.0
+commit "fix: stop a leak"
+expect 0.1.1
+merge_release 0.1.1
+commit "docs: explain it"
+commit "ci: faster runs"
+out=$(GIT_CLIFF="$GIT_CLIFF" GITHUB_OUTPUT= bash "$root/packaging/release/prepare.sh" 2>"$work/err") ||
+  bad "prepare.sh failed: $(cat "$work/err")"
+[ "$out" = $'release=false\nunpublished=0.1.1' ] || bad "expected v0.1.1 to be ready to publish, got: $out"
+[ -z "$(git status --porcelain)" ] || bad "a ready release changed files"
+
+start "unpublished, then a fix: prepared again at the same version" 0.1.0
+commit "fix: stop a leak"
+expect 0.1.1
+merge_release 0.1.1
+commit "fix: stop another leak"
+expect 0.1.1
+[ "$(section 0.1.1 | grep -c '^- ')" -eq 2 ] || bad "the section should list both fixes: $(section 0.1.1)"
+[ "$(grep -c '^## \[0\.1\.1\]' CHANGELOG.md)" -eq 1 ] || bad "0.1.1 has more than one section"
+
+start "unpublished, then a breaking change: prepared again at a higher version" 0.1.0
+commit "fix: stop a leak"
+expect 0.1.1
+merge_release 0.1.1
+commit "feat!: drop the old setting"
+expect 0.2.0
+has "- stop a leak"
+lacks "## [0.1.1]"
+
+start "unpublished first release, then a feature" none
+commit "feat: connect"
+expect 0.1.0
+merge_release 0.1.0
+commit "feat: disconnect"
+expect 0.1.0
+has "- disconnect"
+
 # --- What prepare.sh refuses ------------------------------------------------
 
 refuses() {

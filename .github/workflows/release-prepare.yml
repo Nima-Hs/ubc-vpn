@@ -86,4 +86,11 @@ jobs:
           } >>"$GITHUB_STEP_SUMMARY"
       - name: Nothing to release
         if: steps.prepare.outputs.release != 'true'
-        run: echo "Nothing to release since the last release." >>"$GITHUB_STEP_SUMMARY"
+        env:
+          UNPUBLISHED: ${{ steps.prepare.outputs.unpublished }}
+        run: |
+          if [ -n "$UNPUBLISHED" ]; then
+            echo "v$UNPUBLISHED is prepared and only commits that release nothing were merged since. Publish it: start the Release workflow on main." >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo "Nothing to release since the last release." >>"$GITHUB_STEP_SUMMARY"
+          fi

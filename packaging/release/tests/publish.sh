@@ -5,11 +5,13 @@
 #
 # Usage: packaging/release/tests/publish.sh
 #
-# Needs git, node and GNU coreutils. Touches nothing outside a folder of its
-# own.
+# Needs git, node, GNU coreutils, and GIT_CLIFF set to the pinned
+# git-cliff (packaging/release/install-git-cliff.sh). Touches nothing
+# outside a folder of its own.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../../.." && pwd)
+: "${GIT_CLIFF:?set GIT_CLIFF to the pinned git-cliff (packaging/release/install-git-cliff.sh)}"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid
@@ -51,6 +53,7 @@ repo() {
   mkdir -p "$work/repo/app/scripts" "$work/repo/app/src/main/update"
   cd "$work/repo"
   git init --quiet --initial-branch=main
+  cp "$root/cliff.toml" .
   printf '[workspace.package]\nversion = "%s"\n' "$version" >Cargo.toml
   printf '{\n  "version": "%s"\n}\n' "$version" >app/package.json
   printf '# Changelog\n\n## [%s] - 2026-01-02\n\n### Fixed\n\n- stop a leak\n\n## [0.0.9] - 2026-01-01\n\n### Added\n\n- older\n\n[%s]: x\n' \
@@ -77,8 +80,21 @@ passes "a tag at the release commit is taken up" plan false
 refuses "a tag at another commit" plan false
 
 repo 0.1.0 "fix: something merged after the release" 0.1.0
-refuses "main has moved past the release commit" plan false
+refuses "no release commit on main" plan false
 passes "a dry run of an unreleased main" plan true
+
+# Merged after the release commit, before it was published.
+repo 0.1.0 "chore(release): v0.1.0 (#12)" 0.1.0
+(cd "$work/repo" && git commit --quiet --allow-empty -m "docs: explain it (#13)" &&
+  git commit --quiet --allow-empty -m "ci: faster runs (#14)")
+passes "only types that release nothing merged after the release commit" plan false
+(cd "$work/repo" && git commit --quiet --allow-empty -m "fix: stop a leak (#15)")
+refuses "a fix merged after the release commit" plan false
+grep -q "Start Release (prepare) again" "$work/log" || bad "it does not say to prepare the release again"
+
+repo 0.1.0 "chore(release): v0.1.0 (#12)" 0.1.0
+(cd "$work/repo" && git commit --quiet --allow-empty -m "feat(app)!: drop a setting (#13)")
+refuses "a breaking change merged after the release commit" plan false
 
 repo 0.1.0 "chore(release): v0.1.1" 0.1.0
 refuses "the release commit names another version" plan false

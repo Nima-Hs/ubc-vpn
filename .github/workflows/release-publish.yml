@@ -2,10 +2,11 @@ name: Release
 
 # Publishes the release that a merged "chore(release): vX.Y.Z" pull request
 # prepared (Release (prepare)). Started by hand on main, after that pull
-# request is merged and while it is still main's newest commit.
+# request is merged. If a commit that releases something was merged after
+# it, Release (prepare) prepares the release again first.
 #
-# 1. plan: checks main's newest commit is that release commit, that
-#    Cargo.toml, app/package.json and CHANGELOG.md all name the version,
+# 1. plan: checks the release commit is on main and that every commit
+#    merged after it is of a type that releases nothing, that Cargo.toml, app/package.json and CHANGELOG.md all name the version,
 #    and that the tag does not exist yet.
 # 2. The three installer workflows, called as they are, build and test the
 #    Windows setup program, the macOS package and the Linux packages from
@@ -65,6 +66,10 @@ jobs:
         with:
           node-version-file: app/.node-version
           package-manager-cache: false
+      # To see which commits merged after the release commit release
+      # something (packaging/release/unpublished.sh).
+      - name: Install the pinned git-cliff
+        run: echo "GIT_CLIFF=$(packaging/release/install-git-cliff.sh "$RUNNER_TEMP/git-cliff")" >>"$GITHUB_ENV"
       - name: What is released
         id: plan
         env:
