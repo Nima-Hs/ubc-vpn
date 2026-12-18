@@ -553,16 +553,19 @@ fn announced_domains_are_claimed_and_read_back_from_resolved() {
             dns_servers: None,
         };
         dns.set_split_dns(&tun.name, &setting).expect("split");
-        assert_eq!(dns.claim(), Err(Error::NotFound), "no catch-all");
+        assert_eq!(dns.claim(&physical), Err(Error::NotFound), "no catch-all");
         dns.set_catch_all_dns(resolvers).expect("the catch-all");
         assert_eq!(dns.claim_announced(&physical), Err(Error::NotFound));
         assert_eq!(dns.unblock_dns(), Ok(()), "nothing claimed");
 
         let claim = || {
-            dns.claim().expect("claim");
+            dns.claim(&physical).expect("claim");
             let names = shown("domain", &tun.name);
             for name in ["~suite.example", "~.", "~lan", "~home.example"] {
-                assert!(names.split(' ').any(|n| n == name), "{name} in {names}");
+                assert!(
+                    names.split_whitespace().any(|n| n == name),
+                    "{name} in {names}"
+                );
             }
             assert!(!names.contains("corp.example"), "another VPN's: {names}");
             assert_eq!(dns.split_dns_matches(&setting), Verified::Yes);

@@ -497,10 +497,11 @@ suffix=$(echo "$announced" | awk '{ for (i = 4; i <= NF; i++) if ($i !~ /^~/) { 
 claims=$(resolvectl domain "$link")
 echo "the tunnel: $claims"
 # The domain it announced is claimed on the tunnel, though the gateway is
-# reached by another card (#488).
-[ -z "$suffix" ] || echo "$claims" | grep -qF "~$suffix" || fail "$suffix was not claimed on $link"
-local_names=(ubcvpnsingle)
-[ -z "$suffix" ] || local_names+=("announced.$suffix")
+# reached by another card (#488). GitHub's runners announce one, so none
+# would mean this checks nothing.
+[ -n "$suffix" ] || fail "the runner's network announced no domain"
+echo "$claims" | grep -qF "~$suffix" || fail "$suffix was not claimed on $link"
+local_names=(ubcvpnsingle "announced.$suffix")
 queries=()
 for name in "${local_names[@]}"; do
     timeout 3 resolvectl query -4 --cache=no "$name" > /dev/null 2>&1 &

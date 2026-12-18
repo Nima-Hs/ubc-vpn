@@ -114,8 +114,9 @@ impl LinuxDns {
     /// before `~.`. Not only the link the gateway is reached by, which need
     /// not be the one that announced them, as when the gateway is reached by
     /// a second network card or a virtual one. Another VPN keeps its names:
-    /// the block lets them through to it.
-    pub(super) fn claim(&self) -> Result<()> {
+    /// the block lets them through to it. `_physical`, the network the
+    /// gateway is reached by, is not read: its domains are among them (#488).
+    pub(super) fn claim(&self, _physical: &PhysicalNetwork) -> Result<()> {
         let (link, state) = self.target()?;
         if !state.takes_all() {
             return Err(Error::NotFound);
@@ -393,11 +394,11 @@ impl Dns for LinuxDns {
         self.block.matches(tunnel)
     }
 
-    fn claim_announced(&self, _physical: &PhysicalNetwork) -> Result<()> {
+    fn claim_announced(&self, physical: &PhysicalNetwork) -> Result<()> {
         if !self.block.is_there()? {
             return Err(Error::NotFound);
         }
-        self.claim()
+        self.claim(physical)
     }
 }
 
