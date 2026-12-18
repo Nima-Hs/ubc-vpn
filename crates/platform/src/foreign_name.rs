@@ -22,7 +22,9 @@ const CUT: char = '…';
 ///   otherwise the whole path, and what follows it, becomes `…`. Empty and
 ///   `.` folders are not counted, a DOS short name such as `DOCUME~1` counts
 ///   as a profile root, and a path with a `..` folder anywhere in it is
-///   always dropped whole, as nothing can tell where it ends up.
+///   always dropped whole, as nothing can tell where it ends up. A folder of
+///   more dots counts as `..`, and trailing dots, spaces and `$` are not
+///   compared, as Windows ignores them or a share adds them.
 ///
 ///   A known limit: a relative path that starts inside a profile, such as
 ///   `Made Up Person\tool.exe`, cannot be told from other text, and the
@@ -48,7 +50,13 @@ pub fn foreign_name(text: &str) -> String {
 
 /// Folders whose children are users' own: a path through one names a user
 /// one level below it. Matched without regard to case.
-const PROFILE_ROOTS: [&str; 4] = ["Users", "home", "Documents and Settings", "Profiles"];
+const PROFILE_ROOTS: [&str; 5] = [
+    "Users",
+    "home",
+    "homes",
+    "Documents and Settings",
+    "Profiles",
+];
 
 /// `text` without the folders of any path in it: see [`foreign_name`].
 fn without_folders(text: &str) -> String {
@@ -71,7 +79,7 @@ fn without_folders(text: &str) -> String {
 fn names_a_profile(folders: &str) -> bool {
     let folders: Vec<&str> = folders
         .split(['\\', '/'])
-        .map(str::trim)
+        .map(as_compared)
         .filter(|folder| !folder.is_empty() && *folder != ".")
         .collect();
     if folders.contains(&"..") {
@@ -89,6 +97,18 @@ fn names_a_profile(folders: &str) -> bool {
     // The file name is one level below the last folder, at `len`.
     let root = folders.iter().rposition(is_root);
     root.is_some_and(|root| folders.len() - root < 2)
+}
+
+/// A path's `folder` as it is compared, spelled as Windows would read it:
+/// a folder of two or more dots climbs, as `..` does, and trailing dots,
+/// spaces and a share's `$` are not part of the name, so `Users.` and
+/// `Profiles$` are the profile roots they look like.
+fn as_compared(folder: &str) -> &str {
+    let folder = folder.trim();
+    if folder.len() > 1 && folder.chars().all(|one| one == '.') {
+        return "..";
+    }
+    folder.trim_end_matches(['.', ' ', '$'])
 }
 
 /// Whether `one` is a control or format character, which could change how
@@ -164,6 +184,14 @@ mod tests {
             (r"C:\Users\Public\..\Made Up Person", "…"),
             (r"C:\Program Files\..\x.exe", "…"),
             (r"C:\DOCUME~1\madeup", "…"),
+            (r"C:\Users.\Made Up Person", "…"),
+            (r"C:\Users \Made Up Person", "…"),
+            (r"C:\Users\...\Made Up Person", "…"),
+            (r"C:\Users\Public\...\Made Up Person", "…"),
+            (r"\\server\Profiles$\madeup", "…"),
+            (r"\\server\homes\madeup", "…"),
+            ("/homes/madeup", "…"),
+            (r"C:\Users\.\Made Up Person\x.exe", "x.exe"),
             (r"C:\Users", "Users"),
             (r"C:\Users\Made Up Person\x.exe", "x.exe"),
             ("/home/madeup/bin/agent", "agent"),
