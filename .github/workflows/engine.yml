@@ -290,9 +290,14 @@ jobs:
       # It is the build pinned in native/windows/wintun.pin, checked against
       # the pinned checksum, for the tests only: never committed or uploaded.
       # Only on GitHub's own runners, which are thrown away after the job.
+      # Where Cargo puts a test program depends on its version, so the tests
+      # are built first, as the steps below build them, and the file goes
+      # beside each program Cargo names.
       - name: Put Wintun beside the test programs
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         working-directory: ${{ runner.temp }}
+        env:
+          UBC_VPN_NATIVE_DIR: ${{ runner.temp }}/native
         run: |
           mapfile -t pin < "$GITHUB_WORKSPACE/native/windows/wintun.pin"
           [ "${#pin[@]}" -eq 2 ]
@@ -304,9 +309,18 @@ jobs:
           curl -fsSLo wintun.zip "$url"
           echo "$sha *wintun.zip" | sha256sum -c -
           /c/Windows/System32/tar.exe -xf wintun.zip
-          for profile in debug release; do
-            mkdir -p "$GITHUB_WORKSPACE/target/$profile/deps"
-            cp wintun/bin/amd64/wintun.dll "$GITHUB_WORKSPACE/target/$profile/deps/"
+          dll=$PWD/wintun/bin/amd64/wintun.dll
+          for profile in --profile=dev --release; do
+            (cd "$GITHUB_WORKSPACE" && cargo test --locked -p ubc-vpn-engine --features libopenconnect,fake --tests \
+              "$profile" --no-run --message-format=json) > tests.json
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' \
+              tests.json > programs.txt
+            # The tunnel tests, which make the device, are among them.
+            grep -q 'tunnel-[0-9a-f]*\.exe' programs.txt
+            while IFS= read -r program; do
+              program=$(cygpath -u "${program%$'\r'}")
+              cp "$dll" "$(dirname "$program")/"
+            done < programs.txt
           done
           echo "UBC_VPN_TEST_DEVICE=1" >> "$GITHUB_ENV"
 
@@ -429,7 +443,7 @@ jobs:
       # taken out of target/ before the build cache saves that folder.
       - name: Wintun is not kept in the build cache
         if: always() && runner.os == 'Windows'
-        run: rm -f "$GITHUB_WORKSPACE"/target/{debug,release}/deps/wintun.dll
+        run: find "$GITHUB_WORKSPACE/target" -name wintun.dll -type f -delete
 
       # Every tunnel test removes its device on every path. Whatever the
       # tests reported, show that no Wintun adapter is left on the runner.

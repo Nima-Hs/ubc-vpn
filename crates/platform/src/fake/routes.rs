@@ -1,13 +1,16 @@
 //! The fake's routing: the table its calls add up to, and how it picks a
 //! route.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ubc_vpn_core::routes::Ipv4Net;
 
 use super::{Fake, FullTunnel, Op, PHYSICAL_INTERFACE, State};
 use crate::on_link::{AddressRow, DadState, usable_networks};
-use crate::{Error, FULL_TUNNEL_V4, Ipv6Block, PhysicalNetwork, Result, Routes, Verified};
+use crate::{
+    AdapterKind, Error, FULL_TUNNEL_V4, Ipv6Block, PhysicalNetwork, Result, RouteOwner, Routes,
+    Verified,
+};
 
 /// What is already there for one destination.
 enum Present {
@@ -69,6 +72,52 @@ impl State {
             .chain(halves)
             .chain(self.foreign.iter().cloned())
             .collect()
+    }
+
+    /// The interface an IPv4 packet to `dest` leaves by, as
+    /// [`Routes::uses_interface`] picks it: the most specific route wins,
+    /// so a host route beats any subnet, the networks the machine is on
+    /// beat a wider route that contains them and the halves of full mode,
+    /// and everything else leaves by the physical interface.
+    fn used_v4(&self, dest: Ipv4Addr) -> String {
+        let host = self.applied.gateway_routes.iter().find(|(d, _)| *d == dest);
+        // The machine's own networks are routes too: more specific than a
+        // wider chosen subnet and than the halves of full mode.
+        // Each through its own adapter: the physical one unless another was
+        // named for it.
+        let adapter = |net: &Ipv4Net| {
+            let named = self.adapters.iter().find(|(_, n)| n == net);
+            named.map_or(PHYSICAL_INTERFACE, |(name, _)| name.as_str())
+        };
+        let on_link = self.on_link.iter();
+        let local = on_link.map(|net| (adapter(net).to_string(), *net));
+        let table: Vec<_> = self.table().into_iter().chain(local).collect();
+        // A route on a link that is down carries nothing.
+        let narrowest = table
+            .iter()
+            .filter(|(interface, _)| !self.links_down.contains(interface))
+            .filter(|(_, subnet)| subnet.contains_addr(dest))
+            .max_by_key(|(_, subnet)| subnet.prefix_len());
+        let used = match (host, narrowest) {
+            (Some((_, physical)), _) => physical.interface(),
+            (None, Some((tunnel, _))) => tunnel.as_str(),
+            (None, None) => PHYSICAL_INTERFACE,
+        };
+        used.to_string()
+    }
+
+    /// The interfaces of the longest IPv6 routes to `dest` on links that
+    /// are up, as [`Routes::uses_interface_v6`] picks them.
+    fn used_v6(&self, dest: Ipv6Addr) -> Vec<String> {
+        let table = self.table_v6();
+        let matching: Vec<_> = table
+            .iter()
+            .filter(|(i, _, _)| !self.links_down.contains(i))
+            .filter(|(_, net, len)| contains_v6(*net, *len, dest))
+            .collect();
+        let longest = matching.iter().map(|(_, _, len)| *len).max();
+        let winners = matching.iter().filter(|(_, _, len)| Some(*len) == longest);
+        winners.map(|(i, _, _)| i.clone()).collect()
     }
 
     /// Whether `interface` takes IPv6 routes: nobody turned IPv6 off for it.
@@ -310,31 +359,7 @@ impl Routes for Fake {
         if outcome.is_err() || state.untold_routes.contains(&dest) {
             return Verified::Unknown;
         }
-        let applied = &state.applied;
-        let host = applied.gateway_routes.iter().find(|(d, _)| *d == dest);
-        // The machine's own networks are routes too: more specific than a
-        // wider chosen subnet and than the halves of full mode.
-        // Each through its own adapter: the physical one unless another was
-        // named for it.
-        let adapter = |net: &Ipv4Net| {
-            let named = state.adapters.iter().find(|(_, n)| n == net);
-            named.map_or(PHYSICAL_INTERFACE, |(name, _)| name.as_str())
-        };
-        let on_link = state.on_link.iter();
-        let local = on_link.map(|net| (adapter(net).to_string(), *net));
-        let table: Vec<_> = state.table().into_iter().chain(local).collect();
-        // A route on a link that is down carries nothing.
-        let narrowest = table
-            .iter()
-            .filter(|(interface, _)| !state.links_down.contains(interface))
-            .filter(|(_, subnet)| subnet.contains_addr(dest))
-            .max_by_key(|(_, subnet)| subnet.prefix_len());
-        let used = match (host, narrowest) {
-            (Some((_, physical)), _) => physical.interface(),
-            (None, Some((tunnel, _))) => tunnel.as_str(),
-            (None, None) => PHYSICAL_INTERFACE,
-        };
-        match used == interface {
+        match state.used_v4(dest) == interface {
             true => state.route_confirmed(dest),
             false => Verified::No,
         }
@@ -400,20 +425,36 @@ impl Routes for Fake {
         if outcome.is_err() {
             return Verified::Unknown;
         }
-        let table = state.table_v6();
-        let matching: Vec<_> = table
-            .iter()
-            .filter(|(i, _, _)| !state.links_down.contains(i))
-            .filter(|(_, net, len)| contains_v6(*net, *len, dest))
-            .collect();
-        let longest = matching.iter().map(|(_, _, len)| *len).max();
-        let winners = matching.iter().filter(|(_, _, len)| Some(*len) == longest);
-        let through: Vec<bool> = winners.map(|(i, _, _)| i == interface).collect();
+        let winners = state.used_v6(dest);
+        let through: Vec<bool> = winners.iter().map(|i| i == interface).collect();
         match (through.iter().all(|t| *t), through.iter().any(|t| *t)) {
             (true, true) => state.confirmed(Op::VerifyRouteV6),
             (_, false) => Verified::No,
             (false, true) => Verified::Unknown,
         }
+    }
+
+    /// The interface the same picks choose, described as
+    /// [`Fake::set_adapter`] set, or else as "<name> adapter" of a VPN's
+    /// kind, as Windows describes one by more than its name.
+    fn route_owner(&self, dest: IpAddr) -> Option<RouteOwner> {
+        let state = self.state();
+        let interface = match dest {
+            IpAddr::V4(dest) => state.used_v4(dest),
+            IpAddr::V6(dest) => {
+                let winners = state.used_v6(dest);
+                let first = winners.first()?.clone();
+                winners.iter().all(|one| *one == first).then_some(first)?
+            }
+        };
+        let set = state.described.get(&interface).cloned();
+        let (description, kind) =
+            set.unwrap_or_else(|| (format!("{interface} adapter"), AdapterKind::Tunnel));
+        Some(RouteOwner {
+            interface,
+            description,
+            kind,
+        })
     }
 }
 

@@ -43,7 +43,7 @@ if [ "${1:-}" = setup ]; then
     npx --yes "$pnpm" install --frozen-lockfile
     if [ "${2:-}" = app ]; then
         node node_modules/electron/install.js
-        npx --yes "$pnpm" build
+        npx --yes "$pnpm" build:release
     fi
     exit 0
 fi

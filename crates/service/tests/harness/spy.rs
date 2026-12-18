@@ -358,6 +358,10 @@ impl Routes for Faulty {
         self.reached(Op::VerifyRouteV6);
         self.fake.uses_interface_v6(dest, interface)
     }
+
+    fn route_owner(&self, dest: std::net::IpAddr) -> Option<ubc_vpn_platform::RouteOwner> {
+        self.fake.route_owner(dest)
+    }
 }
 
 impl Dns for Faulty {

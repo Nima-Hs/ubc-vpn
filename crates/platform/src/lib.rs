@@ -91,9 +91,9 @@ pub use unix::program;
 pub use channel::{Connection, Listener, RawConnection, Transport, UserId};
 pub use foreign_name::foreign_name;
 pub use network::{
-    DNS_BLOCK_CHECK, DNS_PORTS, Dns, DnsBlock, FULL_TUNNEL_V4, FULL_TUNNEL_V6, Ipv6Block,
-    LINUX_ROUTE_PROTOCOL, NetworkEvent, NetworkEvents, PhysicalNetwork, Routes, SplitDns,
-    Subscription, SubscriptionEnd, TUNNEL_MTU, VmFirewall,
+    AdapterKind, DNS_BLOCK_CHECK, DNS_PORTS, Dns, DnsBlock, FULL_TUNNEL_V4, FULL_TUNNEL_V6,
+    Ipv6Block, LINUX_ROUTE_PROTOCOL, NetworkEvent, NetworkEvents, PhysicalNetwork, RouteOwner,
+    Routes, SplitDns, Subscription, SubscriptionEnd, TUNNEL_MTU, VmFirewall,
 };
 pub use state_dir::{Mode, Paths, StateDir};
 

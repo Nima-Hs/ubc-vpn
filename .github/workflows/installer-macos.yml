@@ -37,6 +37,9 @@ on:
     # request runs only what its changes reach, and a filter that was
     # wrong shows here the same day.
   workflow_dispatch:
+  # The Release workflow builds the installers it publishes with this, from
+  # the commit it releases (release-publish.yml).
+  workflow_call:
 
 # `actions: read` is for finding the native library's run and downloading
 # its artifact, and for passing the stage between jobs.
@@ -45,7 +48,9 @@ permissions:
   actions: read
 
 concurrency:
-  group: installer-macos-${{ github.ref }}
+  # With the running workflow's name, so a release never cancels, or is
+  # cancelled by, this workflow's own run on main.
+  group: installer-macos-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:

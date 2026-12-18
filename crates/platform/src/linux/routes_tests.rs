@@ -29,11 +29,11 @@ use super::netlink::{
     RT_TABLE_MAIN, RTN_UNICAST, Route,
 };
 use super::routes::{
-    LinuxRoutes, Present, dns_servers_beside, is_ours, local_network_holding, present, verdict,
-    without_tunnels,
+    LinuxRoutes, Present, dns_servers_beside, is_ours, local_network_holding, owner, present,
+    verdict, without_tunnels,
 };
 use crate::suite::{self, Foreign};
-use crate::{Dns, Error, LINUX_ROUTE_PROTOCOL, Routes, Verified};
+use crate::{AdapterKind, Dns, Error, LINUX_ROUTE_PROTOCOL, Routes, Verified};
 
 /// Names the one test a process started by [`as_root`] runs.
 const CHILD: &str = "UBC_VPN_ROUTES_TEST";
@@ -1201,6 +1201,51 @@ fn a_failed_question_is_unknown_never_no() {
     let through = |oif| Ok(route([198, 51, 100, 9], 32, Some(oif), None));
     assert_eq!(verdict(through(2), 2, &links), Verified::Yes);
     assert_eq!(verdict(through(3), 2, &links), Verified::No);
+}
+
+// A message names the interface of the kernel's own choice of route, and
+// nothing when there is no unicast route or its interface is unknown.
+#[test]
+fn the_route_owner_is_the_kernels_choice_by_name() {
+    let links = [link(2, IFF_UP | IFF_RUNNING), link(3, IFF_UP | IFF_RUNNING)];
+    let through = |oif| Ok(route([0, 0, 0, 0], 1, oif, None));
+    let named = owner(through(Some(3)), &links).map(|one| (one.interface, one.description));
+    assert_eq!(named, Some(("if3".to_string(), "if3".to_string())));
+    assert_eq!(owner(through(Some(9)), &links), None);
+    assert_eq!(owner(through(None), &links), None);
+    let mut blackhole = route([0, 0, 0, 0], 1, Some(3), None);
+    blackhole.kind = RTN_UNICAST + 5;
+    assert_eq!(owner(Ok(blackhole), &links), None);
+    let unreachable = std::io::Error::from_raw_os_error(libc::ENETUNREACH);
+    assert_eq!(owner(Err(unreachable), &links), None);
+}
+
+// An adapter is a VPN's kind by what the kernel says of it, never its name:
+// no link layer, PPP, an IP tunnel, or made as a tunnel, as a TAP device
+// that says it is Ethernet is. Ethernet and Wi-Fi are not.
+#[test]
+fn a_tunnel_link_is_a_vpns_kind_by_its_type_not_its_name() {
+    let kind_of = |hardware: u16, made: Option<&str>| {
+        let mut one = link(3, IFF_UP | IFF_RUNNING);
+        one.name = "tun0".to_string();
+        one.hardware = hardware;
+        one.kind = made.map(str::to_string);
+        let through = Ok(route([0, 0, 0, 0], 1, Some(3), None));
+        owner(through, &[one]).map(|found| found.kind)
+    };
+    let tunnels = [
+        (netlink::ARPHRD_NONE, None),
+        (512, None),
+        (768, None),
+        (1, Some("tun")),
+        (netlink::ARPHRD_NONE, Some("wireguard")),
+    ];
+    for (hardware, made) in tunnels {
+        let found = kind_of(hardware, made);
+        assert_eq!(found, Some(AdapterKind::Tunnel), "{hardware} {made:?}");
+    }
+    assert_eq!(kind_of(1, None), Some(AdapterKind::Other), "named tun0");
+    assert_eq!(kind_of(1, Some("bridge")), Some(AdapterKind::Other));
 }
 
 // The same rule as the root test, without the kernel: a route through an

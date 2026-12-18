@@ -12,8 +12,14 @@
 # changelog", and cliff.toml puts them into git-cliff's terms;
 # packaging/release/tests/version.sh checks them on made-up histories.
 #
+# A release prepared and merged but not published, because other pull
+# requests were merged first, is prepared again from the last tag with what
+# was merged since (packaging/release/unpublished.sh), unless only types that
+# release nothing were merged since: then it is ready to publish as it is.
+#
 # Prints "version=<X.Y.Z>" and "release=true", or "release=false" when only
-# commit types that release nothing were merged since the last release, and
+# commit types that release nothing were merged since the last release, with
+# "unpublished=<X.Y.Z>" when that release is prepared but not published; and
 # appends the same lines to $GITHUB_OUTPUT when it is set. Exit code 1 on any
 # problem, 2 on a wrong command line.
 set -euo pipefail
@@ -57,17 +63,69 @@ current=$(cargo_version)
 
 # The last release: the newest v-tag that is part of this history.
 last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true)
+released=0.0.0
 if [ -n "$last" ]; then
   [[ ${last#v} =~ $semver ]] || fail "the last tag, $last, is not vX.Y.Z"
-  [ "${last#v}" = "$current" ] ||
-    fail "the files say $current but the last release is $last; versions are only changed by this script"
+  released=${last#v}
+fi
+
+# A release that was prepared and merged but not published yet, because
+# more was merged before it could be: the files hold its version, and
+# main holds its "chore(release)" commit since the last tag. It is
+# prepared again, with what was merged since.
+here=$(cd "$(dirname "$0")" && pwd)
+pending_commit=
+if pending=$(GIT_CLIFF="$cliff" bash "$here/unpublished.sh" "$current" 2>/dev/null); then
+  read -r pending_commit pending_count <<<"$pending"
+  if [ "$pending_count" -eq 0 ]; then
+    echo "v$current is prepared (commit $pending_commit) and only commit types that release nothing were merged since. Publish it as it is: start the Release workflow." >&2
+    say "release=false"
+    say "unpublished=$current"
+    exit 0
+  fi
+  echo "v$current was prepared but not published, and $pending_count commit(s) that release something or revert a change were merged since. Preparing it again with them." >&2
+elif [ -n "$last" ]; then
+  [ "$released" = "$current" ] ||
+    fail "the files say $current but the last release is $last, and no unpublished release of $current is on main; versions are only changed by this script"
 else
   # Before the first release the files hold the first version.
   [ "$current" = 0.1.0 ] || fail "there is no release yet, so the files must say 0.1.0, not $current"
 fi
 
+# Changes taken back since the last release are left out of the version and
+# the changelog: each commit a revert since then names with git's "This
+# reverts commit <sha>." line, if that commit is also since the last
+# release. Only a commit whose own subject is a revert (the subjects
+# unpublished.sh counts) can name one, so the line quoted in another
+# commit's message leaves nothing out. A revert of an older release's change
+# leaves that release's section as it was.
+#
+# A known limit: reverting the revert puts the change back in the code but
+# not in the changelog. The first revert still names the original commit, so
+# that commit stays left out, and the revert of the revert releases nothing
+# by its type.
+range=HEAD
+if [ -n "$last" ]; then range="$last..HEAD"; fi
+revert_subject='^(revert(\([^)]*\))?!?: |Revert ")'
+# Prints the full SHA of each commit that a revert in $range names, once each.
+reverted_commits() {
+  local commit subject
+  git log --format='%H %s' "$range" | while read -r commit subject; do
+    [[ $subject =~ $revert_subject ]] || continue
+    git log -1 --format=%B "$commit" | sed -nE 's/^This reverts commit ([0-9a-f]{40})\.?$/\1/p'
+  done | LC_ALL=C sort -u
+}
+skip=()
+while IFS= read -r sha; do
+  if [ -n "$(git rev-list "$range" | grep -x "$sha")" ]; then
+    skip+=(--skip-commit "$sha")
+    echo "Leaving out $sha: it was reverted." >&2
+  fi
+done < <(reverted_commits)
+run_cliff() { "$cliff" ${skip[@]+"${skip[@]}"} "$@"; }
+
 # Only commits that release something are left after cliff.toml's filters.
-count=$("$cliff" --unreleased --context 2>/dev/null |
+count=$(run_cliff --unreleased --context 2>/dev/null |
   node -e 'const r = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(r.length === 0 ? 0 : r.length === 1 ? r[0].commits.length : -1)')
 [ "$count" -ge 0 ] || fail "git-cliff gave more than one unreleased release"
 if [ "$count" -eq 0 ]; then
@@ -76,15 +134,28 @@ if [ "$count" -eq 0 ]; then
   exit 0
 fi
 
-next=$("$cliff" --bumped-version 2>/dev/null)
+next=$(run_cliff --bumped-version 2>/dev/null)
 next=${next#v}
 [[ $next =~ $semver ]] || fail "git-cliff worked out a version that is not X.Y.Z"
-if [ -n "$last" ]; then
-  # Strictly newer, in SemVer order.
-  newer=$(node -e '
+# <a> <b>: above, at or below 0 as a is newer than, the same as or older
+# than b, in SemVer order.
+compare() {
+  node -e '
     const [a, b] = process.argv.slice(1).map((v) => v.split(".").map(Number));
-    console.log(a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);' "$next" "$current")
-  [ "$newer" -gt 0 ] || fail "the next version, $next, is not newer than $current"
+    console.log(a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);' "$1" "$2"
+}
+# An unpublished release is prepared again at the higher of the version
+# worked out now and the one it already has. Leaving out a reverted change
+# can lower the bump (a reverted "feat!", then a "fix"), and the files'
+# version never goes down: SemVer allows a version that skips one.
+if [ -n "$pending_commit" ] && [ "$(compare "$next" "$current")" -lt 0 ]; then
+  echo "Keeping $current, the version v$current was prepared at; what is left since ${last:-the start} alone would make $next." >&2
+  next=$current
+fi
+if [ -n "$last" ]; then
+  [ "$(compare "$next" "$released")" -gt 0 ] || fail "the next version, $next, is not newer than $last"
+  # An unpublished release is never prepared again at a lower version.
+  [ "$(compare "$next" "$current")" -ge 0 ] || fail "the next version, $next, is older than the files' $current"
 else
   [ "$next" = 0.1.0 ] || fail "the first release must be 0.1.0, not $next"
 fi
@@ -117,7 +188,7 @@ if [ "$next" != "$current" ]; then
   fi
 fi
 
-"$cliff" --tag "v$next" --output CHANGELOG.md 2>/dev/null
+run_cliff --tag "v$next" --output CHANGELOG.md 2>/dev/null
 # One newline at the end, whatever the template leaves.
 node -e '
   const fs = require("fs");

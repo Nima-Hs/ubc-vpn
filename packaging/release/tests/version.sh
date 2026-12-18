@@ -187,6 +187,98 @@ has "[0.1.1]: https://github.com/Nima-Hs/ubc-vpn/releases/tag/v0.1.1"
 lacks "more tests"
 lacks "- v0.1.1"
 
+# --- A release prepared, merged, and not published --------------------------
+
+# Merges what prepare.sh wrote, as the release pull request's squash merge.
+merge_release() {
+  git add -A
+  git commit --quiet -m "chore(release): v$1 (#9)"
+}
+# The changelog's own section for <version>, without its date.
+section() {
+  awk -v head="## [$1] - " 'index($0, head) == 1 { on = 1; next } on && /^(## |\[)/ { exit } on' CHANGELOG.md
+}
+
+start "unpublished, then only types that release nothing" 0.1.0
+commit "fix: stop a leak"
+expect 0.1.1
+merge_release 0.1.1
+commit "docs: explain it"
+commit "ci: faster runs"
+out=$(GIT_CLIFF="$GIT_CLIFF" GITHUB_OUTPUT= bash "$root/packaging/release/prepare.sh" 2>"$work/err") ||
+  bad "prepare.sh failed: $(cat "$work/err")"
+[ "$out" = $'release=false\nunpublished=0.1.1' ] || bad "expected v0.1.1 to be ready to publish, got: $out"
+[ -z "$(git status --porcelain)" ] || bad "a ready release changed files"
+
+start "unpublished, then a fix: prepared again at the same version" 0.1.0
+commit "fix: stop a leak"
+expect 0.1.1
+merge_release 0.1.1
+commit "fix: stop another leak"
+expect 0.1.1
+[ "$(section 0.1.1 | grep -c '^- ')" -eq 2 ] || bad "the section should list both fixes: $(section 0.1.1)"
+[ "$(grep -c '^## \[0\.1\.1\]' CHANGELOG.md)" -eq 1 ] || bad "0.1.1 has more than one section"
+
+start "unpublished, then a breaking change: prepared again at a higher version" 0.1.0
+commit "fix: stop a leak"
+expect 0.1.1
+merge_release 0.1.1
+commit "feat!: drop the old setting"
+expect 0.2.0
+has "- stop a leak"
+lacks "## [0.1.1]"
+
+start "unpublished, then a revert: prepared again without the reverted change" 0.1.0
+commit "fix: stop a leak"
+commit "feat: add a screen (#3)"
+reverted=$(git rev-parse HEAD)
+expect 0.1.1
+merge_release 0.1.1
+has "- add a screen ([#3](https://github.com/Nima-Hs/ubc-vpn/pull/3))"
+commit $'revert: add a screen (#4)\n\nThis reverts commit '"$reverted"'.'
+expect 0.1.1
+lacks "add a screen"
+has "- stop a leak"
+
+start "a revert of an older release's change leaves that release as it was" 0.1.0
+commit "feat: add a screen (#3)"
+reverted=$(git rev-parse HEAD)
+git tag v0.1.1
+sed -i.bak 's/^version = "0.1.0"$/version = "0.1.1"/' Cargo.toml && rm Cargo.toml.bak
+sed -i.bak 's/^  "version": "0.1.0",$/  "version": "0.1.1",/' app/package.json && rm app/package.json.bak
+cargo update --workspace --quiet
+git commit --quiet -am "chore(release): v0.1.1"
+commit $'revert: add a screen (#4)\n\nThis reverts commit '"$reverted"'.'
+commit "fix: stop a leak"
+expect 0.1.2
+has "- add a screen ([#3](https://github.com/Nima-Hs/ubc-vpn/pull/3))"
+
+start "unpublished breaking change, reverted, then a fix: keeps its version" 0.1.0
+commit "feat!: drop a setting (#3)"
+reverted=$(git rev-parse HEAD)
+expect 0.2.0
+merge_release 0.2.0
+commit $'revert: drop a setting (#4)\n\nThis reverts commit '"$reverted"'.'
+commit "fix: stop a leak (#5)"
+expect 0.2.0
+lacks "drop a setting"
+has "- stop a leak ([#5](https://github.com/Nima-Hs/ubc-vpn/pull/5))"
+
+start "the revert line in a commit that is not a revert leaves nothing out" 0.1.0
+commit "feat: add a screen (#3)"
+quoted=$(git rev-parse HEAD)
+commit $'fix: stop a leak (#4)\n\nThis reverts commit '"$quoted"'.'
+expect 0.1.1
+has "- add a screen ([#3](https://github.com/Nima-Hs/ubc-vpn/pull/3))"
+
+start "unpublished first release, then a feature" none
+commit "feat: connect"
+expect 0.1.0
+merge_release 0.1.0
+commit "feat: disconnect"
+expect 0.1.0
+has "- disconnect"
+
 # --- What prepare.sh refuses ------------------------------------------------
 
 refuses() {

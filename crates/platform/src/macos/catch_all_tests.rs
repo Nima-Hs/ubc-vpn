@@ -313,7 +313,10 @@ fn no_name_leaves_by_the_physical_interface() {
             assert!(seen, "the capture does not see a name that leaves");
 
             dns.set_catch_all_dns(&[VPN]).expect("set the catch-all");
-            let answered = lookups.resolvers_for(&names[1]);
+            // The resolver can hold a lookup for a while after its
+            // configuration changes, as the shared suite allows for: a
+            // lookup it held gives no resolver, and none that leaves.
+            let answered = settled(&vec![VPN], || lookups.resolvers_for(&names[1]));
             // Nothing reads the device now, so nothing answers.
             look_up(&names[2], Duration::from_secs(12));
             thread::sleep(Duration::from_secs(1));
