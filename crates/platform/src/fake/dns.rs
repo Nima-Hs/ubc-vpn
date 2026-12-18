@@ -135,7 +135,12 @@ impl Dns for Fake {
             && !state.foreign_block
             && !state.dns_block_tampered
             && !state.absent.contains(tunnel);
-        state.dns_block_miss = (!whole).then(|| "the fake's block is not whole".to_string());
+        let stale = state.stale_block_miss.clone();
+        state.dns_block_miss = if whole {
+            stale
+        } else {
+            Some("the fake's block is not whole".to_string())
+        };
         match whole {
             true => Verified::Yes,
             false => Verified::No,

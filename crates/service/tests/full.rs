@@ -1358,6 +1358,41 @@ fn the_log_says_why_the_block_stopped_holding() {
     }
 }
 
+// Only the failing check's own reason is logged: one an earlier check left
+// is cleared first, so a check that never reads the block back logs none,
+// even where the system keeps a reason across a check that answered yes.
+#[test]
+fn an_earlier_checks_reason_is_never_logged() {
+    let (rig, mut alice) = full_looking_every(50);
+    rig.fake.leave_dns_block_miss("a made-up earlier reason");
+    let (case, spoil) = BLOCK_LOST[4];
+    spoil(&rig);
+    closed_for_the_block(&rig, &mut alice, case);
+    let logs = rig.logs();
+    let stale = logs.iter().filter(|line| line.contains("earlier reason"));
+    assert_eq!(stale.count(), 0, "{logs:?}");
+}
+
+// The log says why the block failed its check while connecting in full
+// mode, as it does when the timer's check fails.
+#[test]
+fn the_log_says_why_the_block_failed_its_check_at_connect() {
+    let (rig, mut alice) = home_rig();
+    rig.fake
+        .set_failure(Op::VerifyDnsBlock, Some(Error::Unsupported));
+    let state = alice.connect_ends(good_full());
+    rig.fake.set_failure(Op::VerifyDnsBlock, None);
+    assert!(
+        failed_with(&state, ErrorCode::VerificationFailed),
+        "{state:?}"
+    );
+    let line = "the check of the block of DNS outside the tunnel failed: \
+                the fake could not read its block";
+    let logs = rig.logs();
+    let said = logs.iter().any(|one| one.contains(line));
+    assert!(said, "not logged at connect: {logs:?}");
+}
+
 // Security rule: the same at once on a change of the network, without
 // waiting for the timer, which here would not come for an hour.
 #[test]

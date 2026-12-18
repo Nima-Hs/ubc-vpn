@@ -200,6 +200,9 @@ struct State {
     dns_block_tampered: bool,
     /// Why the last check of the block did not answer yes, until taken.
     dns_block_miss: Option<String>,
+    /// A reason each check leaves even when it answers yes, as a system
+    /// that says why only on a no would leave an old one.
+    stale_block_miss: Option<String>,
     /// How often a block in effect was removed.
     dns_block_gaps: usize,
     /// Networks the machine is on through an adapter other than the
@@ -260,6 +263,7 @@ impl Default for State {
             foreign_block: false,
             dns_block_tampered: false,
             dns_block_miss: None,
+            stale_block_miss: None,
             dns_block_gaps: 0,
             adapters: Vec::new(),
             lost: HashSet::new(),
@@ -580,6 +584,12 @@ impl Fake {
     /// Plays rules that are not the product's under the block's name, or not.
     pub fn set_foreign_block(&self, present: bool) {
         self.state().foreign_block = present;
+    }
+
+    /// Makes every check of the block leave `why` as its reason, even one
+    /// that answers yes, so that a reason left from before can be told.
+    pub fn leave_dns_block_miss(&self, why: &str) {
+        self.state().stale_block_miss = Some(why.to_string());
     }
 
     /// Plays somebody changing the block in effect. Blocking again mends it.

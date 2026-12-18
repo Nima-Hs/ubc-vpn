@@ -1,0 +1,46 @@
+{
+  "os" : ["linux"],
+  "timeout" : 1800,
+  "mutants" : [
+    {
+      "expect" : "a made-up earlier reason",
+      "file" : "crates/service/src/full.rs",
+      "find" : "        // Only this check's reason is logged.\n        self.dns.take_dns_block_miss();\n",
+      "id" : "service-block-lost-reason-not-cleared-first",
+      "replace" : "",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- an_earlier_checks_reason_is_never_logged"
+    },
+    {
+      "expect" : "not logged at connect",
+      "file" : "crates/service/src/connect.rs",
+      "find" : "                if checked.is_err() {\n                    self.say_block_miss();\n                }\n",
+      "id" : "service-connect-reason-not-logged",
+      "replace" : "",
+      "test" : "cargo test --locked -p ubc-vpn-service --test full -- the_log_says_why_the_block_failed_its_check_at_connect"
+    },
+    {
+      "expect" : "Made Up Person",
+      "file" : "crates/platform/src/foreign_name.rs",
+      "find" : "    let text = without_folders(text);\n",
+      "id" : "foreign-name-keeps-folders",
+      "replace" : "    let text = text.to_string();\n",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- foreign_name::tests"
+    },
+    {
+      "expect" : "forged line",
+      "file" : "crates/platform/src/foreign_name.rs",
+      "find" : "    one.is_control()\n        || matches!(",
+      "id" : "foreign-name-keeps-control-characters",
+      "replace" : "    false\n        && matches!(",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- foreign_name::tests"
+    },
+    {
+      "expect" : "64",
+      "file" : "crates/platform/src/foreign_name.rs",
+      "find" : "    let mut kept: String = safe.clone().take(MAX_CHARS).collect();\n",
+      "id" : "foreign-name-keeps-a-long-tail",
+      "replace" : "    let mut kept: String = safe.clone().collect();\n",
+      "test" : "cargo test --locked -p ubc-vpn-platform --features dev-mode --lib -- foreign_name::tests"
+    }
+  ]
+}

@@ -290,6 +290,10 @@ impl Machine {
 
     /// Logs why the last check of the block of DNS outside the tunnel did
     /// not answer yes, where the OS says. Nothing when it did.
+    ///
+    /// The reason is kept in one slot for the whole process. That is safe
+    /// because only this worker's thread checks the block, one check at a
+    /// time, so the slot holds the reason of the check just made.
     pub(crate) fn say_block_miss(&self) {
         if let Some(why) = self.dns.take_dns_block_miss() {
             let line = format!("the check of the block of DNS outside the tunnel failed: {why}");

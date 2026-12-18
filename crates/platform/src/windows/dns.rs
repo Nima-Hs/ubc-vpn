@@ -475,7 +475,8 @@ fn owner(key: &Key) -> Result<String> {
 pub(crate) struct WinDns<S = filter_engine::Windows> {
     block: Block<S>,
     /// Why the last check of the block did not answer yes, until it is
-    /// taken for the log.
+    /// taken for the log. One slot is enough: the service checks from one
+    /// worker thread, one check at a time.
     miss: Mutex<Option<String>>,
 }
 
